@@ -103,7 +103,8 @@ class Home:
         page = page if page in PAGES else "home"
         route = _route(page, section)
         selected = f"&section={section}" if route != page else ""
-        return f"{server.origin}/#token={server.token}&page={page}{selected}"
+        code = server.issue_auth_code()
+        return f"{server.origin}/#code={code}&page={page}{selected}"
 
     def open(self, page: str = "home", *, section: str | None = None) -> str:
         """Open the window at `page`, or bring the open one forward there.
@@ -136,8 +137,6 @@ class Home:
                 self._opened_window = True
             link.emit("home", url.replace("/#", f"/?{server.window_query}#", 1))
             return ""
-        url = self.url(page, section=section)
-        app_url = url.replace("/#", f"/?{server.window_query}#", 1)
         console_url = f"{server.origin}/#page={page}{selected}"
         done = threading.Event()
         result_box = [""]
@@ -153,6 +152,8 @@ class Home:
                         self._navigate = route
                     result_box[0] = ""
                     return
+                url = self.url(page, section=section)
+                app_url = url.replace("/#", f"/?{server.window_query}#", 1)
                 how = window.launch(url, app_url=app_url)
                 if how == window.ISOLATED:
                     with self._state_lock():

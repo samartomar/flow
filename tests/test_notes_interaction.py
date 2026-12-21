@@ -35,7 +35,7 @@ class NotesInteraction(unittest.TestCase):
         self.p.set_default_timeout(2000)
 
     def visit(self, route):
-        self.p.goto(f"{self.server.origin}/#token={self.server.token}&page={route}")
+        self.p.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page={route}")
 
     def test_search_then_open_and_keep_typing(self):
         self.store.create("First note\nA useful checklist")

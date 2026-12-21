@@ -31,7 +31,7 @@ class WritingPages(unittest.TestCase):
         self.page.set_default_timeout(2000)
 
     def visit(self, page):
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page={page}")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page={page}")
 
     def test_windows_setup_uses_desktop_microphone_access_and_explicit_send(self):
         self.page.add_init_script("Object.defineProperty(navigator, 'platform', {value: 'Win32'})")

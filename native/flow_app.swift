@@ -348,6 +348,17 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
         web.configuration.userContentController.removeScriptMessageHandler(forName: "notesSize")
     }
 
+    func isNotesEditorFragment(_ fragment: String?) -> Bool {
+        guard let fragment else { return false }
+        if fragment == "/notes/editor" { return true }
+        var components = URLComponents()
+        components.query = fragment
+        let items = components.queryItems ?? []
+        let page = items.first(where: { $0.name == "page" })?.value
+        let section = items.first(where: { $0.name == "section" })?.value
+        return page == "notes" && section == "editor"
+    }
+
     /// Open at `url`, or bring the open window forward: the core moves the page itself
     /// (`take_navigate`), so a window on screen keeps what it shows.
     func show(_ url: String) {
@@ -357,7 +368,7 @@ final class HomeWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
             expectedOrigin = (scheme: scheme, host: host, port: u.port)
         }
         if let target = URL(string: url), let current = web.url, !recovering,
-           current.fragment == "/notes/editor", target.fragment == current.fragment,
+           isNotesEditorFragment(current.fragment), isNotesEditorFragment(target.fragment),
            target.scheme == current.scheme, target.host == current.host, target.port == current.port {
             bringForward()
             return

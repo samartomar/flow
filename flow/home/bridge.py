@@ -60,17 +60,18 @@ class Bridge:
             raise Busy("Flow is closing")
 
         done = [False]
+        abandoned = [False]
         box: dict = {}
 
         def run() -> None:
             run_tid = threading.get_ident()
             if run_tid != caller_tid and self._session_thread_id is None:
                 self._session_thread_id = run_tid
-            if self._closed.is_set() or (cancelled is not None and cancelled.is_set()):
-                with self._cond:
+            with self._cond:
+                if abandoned[0] or self._closed.is_set() or (cancelled is not None and cancelled.is_set()):
                     done[0] = True
                     self._cond.notify_all()
-                return
+                    return
             try:
                 box["value"] = fn()
             except BaseException as exc:  # handed back to the caller, not swallowed
@@ -84,9 +85,11 @@ class Bridge:
         with self._cond:
             finished = self._cond.wait_for(
                 lambda: done[0] or self._closed.is_set(), timeout=timeout)
+            if not done[0]:
+                abandoned[0] = True
+                if cancelled is not None:
+                    cancelled.set()
         if not done[0]:
-            if cancelled is not None:
-                cancelled.set()
             if self._closed.is_set():
                 raise Busy("Flow is closing")
             raise Busy("Flow did not answer in time - it may be showing a menu")

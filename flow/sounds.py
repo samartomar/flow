@@ -25,7 +25,7 @@ def _play(path: Path) -> bool:
         return True
     if sys.platform == "darwin":
         proc = subprocess.Popen(
-            ["afplay", str(path)],
+            ["/usr/bin/afplay", str(path)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

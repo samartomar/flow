@@ -56,11 +56,11 @@ class Ran:
         tool = argv[0]
         if self.fail is not None and self.fail in " ".join(argv):
             return False, self.reason
-        if self.typed is not None and tool == "osascript" and "keystroke" in argv[-1]:
+        if self.typed is not None and tool == "/usr/bin/osascript" and "keystroke" in argv[-1]:
             return False, self.typed
         if tool == "pbpaste":
             return True, self.clipboard
-        if tool == "osascript" and is_query(argv[-1]):
+        if tool == "/usr/bin/osascript" and is_query(argv[-1]):
             return True, f"{self.front}|{self.bundle}"
         return True, ""
 
@@ -71,7 +71,7 @@ class Ran:
     def script(self) -> str:
         """The keystroke script, which is the last osascript that is not the query."""
         for argv, _stdin in reversed(self.calls):
-            if argv[0] == "osascript" and not is_query(argv[-1]) \
+            if argv[0] == "/usr/bin/osascript" and not is_query(argv[-1]) \
                     and not is_native_clipboard(argv):
                 return argv[-1]
         return ""
@@ -114,7 +114,7 @@ class Paste(unittest.TestCase):
         copied = next(i for i, (argv, _s) in enumerate(ran.calls)
                       if is_native_clipboard(argv))
         typed = next(i for i, (argv, _s) in enumerate(ran.calls)
-                     if argv[0] == "osascript" and not is_query(argv[-1])
+                     if argv[0] == "/usr/bin/osascript" and not is_query(argv[-1])
                      and not is_native_clipboard(argv))
         self.assertLess(copied, typed)
 
@@ -129,7 +129,7 @@ class Paste(unittest.TestCase):
         # Each `osascript` is a process launch, and the gap between them is where another
         # window could come forward and take the Return.
         _ok, ran = self.run_paste(submit=True)
-        self.assertEqual(len([a for a, _s in ran.calls if a[0] == "osascript"
+        self.assertEqual(len([a for a, _s in ran.calls if a[0] == "/usr/bin/osascript"
                               and "keystroke" in a[-1]]), 1)
         self.assertIn('keystroke "v"', ran.script())
         self.assertIn("key code 36", ran.script())
@@ -459,7 +459,7 @@ class TestTheFrontmostQuery(unittest.TestCase):
         with mock.patch.object(inject_mac, "_run", ran):
             self.assertEqual(inject_mac.frontmost(),
                              ("TextEdit", "com.apple.TextEdit"))
-        self.assertEqual(len([c for c, _s in ran.calls if c[0] == "osascript"]), 1)
+        self.assertEqual(len([c for c, _s in ran.calls if c[0] == "/usr/bin/osascript"]), 1)
 
     def test_the_separator_is_not_a_line_break(self):
         """AppleScript string literals cannot contain a raw line break, so joining the
@@ -532,7 +532,7 @@ class TestTheHelperRoute(unittest.TestCase):
         ok, ran, later, warnings = self.run_paste(helper)
         self.assertTrue(ok)
         self.assertEqual(helper.pastes, [(4242, False)])
-        self.assertNotIn("osascript", ran.tools)
+        self.assertNotIn("/usr/bin/osascript", ran.tools)
         # The pasteboard is the helper's now: nothing goes through pbcopy, what was
         # there is kept whole (`clip ... 1`), and given back after the paste.
         self.assertEqual(ran.copied(), [])
@@ -745,7 +745,7 @@ class TestTheBorrowedClipboard(unittest.TestCase):
             if is_native_clipboard(argv) or is_native_restore(argv):
                 self.board[0] = base64.b64decode(argv[-1]).decode("utf-8")
                 return True, ""
-            if argv[0] == "osascript" and is_query(argv[-1]):
+            if argv[0] == "/usr/bin/osascript" and is_query(argv[-1]):
                 return True, "TextEdit|com.apple.TextEdit"
             return True, ""
 
@@ -802,7 +802,7 @@ class TestTheBorrowedClipboard(unittest.TestCase):
         pasted = []
 
         def slow(argv, stdin=None):
-            if argv[0] == "osascript" and "keystroke" in argv[-1]:
+            if argv[0] == "/usr/bin/osascript" and "keystroke" in argv[-1]:
                 time.sleep(0.2)
                 pasted.append(self.board[0])
                 return True, ""

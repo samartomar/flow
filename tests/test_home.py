@@ -322,6 +322,102 @@ class TestThePageWritesNoInlineStyleOrScript(unittest.TestCase):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertIn('"X-Flow-Token": TOKEN', js)
         self.assertNotIn("?token=", js)
+        self.assertNotIn('start.get("token")', js)
+        self.assertIn('"/api/auth"', js)
+        self.assertIn("redeemAuthCode", js)
+
+    def test_app_js_exchanges_bootstrap_code_via_api_auth_and_rejects_hash_token(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        script = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function runCase(initialHash) {
+  const storage = new Map();
+  const fetchCalls = [];
+  let replacedHash = initialHash;
+  const mkEl = () => ({
+    innerHTML: "", textContent: "", hidden: false, style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {}, remove() {},
+    querySelectorAll: () => [],
+    querySelector: () => mkEl(),
+    dataset: {}, disabled: false, setAttribute() {},
+    parentElement: { addEventListener() {}, open: false },
+    appendChild() {},
+  });
+  const context = {
+    URLSearchParams, Promise, Error, JSON, console,
+    setTimeout: () => 0, clearTimeout: () => {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    navigator: { platform: "MacIntel", userAgent: "Mac" },
+    location: { get hash() { return replacedHash; }, set hash(v) { replacedHash = v; } },
+    history: { replaceState(_s, _t, url) { replacedHash = url; } },
+    sessionStorage: {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(k, String(v)); },
+    },
+    localStorage: { getItem: () => null, setItem() {} },
+    document: {
+      getElementById: () => mkEl(),
+      querySelector: () => mkEl(),
+      querySelectorAll: () => [],
+      createElement: () => mkEl(),
+      addEventListener() {},
+      body: { classList: { toggle() {}, add() {}, remove() {} }, appendChild() {} },
+      documentElement: { dataset: {} },
+    },
+    window: {
+      addEventListener() {},
+      flowTheme: { current: () => "light", apply() {}, set() {} },
+      FlowPages: { load: () => undefined, ensure: async () => false, render: () => "", mount() {} },
+      FlowEditor: { unmount() {} },
+    },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, opts });
+      if (url === "/api/auth") {
+        const body = JSON.parse(opts.body);
+        if (body.code === "good-code") {
+          return { ok: true, status: 200, json: async () => ({ token: "secret-bearer" }) };
+        }
+        return { ok: false, status: 401, json: async () => ({ error: "stale" }) };
+      }
+      const token = opts?.headers?.["X-Flow-Token"];
+      if (token !== "secret-bearer") {
+        return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ health: "ready", failures: [] }) };
+    },
+  };
+  context.window.window = context.window;
+  context.globalThis = context;
+  vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+  return new Promise((resolve) => setTimeout(() => resolve({ storage, fetchCalls, replacedHash }), 30));
+}
+
+(async () => {
+  const c1 = await runCase("#code=good-code&page=models");
+  assert.equal(c1.replacedHash, "#/models");
+  assert.equal(c1.storage.get("flow-token"), "secret-bearer");
+  assert.equal(c1.fetchCalls[0].url, "/api/auth");
+  assert.deepEqual(JSON.parse(c1.fetchCalls[0].opts.body), { code: "good-code" });
+  assert.ok(c1.fetchCalls.slice(1).length >= 1);
+  assert.ok(c1.fetchCalls.slice(1).every(c => c.opts.headers["X-Flow-Token"] === "secret-bearer"));
+
+  const c2 = await runCase("#token=leaked&page=models");
+  assert.equal(c2.storage.get("flow-token"), undefined);
+  assert.equal(c2.fetchCalls.some(c => c.opts?.headers?.["X-Flow-Token"] === "leaked"), false);
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        done = subprocess.run([node, "-e", script, str(STATIC / "app.js")],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class TestAnAnswerIsDrawnOnlyOnThePageThatAsked(unittest.TestCase):
@@ -955,8 +1051,8 @@ class TestOpeningTheWindow(unittest.TestCase):
             self.assertEqual(h.home.open("models"), "")
         url = launch.call_args.args[0]
         server = h.home.server()
-        self.assertTrue(url.startswith(server.origin + "/#token="))
-        self.assertIn(server.token, url)
+        self.assertTrue(url.startswith(server.origin + "/#code="))
+        self.assertNotIn(server.token, url)
         self.assertTrue(url.endswith("&page=models"))
         app_url = launch.call_args.kwargs["app_url"]
         self.assertEqual(app_url, url.replace("/#", f"/?{server.window_query}#", 1))
@@ -964,6 +1060,25 @@ class TestOpeningTheWindow(unittest.TestCase):
             self.assertIn(f"<title>{server.window_title}</title>".encode(), response.read())
         with urllib.request.urlopen(url) as response:
             self.assertIn(b"<title>Flow</title>", response.read())
+
+        # Extracted bootstrap code exchanges once at POST /api/auth and fails replay with 401.
+        from urllib.parse import parse_qs, urlsplit
+        code = parse_qs(urlsplit(url).fragment)["code"][0]
+        for expected_status in (200, 401):
+            req = urllib.request.Request(
+                server.origin + "/api/auth",
+                data=json.dumps({"code": code}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            if expected_status == 200:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(json.loads(resp.read()), {"token": server.token})
+            else:
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(err.exception.code, 401)
 
     def test_an_open_window_is_brought_forward_even_when_polling_paused(self):
         h = Pumped(self)
@@ -986,7 +1101,10 @@ class TestOpeningTheWindow(unittest.TestCase):
 
     def test_an_unknown_page_opens_home(self):
         h = Pumped(self)
-        self.assertTrue(h.home.url("nowhere").endswith("&page=home"))
+        url = h.home.url("nowhere")
+        self.assertTrue(url.endswith("&page=home"))
+        self.assertIn("#code=", url)
+        self.assertNotIn(h.home.server().token, url)
 
     def test_native_microphone_route_reaches_the_picker_in_new_and_open_windows(self):
         h = Pumped(self)
@@ -1039,7 +1157,7 @@ class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
                     mock.patch.object(window_mod, "PROFILE_DIR", Path(tmp) / "home"), \
                     mock.patch.object(window_mod.subprocess, "Popen") as popen, \
                     mock.patch.object(window_mod.webbrowser, "open") as open_:
-                self.assertEqual(window_mod.launch("http://127.0.0.1:1/#token=t"),
+                self.assertEqual(window_mod.launch("http://127.0.0.1:1/#code=c"),
                                  window_mod.ISOLATED)
             open_.assert_not_called()
             args = popen.call_args.args[0]
@@ -1048,9 +1166,9 @@ class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
             self.assertIn(f"--user-data-dir={Path(tmp) / 'home-chrome'}", args)
             bootstrap = Path(tmp) / "home-chrome" / "launch.html"
             self.assertIn(f"--app={bootstrap.as_uri()}", args)
-            self.assertFalse(any("token=t" in arg for arg in args))
+            self.assertFalse(any("code=c" in arg for arg in args))
             self.assertTrue(bootstrap.is_file())
-            self.assertIn("http://127.0.0.1:1/#token=t", bootstrap.read_text(encoding="utf-8"))
+            self.assertIn("http://127.0.0.1:1/#code=c", bootstrap.read_text(encoding="utf-8"))
             if sys.platform != "win32":
                 self.assertEqual(bootstrap.stat().st_mode & 0o777, 0o600)
 
@@ -1084,8 +1202,26 @@ class TestTheWindowIsEdgeInAppMode(unittest.TestCase):
 
     def test_the_default_browser_fallback_is_said_on_the_pill(self):
         h = Pumped(self)
-        with mock.patch.object(window_mod, "launch", return_value=window_mod.SHARED):
+        with mock.patch.object(window_mod, "launch", return_value=window_mod.SHARED) as launch:
             self.assertEqual(h.home.open(), window_mod.SHARED_NOTICE)
+        url = launch.call_args.args[0]
+        self.assertIn("#code=", url)
+        self.assertNotIn(h.home.server().token, url)
+
+    def test_timed_out_replies_preview_does_not_speak_when_queue_drains_late(self):
+        from flow.home import api as home_api
+
+        h = Pumped(self)
+        h._stop.set()
+        h._thread.join(timeout=2.0)
+        speaker = mock.Mock()
+        h.session.speaker = speaker
+        with mock.patch.object(home_api, "CALL_TIMEOUT_SEC", 0.02):
+            status, body = h.call("POST", "/api/replies/preview", {})
+        self.assertEqual(status, 503)
+        self.assertIn("did not answer in time", body["error"])
+        h.session.run_posted()
+        speaker.say.assert_not_called()
 
 
 class TestTheWindowClosesWithFlow(unittest.TestCase):

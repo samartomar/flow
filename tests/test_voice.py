@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cli_env import fake_exe  # noqa: E402
+from flow import audio as _audio  # noqa: E402, F401
 from flow.speak import HOSTS, VOICE_PREFIX, Voice, host, pick  # noqa: E402
 
 #: Whether the optional `[voice]` extra is installed here. Decided once, at import,
@@ -1293,6 +1294,119 @@ class TestSplit4VoiceAndStreamHardening(unittest.TestCase):
                         side_effect=AssertionError("unexpected PowerShell startup")):
             sp = speak.Speaker(voice="Microsoft Zira")
             self.assertIsNone(sp._backend())
+
+    def test_piper_preserves_all_chunks_in_order_when_queue_fills(self):
+        from flow import piper
+
+        chunks = [bytes([i]) * 64 for i in range(1, 7)]
+        made = []
+
+        class SlowStartStream(TestPiperSynthesis.FakeStream):
+            def start(self):
+                # Delay playback startup until producer hits QUEUE_MAX.
+                time.sleep(0.15)
+                super().start()
+
+            def write(self, data):
+                time.sleep(0.02)
+                super().write(data)
+
+        class FakeVoice:
+            @staticmethod
+            def load(path, *a, **kw):
+                return FakeVoice()
+
+            def synthesize(self, text, cfg=None, **kw):
+                for data in chunks:
+                    yield TestPiperSynthesis.FakeChunk(data)
+
+        mod = types.ModuleType("piper")
+        mod.PiperVoice = FakeVoice
+        mod.SynthesisConfig = lambda **kw: kw
+
+        def factory(**kw):
+            st = SlowStartStream(**kw)
+            made.append(st)
+            return st
+
+        v = Voice("Piper test", "NotSet", "en-GB", engine="piper",
+                  path="/v/test.onnx", sample_rate=22050)
+        with mock.patch.dict(sys.modules, {"piper": mod}), \
+             mock.patch("flow.piper.QUEUE_MAX", 2), \
+             mock.patch("flow.piper.PREBUFFER_SEC", 0.001), \
+             mock.patch("sounddevice.RawOutputStream", side_effect=factory):
+            s = piper.Synth(v)
+            self.addCleanup(s.close)
+            self.assertTrue(s.say("one two three four five six"))
+            deadline = time.monotonic() + 5.0
+            while s.speaking and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(s.speaking)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(bytes(made[0].written), b"".join(chunks))
+
+    def test_edge_preserves_all_chunks_in_order_when_queue_fills(self):
+        from flow import edge
+
+        chunks = [f"c{i:03d}".encode("ascii") for i in range(1, 7)]
+        made = []
+
+        class FakeCommunicate:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def stream(self):
+                for chunk in chunks:
+                    yield {"type": "audio", "data": chunk}
+
+        class FakeFrame:
+            def __init__(self, data):
+                self.planes = [data]
+                self.samples = len(data) // 2
+
+        class FakeContainer:
+            def __init__(self, feeder):
+                self._feeder = feeder
+                self.streams = types.SimpleNamespace(audio=[object()])
+
+            def decode(self, _stream):
+                # Wait so _pull fills QUEUE_MAX=2 and waits before playback starts reading.
+                time.sleep(0.15)
+                while True:
+                    data = self._feeder.read(4)
+                    if not data:
+                        break
+                    yield FakeFrame(data)
+                    time.sleep(0.02)
+
+            def close(self):
+                pass
+
+        fake_edge = types.ModuleType("edge_tts")
+        fake_edge.Communicate = FakeCommunicate
+        fake_av = types.ModuleType("av")
+        fake_av.open = lambda feeder, **_kw: FakeContainer(feeder)
+        fake_av.AudioResampler = lambda **_kw: types.SimpleNamespace(resample=lambda f: [f])
+
+        def factory(**kw):
+            st = TestPiperSynthesis.FakeStream(**kw)
+            made.append(st)
+            return st
+
+        v = Voice("Natural en-US-AvaNeural", "Female", "en-US", engine="edge", path="en-US-AvaNeural")
+        with mock.patch.dict(sys.modules, {"edge_tts": fake_edge, "av": fake_av}), \
+             mock.patch("flow.edge.QUEUE_MAX", 2), \
+             mock.patch("flow.edge.PREBUFFER_SEC", 0.0), \
+             mock.patch("sounddevice.RawOutputStream", side_effect=factory):
+            s = edge.Synth(v)
+            self.addCleanup(s.close)
+            self.assertTrue(s.say("one two three four five six"))
+            deadline = time.monotonic() + 5.0
+            while s.speaking and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertFalse(s.speaking)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(bytes(made[0].written), b"".join(chunks))
 
 
 if __name__ == "__main__":

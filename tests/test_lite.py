@@ -466,7 +466,7 @@ class TestOpeningAThingWithoutStartfile(unittest.TestCase):
         shell.assert_called_once_with("C:/somewhere")
 
     def test_darwin_and_linux_get_their_own_openers(self):
-        for platform, opener in (("darwin", "open"), ("linux", "xdg-open")):
+        for platform, opener in (("darwin", "/usr/bin/open"), ("linux", "/usr/bin/xdg-open")):
             with self.subTest(platform=platform):
                 with mock.patch.object(sys, "platform", platform), \
                         mock.patch("subprocess.Popen") as popen:

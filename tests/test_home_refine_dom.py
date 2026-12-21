@@ -29,7 +29,7 @@ class RefineApps(unittest.TestCase):
         self.addCleanup(browser.close)
         self.page = browser.new_page(viewport={"width": 1120, "height": 720})
         self.page.set_default_timeout(3000)
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=refine")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=refine")
 
     def add(self, name, kind):
         p = self.page

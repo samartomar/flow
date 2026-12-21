@@ -191,7 +191,7 @@ def build(force: bool = False, on_compile=None) -> Path:
         if not SOURCE.exists():
             raise NotAvailable(f"helper source missing: {SOURCE}")
         try:
-            which = _run(["xcrun", "--find", "swiftc"], 20.0)
+            which = _run(["/usr/bin/xcrun", "--find", "swiftc"], 20.0)
         except (OSError, subprocess.SubprocessError) as exc:
             raise NotAvailable(f"no Swift toolchain: {exc}") from exc
         if which.returncode != 0:
@@ -203,7 +203,7 @@ def build(force: bool = False, on_compile=None) -> Path:
         try:
             # `-parse-as-library` for `flow_stt`'s reason: `@main` and script mode are
             # mutually exclusive in a single-file build.
-            built = _run(["xcrun", "swiftc", "-O", "-parse-as-library",
+            built = _run(["/usr/bin/xcrun", "swiftc", "-O", "-parse-as-library",
                           "-o", str(partial), str(SOURCE)], BUILD_TIMEOUT_SEC)
         except (OSError, subprocess.SubprocessError) as exc:
             partial.unlink(missing_ok=True)
@@ -1195,10 +1195,11 @@ def start(profile, say, *, keys: bool = True, paste: bool = True,
         if talk_text in BUTTONS:
             from .buttons import button_hold
 
-            talk = button_hold(hotkeys.presses, talk_text)
+            talk = button_hold(hotkeys.presses, talk_text, gesture=gesture)
             talk.start()
             hotkeys.chord = talk
-            say(HOLD_LINE.format(gesture="hold", keys=talk.describe()))
+            line = HOLD_LINE if talk.gesture == "hold" else TOGGLE_LINE
+            say(line.format(gesture=talk.gesture, keys=talk.describe()))
             mods = None
         else:
             mods, reason = parse_chord(talk_text)

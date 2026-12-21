@@ -878,3 +878,57 @@ class TestPackagingProvenanceAndParity(unittest.TestCase):
             with self.assertRaises(ValueError):
                 not_mod._safe_dist_name(bad_dist)
         self.assertTrue(not_mod._is_notice_file(Path("_sounddevice_data/portaudio-binaries/README.md")))
+
+    def test_no_bare_executable_names_passed_to_subprocess(self):
+        import ast
+
+        bare_exes = {
+            "nvidia-smi", "powershell", "osascript", "launchctl", "xcrun",
+            "pgrep", "ioreg", "sysctl", "xattr", "afplay", "defaults", "ps",
+            "open", "xdg-open",
+        }
+        violations: list[str] = []
+
+        def literal_str(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            return None
+
+        def check_argv(node, path, lineno, env):
+            if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+                first = literal_str(node.elts[0])
+                if first is None and isinstance(node.elts[0], ast.Name):
+                    first = env.get(node.elts[0].id)
+                if first in bare_exes:
+                    violations.append(f"{path}:{lineno}: {first!r}")
+            elif isinstance(node, ast.Name) and node.id in env:
+                check_argv(env[node.id], path, lineno, env)
+            elif isinstance(node, ast.IfExp):
+                check_argv(node.body, path, lineno, env)
+                check_argv(node.orelse, path, lineno, env)
+
+        for py_path in sorted((ROOT / "flow").rglob("*.py")):
+            rel = py_path.relative_to(ROOT)
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(rel))
+            env: dict[str, object] = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    val = literal_str(node.value)
+                    if val is not None:
+                        env[node.targets[0].id] = val
+                    elif isinstance(node.value, (ast.List, ast.Tuple)):
+                        env[node.targets[0].id] = node.value
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                is_sub = (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id == "subprocess"
+                    and func.attr in ("run", "Popen")
+                )
+                is_helper_run = isinstance(func, ast.Name) and func.id == "_run"
+                if (is_sub or is_helper_run) and node.args:
+                    check_argv(node.args[0], rel, node.lineno, env)
+        self.assertEqual(violations, [])

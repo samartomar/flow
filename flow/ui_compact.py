@@ -297,7 +297,7 @@ def _open_mac_mic_settings() -> None:
     import subprocess
 
     try:
-        subprocess.Popen(["open", MAC_MIC_SETTINGS])
+        subprocess.Popen(["/usr/bin/open", MAC_MIC_SETTINGS])
     except OSError:
         pass
 

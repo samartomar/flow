@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -45,7 +46,7 @@ from ..history import (
 )
 from ..history import DAYS as HISTORY_DAYS
 from ..profile import SCREEN_DEFAULT, SCREEN_MODES, STYLES_MAX
-from .. import agents, agent_catalog
+from .. import agents, agent_catalog, refine
 from ..refine import EFFORTS, NAME_MAX, STYLE_MAX, named, selectable as available, style_text
 from ..session import CONVERSE, DICTATE, REFINE, RECENT_ANSWERED, RECENT_ASKED
 from ..snapshot import build_snapshot
@@ -1033,7 +1034,7 @@ class Api:
 
     def agent_preferences(self, body):
         try:
-            return self._call(lambda: agents.update(self.session, body))
+            return self._call_mutating(lambda: agents.update(self.session, body))
         except ValueError as exc:
             raise ApiError(str(exc)) from exc
 
@@ -1046,38 +1047,38 @@ class Api:
                 return eye.inline.change(body)
             except ValueError as exc:
                 raise ApiError(str(exc)) from exc
-        return self._call(change)
+        return self._call_mutating(change)
 
     def agent(self, body: dict) -> dict:
         s = self.session
         if "cli" in body:
             want = body["cli"]
             if want in (None, "auto"):
-                self._call(lambda: s.set_cli(None))
+                self._call_mutating(lambda: s.set_cli(None))
             else:
                 cli = named(str(want))
                 if cli is None or cli.name not in [c.name for c in available()]:
                     raise ApiError(f"{want} is not installed here")
-                self._call(lambda: s.set_cli(cli))
+                self._call_mutating(lambda: s.set_cli(cli))
         if "model" in body:
             model = body["model"]
             if not isinstance(model, str) or len(model) > 120:
                 raise ApiError("a model name is a short piece of text")
-            self._call(lambda: s.set_cli_model(model))
+            self._call_mutating(lambda: s.set_cli_model(model))
         if "effort" in body:
             if body["effort"] not in EFFORTS:
                 raise ApiError(f"effort is one of {', '.join(EFFORTS)}")
-            self._call(lambda: s.set_cli_effort(body["effort"]))
+            self._call_mutating(lambda: s.set_cli_effort(body["effort"]))
         if "screen" in body:
             if body["screen"] not in SCREEN_MODES:
                 raise ApiError(f"screen is one of {', '.join(SCREEN_MODES)}")
-            self._call(lambda: s.set_screen_mode(body["screen"]))
+            self._call_mutating(lambda: s.set_screen_mode(body["screen"]))
         if "timeout" in body:
             try:
                 seconds = float(body["timeout"])
             except (TypeError, ValueError):
                 raise ApiError("the wait is a number of seconds")
-            self._call(lambda: s.set_cli_timeout(seconds))
+            self._call_mutating(lambda: s.set_cli_timeout(seconds))
         return self.models({})
 
     def replies(self, body: dict) -> dict:
@@ -1113,7 +1114,7 @@ class Api:
         nothing happens"): Microsoft's service had refused his copy of its voices for six
         weeks. The wait is on this request's own thread, never the session's.
         """
-        if self._call(lambda: speaker.say(text)) is False:
+        if self._call_mutating(lambda: speaker.say(text)) is False:
             raise ApiError("that voice did not start - choose another in the list on "
                            "the Models page")
         ask = getattr(speaker, "trouble", None)
@@ -1336,9 +1337,10 @@ def reveal(folder: Path) -> None:
         if sys.platform == "win32":
             os.startfile(str(folder))  # noqa: S606 - a folder of Flow's own
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(folder)])
+            subprocess.Popen(["/usr/bin/open", str(folder)])
         else:
-            subprocess.Popen(["xdg-open", str(folder)])
+            opener = refine.trusted(shutil.which("xdg-open")) or "/usr/bin/xdg-open"
+            subprocess.Popen([opener, str(folder)])
     except OSError:
         pass
 
@@ -1367,6 +1369,8 @@ def pick_folder() -> str:
     """
     extra: dict = {}
     if sys.platform == "win32":
+        from .. import speak
+
         script = (
             "Add-Type -AssemblyName System.Windows.Forms;"
             "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
@@ -1374,11 +1378,11 @@ def pick_folder() -> str:
             "$d.UseDescriptionForTitle = $true;"
             "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }"
         )
-        cmd = ["powershell", "-NoProfile", "-STA", "-Command", script]
+        cmd = [speak._stock_host(), "-NoProfile", "-STA", "-Command", script]
         extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     elif sys.platform == "darwin":
-        cmd = ["osascript", "-e", 'POSIX path of (choose folder with prompt '
-                                  '"Choose the project folder Ask should answer about")']
+        cmd = ["/usr/bin/osascript", "-e", 'POSIX path of (choose folder with prompt '
+                                           '"Choose the project folder Ask should answer about")']
     else:
         return ""
     try:

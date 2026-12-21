@@ -249,6 +249,33 @@ class TestCrossPlatformWin32Mocks(unittest.TestCase):
             with mock.patch.object(hotkey, "Future", return_value=pending):
                 self.assertFalse(keys.rebind_capture("ask_once", "alt+shift+3"))
 
+            # Replacing ask_chord detaches old rider from talk.riders and _stopped guards _feed.
+            talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+            talk.installed = True
+            keys.chord = talk
+            old_ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}),
+                                   **hotkey.ASK_ACTIONS)
+            keys.ask_chord = old_ask
+            self.assertEqual(talk.riders, [old_ask])
+            new_ask = hotkey.Chord(keys.presses, frozenset({"alt", "shift"}),
+                                   **hotkey.ASK_ACTIONS)
+            keys.ask_chord = new_ask
+            old_ask.stop()
+            self.assertEqual(talk.riders, [new_ask])
+            # Feeding ctrl+alt+win through talk+riders or directly to stopped old_ask does not fire "ask".
+            keys.drain()
+            for msg, vk in ((hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL),
+                            (hotkey.WM_KEYDOWN, hotkey.VK_LMENU),
+                            (hotkey.WM_KEYDOWN, hotkey.VK_LWIN)):
+                talk._feed(msg, vk)
+                for r in list(talk.riders):
+                    r._feed(msg, vk)
+                old_ask._feed(msg, vk)
+            self.assertNotIn("ask", keys.drain())
+            keys.ask_chord = None
+            new_ask.stop()
+            self.assertEqual(talk.riders, [])
+
             keys.stop()
 
             # PostThreadMessageW retries ERROR_INVALID_THREAD_ID (1444)

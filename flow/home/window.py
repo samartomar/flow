@@ -141,11 +141,11 @@ def _other_candidates() -> list[tuple[str, str]]:
         # The agent CLIs' widened PATH (`refine.search_path`): a desktop launcher's PATH
         # is not the shell's. It is `base` unchanged off a Mac, so this is a no-op here
         # today; the Mac branch above needs no PATH, its browsers live at fixed bundles.
-        from ..refine import search_path
+        from ..refine import search_path, trusted
 
         wide = search_path()
         for name, commands in _LINUX.items():
-            found += [(name, path) for c in commands if (path := shutil.which(c, path=wide))]
+            found += [(name, path) for c in commands if (path := trusted(shutil.which(c, path=wide)))]
     return found
 
 
@@ -216,7 +216,7 @@ def launch(url: str, *, app_url: str | None = None) -> str:
             profile.mkdir(parents=True, exist_ok=True)
             target_url = app_url or url
             bootstrap = None
-            if "token=" in target_url:
+            if "code=" in target_url or "token=" in target_url:
                 bootstrap = _write_bootstrap(target_url, profile)
                 target_url = bootstrap.as_uri()
             flags = 0
@@ -262,7 +262,7 @@ def _mac_browser_pids() -> list[int]:
             # `pgrep -f` reads an extended regex: a home folder with `+` or `(` in its
             # name would otherwise never match (review 2026-12-06).
             pattern = re.sub(r"([.\[\]()*+?{}|^$\\])", r"\\\1", f"--user-data-dir={profile}")
-            cmd = ["pgrep", "-o"]
+            cmd = ["/usr/bin/pgrep", "-o"]
             if hasattr(os, "getuid"):
                 cmd.extend(["-u", str(os.getuid())])
             cmd.extend(["-f", "--", pattern])

@@ -11,15 +11,52 @@
 (() => {
   // ------------------------------------------------------------------ token, routes
   const PAGES = ["home", "history", "notes", "dictate", "refine", "transforms", "voice", "styles", "ask", "answer-styles", "perspectives", "models", "settings", "start"];
-  const start = new URLSearchParams(location.hash.slice(1));
-  if (start.get("token")) {
-    try { sessionStorage.setItem("flow-token", start.get("token")); } catch (_) { /* private */ }
-    const initialPage = PAGES.includes(start.get("page")) ? start.get("page") : "home";
-    const initialSection = ((initialPage === "settings" && /^[a-z]+$/.test(start.get("section") || ""))
-      || (["notes", "ask"].includes(initialPage) && start.get("section") === "editor")) ?
-      "/" + start.get("section") : "";
-    history.replaceState(null, "", "#/" + initialPage + initialSection);
+  class Gone extends Error {}
+
+  let TOKEN = "";
+  try { TOKEN = sessionStorage.getItem("flow-token") || ""; } catch (_) { TOKEN = ""; }
+  let authReady = Promise.resolve();
+
+  function redeemAuthCode(code) {
+    authReady = (async () => {
+      let res;
+      try {
+        res = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+          cache: "no-store",
+        });
+      } catch (_) {
+        throw new Gone("Flow is not running. Start it, then open Flow Home from the pill's menu.");
+      }
+      let payload = {};
+      try { payload = await res.json(); } catch (_) { payload = {}; }
+      if (res.status === 401 || !res.ok || !payload.token) {
+        throw new Gone(payload.error || "This window belongs to a Flow that has quit.");
+      }
+      TOKEN = payload.token;
+      try { sessionStorage.setItem("flow-token", TOKEN); } catch (_) { /* private */ }
+    })();
+    return authReady;
   }
+
+  function consumeBootstrapHash() {
+    const hash = location.hash.slice(1);
+    if (!hash || hash.startsWith("/")) return false;
+    const params = new URLSearchParams(hash);
+    const code = params.get("code");
+    if (!code) return false;
+    const initialPage = PAGES.includes(params.get("page")) ? params.get("page") : "home";
+    const initialSection = ((initialPage === "settings" && /^[a-z]+$/.test(params.get("section") || ""))
+      || (["notes", "ask"].includes(initialPage) && params.get("section") === "editor"))
+      ? "/" + params.get("section") : "";
+    history.replaceState(null, "", "#/" + initialPage + initialSection);
+    redeemAuthCode(code);
+    return true;
+  }
+
+  consumeBootstrapHash();
   // The machine this page describes. Home is served on 127.0.0.1 only (server.py), so the
   // browser showing it runs on the machine Flow runs on, and its own platform is the
   // answer — no field in the API for it. Read for wording only: "this PC", "Windows",
@@ -30,9 +67,6 @@
   const OS = MAC ? "macOS" : "Windows";
   const MOD = MAC ? "\u2318" : "Ctrl+";
 
-  let TOKEN = "";
-  try { TOKEN = sessionStorage.getItem("flow-token") || start.get("token") || ""; } catch (_) { TOKEN = start.get("token") || ""; }
-
   const current = () => {
     const m = location.hash.match(/^#\/([a-z-]+)/);
     return m && PAGES.includes(m[1]) ? m[1] : "home";
@@ -40,9 +74,8 @@
   const currentSettingsSection = () => location.hash.match(/^#\/settings\/([a-z]+)/)?.[1] || "";
 
   // ------------------------------------------------------------------ the API
-  class Gone extends Error {}
-
   async function api(path, body) {
+    await authReady;
     let res;
     try {
       res = await fetch("/api/" + path, {
@@ -2245,7 +2278,14 @@
     ev.preventDefault();
     recordShortcut({0: "mouse1", 1: "mouse3", 2: "mouse2", 3: "mouse4", 4: "mouse5"}[ev.button]);
   });
-  window.addEventListener("hashchange", () => show(true));
+  window.addEventListener("hashchange", () => {
+    const wasGone = goneShown;
+    if (consumeBootstrapHash()) {
+      goneShown = false;
+      if (wasGone) poll();
+    }
+    show(true);
+  });
 
   // ------------------------------------------------------------------ the poll
   let polls = 0;

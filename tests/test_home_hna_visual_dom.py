@@ -51,7 +51,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         }
         self.page.route("**/api/state", lambda route: route.fulfill(json=state))
         self.page.route("**/api/history/list", lambda route: route.fulfill(json=history))
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=history")
         self.page.wait_for_selector(".history-item")
 
     def test_shared_header_keeps_mode_and_sidebar_across_pages(self):
@@ -113,7 +113,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
 
     def test_dictionary_correction_and_snippet(self):
         page = self.page
-        page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=dictate")
         page.get_by_role("button", name="Add correction").click()
         page.get_by_label("When Flow writes").fill("pair a keet")
         page.get_by_label("Write instead").fill("Parakeet")
@@ -133,7 +133,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         page.locator(".spell-example").wait_for()
 
     def test_dictionary_keyboard(self):
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=dictate")
         example = self.page.locator(".spell-example button")
         example.click()
         self.page.locator('[data-act="correction-add"]').press("Tab")
@@ -147,7 +147,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.wait_for_selector(".spelling-table tbody tr", state="detached")
 
     def test_history_consent_and_pause(self):
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=history")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=history")
         choice = self.page.locator(".history-choice")
         self.assertIn("30 days", choice.inner_text())
         choice.locator('[data-act="history-decline"]').click()
@@ -162,7 +162,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         self.page.wait_for_selector('[data-act="history-pause"]')
 
     def test_dictionary_example_can_be_edited_and_saved(self):
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=dictate")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=dictate")
         self.page.locator(".spell-example button").click()
         save = self.page.locator('[data-act="correction-add"]')
         replacement = self.page.locator("#dictate-fix-right")
@@ -223,7 +223,7 @@ class TestHistoryNotesAskVisualDom(unittest.TestCase):
         from flow.flow_notes import NoteStore
         store = self.h.home.note_store = NoteStore(self.h.folder / "notes")
         store.create("Earlier draft")
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=notes")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=notes")
         self.page.get_by_role("searchbox", name="Search notes").fill("agenda")
         self.page.locator(".no-notes").wait_for()
         store.create("Team agenda")

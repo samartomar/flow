@@ -53,7 +53,7 @@ class HomeInFlowApp(unittest.TestCase):
         home._opened_window = False
         home._navigate = None
         server = mock.Mock(origin="http://127.0.0.1:5", token="t", window_query="w=1",
-                           window_title="Flow Home")
+                           window_title="Flow Home", issue_auth_code=mock.Mock(return_value="c"))
         home.server = lambda: server
         return home
 
@@ -69,7 +69,7 @@ class HomeInFlowApp(unittest.TestCase):
             self.assertEqual(home.open("history"), "")
         launch.assert_not_called()
         lines = out.getvalue().splitlines()
-        self.assertEqual(lines[0], "@flow-app home http://127.0.0.1:5/?w=1#token=t&page=settings")
+        self.assertEqual(lines[0], "@flow-app home http://127.0.0.1:5/?w=1#code=c&page=settings")
         self.assertEqual(len(lines), 2)
         self.assertEqual(home.take_navigate(), "history")
 
