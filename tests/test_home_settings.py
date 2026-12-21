@@ -358,13 +358,13 @@ class TestHoldRebindAndGesture(unittest.TestCase):
         from test_home import Pumped
         from test_recorder import _mock_win32_modules
 
-        with _mock_win32_modules() as (hotkey, _inject, _dlls):
-            h = Pumped(self)
-            h.profile.chord = "ctrl+win"
-            h.profile.ask_chord = "ctrl+alt+win"
-            h.profile.gesture = "toggle"
-            h.profile.save()
+        h = Pumped(self)
+        h.profile.chord = "ctrl+win"
+        h.profile.ask_chord = "ctrl+alt+win"
+        h.profile.gesture = "toggle"
+        h.profile.save()
 
+        with _mock_win32_modules() as (hotkey, _inject, _dlls):
             keys = hotkey.Hotkeys(hotkey.DEFAULT_BINDINGS)
             talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}), gesture="toggle")
             talk.installed = True

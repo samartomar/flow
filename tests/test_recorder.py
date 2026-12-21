@@ -97,6 +97,7 @@ class TestRecorderAndShortcuts(unittest.TestCase):
 def _mock_win32_modules():
     """Import `flow.hotkey` and `flow.inject` safely on any OS with mocked WinDLL."""
     saved = {name: sys.modules.get(name) for name in ("flow.hotkey", "flow.inject")}
+    had_dependents = {name: name in sys.modules for name in ("flow.ui", "flow.__main__")}
     dlls: dict[str, mock.MagicMock] = {}
     tids = iter(range(1001, 2000))
     thread_tids: dict[int, int] = {}
@@ -182,6 +183,9 @@ def _mock_win32_modules():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = mod
+        for name, existed in had_dependents.items():
+            if not existed:
+                sys.modules.pop(name, None)
 
 
 class TestCrossPlatformWin32Mocks(unittest.TestCase):
