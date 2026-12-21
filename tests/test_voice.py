@@ -1311,25 +1311,34 @@ class TestSplit4VoiceAndStreamHardening(unittest.TestCase):
                 synth._q, synth._speaking = q, True
                 epoch = synth._epoch
 
+                waiting = threading.Event()
+
+                def active():
+                    waiting.set()
+                    return synth._active(epoch)
+
+                worker = threading.Thread(target=speak.complete_audio_queue,
+                                          args=(q, active), daemon=True)
+
                 def fail(*args, **kwargs):
                     if q.empty():
                         q.put_nowait(b"last")
+                    worker.start()
+                    waiting.wait(1)
                     raise OSError("device or decoder unavailable")
 
-                with mock.patch.dict(sys.modules, {"av": types.SimpleNamespace(open=fail)}), \
-                        mock.patch("sounddevice.RawOutputStream", side_effect=fail):
-                    synth._play(q, epoch)
-                self.assertFalse(synth.speaking)
-                self.assertTrue(q.full())
-                worker = threading.Thread(target=speak.complete_audio_queue,
-                                          args=(q, lambda: synth._active(epoch)), daemon=True)
-                worker.start()
                 try:
+                    with mock.patch.dict(sys.modules, {"av": types.SimpleNamespace(open=fail)}), \
+                            mock.patch("sounddevice.RawOutputStream", side_effect=fail):
+                        synth._play(q, epoch)
+                    self.assertTrue(waiting.is_set())
+                    self.assertFalse(synth.speaking)
                     worker.join(1)
                     self.assertFalse(worker.is_alive())
                 finally:
                     synth.stop()
-                    worker.join(1)
+                    if worker.ident is not None:
+                        worker.join(1)
 
     def test_piper_preserves_all_chunks_in_order_when_queue_fills(self):
         from flow import piper

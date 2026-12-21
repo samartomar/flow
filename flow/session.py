@@ -884,6 +884,11 @@ class Draft:
         else:
             self.text = f"{self.text} {more}"
 
+    def append_speech(self, utterance: str) -> None:
+        spoken = not self.text or self.from_speech
+        self.append(utterance)
+        self.from_speech = spoken and bool(self.text)
+
     def set(self, value: str) -> None:
         self._remember()
         self.text = value
@@ -4358,10 +4363,7 @@ class Session:
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
         empty = not self.draft.text
-        was_speech = self._is_speech_origin() if not empty else False
-        self.draft.append(utterance)
-        if empty or was_speech:
-            self.draft.from_speech = True
+        self.draft.append_speech(utterance)
         if self.draft.revision == revision:
             return
         if empty:
@@ -4522,11 +4524,7 @@ class Session:
         command" on the same words would re-decode a different sentence — the original
         defect, reached through the recovery path for it.
         """
-        empty = not self.draft.text
-        was_speech = self._is_speech_origin() if not empty else False
-        self.draft.append(utterance)
-        if empty or was_speech:
-            self.draft.from_speech = True
+        self.draft.append_speech(utterance)
         self._last_append = Append(
             utterance,
             Utterance(-1, audio, self._capture_generation) if audio is not None else None,

@@ -60,7 +60,7 @@ def read(files, validate):
                     not isinstance(dev, str) or not dev or type(n) is not int or n < 1
                     for dev, n in floor.items()):
                 raise ValueError("Invalid publication")
-            floors.append(floor)
+            floors.append((floor, clocks))
         if (values.keys() != clocks.keys() or publication(values, clocks, floor) != file
                 or type(data["version"]) is not int):
             raise ValueError("Invalid publication")
@@ -74,14 +74,23 @@ def read(files, validate):
     alternatives, revisions = {}, {}
     for key, versions in entries.items():
         heads = []
+        possible_reset = False
         for value, clock in versions:
             if any(other != clock and _join([clock, other]) == other for _, other in versions):
                 continue
+            # A delayed writer (or a pre-upgrade interrupted sync) can bring
+            # back a live head after its tombstone was compacted. A floor is
+            # shared across keys, so it warrants review, never silent deletion.
+            if value is not None and any(
+                    key not in known and _join([clock, floor]) == floor for floor, known in floors):
+                possible_reset = True
             if value not in heads:
                 heads.append(value)
+        if possible_reset and None not in heads:
+            heads.insert(0, None)
         alternatives[key] = heads
         revisions[key] = _join(c for _, c in versions)
-    return alternatives, Revisions(revisions, _join(floors), live)
+    return alternatives, Revisions(revisions, _join(floor for floor, _ in floors), live)
 
 
 def merge(state, local, remote, clocks, categories, choices):
@@ -104,6 +113,8 @@ def merge(state, local, remote, clocks, categories, choices):
         compacted = bool(key in previous and not revision and gc_floor)
         if (portable.category(key) not in categories or key in state.get("excluded", [])
                 or key in portable.FIELDS and key not in local):
+            if len(options) > 1 and None in options:
+                raise SignInError("Resume syncing the conflicting entry and include its category to review the reset.")
             if portable.category(key) not in categories and len(options) > 1:
                 raise SignInError("Include the conflicting category to review all Drive copies.")
             if options:
@@ -113,7 +124,7 @@ def merge(state, local, remote, clocks, categories, choices):
             options = [None]
         changed = key in local and (key in state.get("resets", []) or
                                     key not in previous or local[key] != base.get(key))
-        if changed and previous.get(key) == revision:
+        if changed and previous.get(key) == revision and len(options) <= 1:
             options = []
         value = local.get(key) if changed or not options else options[0]
         others = [option for option in options if option != value]
