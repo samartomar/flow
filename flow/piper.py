@@ -342,33 +342,16 @@ class Synth:
             else:
                 return True
         if q is not None:
-            self._finish_queue(q)
+            from .speak import abort_audio_queue
+
+            abort_audio_queue(q)
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return False
 
-    def _put(self, q: queue.Queue, item: bytes, epoch: int) -> bool:
-        while True:
-            with self._lock:
-                if epoch != self._epoch:
-                    return False
-            try:
-                q.put(item, timeout=0.1)
-                return True
-            except queue.Full:
-                continue
-
-    @staticmethod
-    def _finish_queue(q: queue.Queue) -> None:
-        while True:
-            try:
-                q.put_nowait(None)
-                return
-            except queue.Full:
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    pass
+    def _active(self, epoch: int) -> bool:
+        with self._lock:
+            return epoch == self._epoch
 
     def _close_stream(self, stream, state: list[bool] | None, *, abort: bool) -> None:
         # Abort outside _stream_lock so any blocked stream.write() returns promptly.
@@ -398,6 +381,8 @@ class Synth:
         The generator is what makes `stop` cheap: abandoning it ends synthesis at the next
         sentence boundary, and nothing has to be killed or drained.
         """
+        from .speak import complete_audio_queue, push_audio_chunk
+
         try:
             if not self._loaded.wait(LOAD_WAIT_SEC):
                 return
@@ -411,14 +396,14 @@ class Synth:
 
             cfg = SynthesisConfig(length_scale=length_scale(self._rate))
             for chunk in model.synthesize(text, cfg):
-                if not self._put(q, chunk.audio_int16_bytes, epoch):
+                if not push_audio_chunk(q, chunk.audio_int16_bytes, lambda: self._active(epoch)):
                     return
         except Exception:
             # A model that failed on this input. The reply falls silent and the session
             # carries on, which is the contract every engine here shares.
             pass
         finally:
-            self._finish_queue(q)
+            complete_audio_queue(q, lambda: self._active(epoch))
 
     def _play(self, q: queue.Queue, epoch: int) -> None:
         """Write what the producer generates, after building a cushion first."""
@@ -546,7 +531,9 @@ class Synth:
             state, self._stream_closed = self._stream_closed, None
             q, self._q = self._q, None
         if q is not None:
-            self._finish_queue(q)
+            from .speak import abort_audio_queue
+
+            abort_audio_queue(q)
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return True

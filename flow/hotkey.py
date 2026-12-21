@@ -215,7 +215,7 @@ class Hotkeys:
         #: Ask's own chord (ctrl+alt+win), or None. It rides `chord`'s hook when there
         #: is one, and installs its own only when the talk chord is off — see
         #: `Chord.riders`.
-        self.ask_chord = None
+        self._ask_chord = None
         self.button_hook = MouseHook(self.presses, on_listeners_changed=self._sync_button_hook)
         self._ids: dict[int, str] = {}
         self._next_id = 1
@@ -238,6 +238,7 @@ class Hotkeys:
     def replace_chord(self, new):
         """Replace `self.chord` while preserving/transferring any riding chords."""
         previous = self._chord
+        riders = []
         if previous is not None and previous is not new:
             riders = list(getattr(previous, "riders", ()))
             if hasattr(previous, "riders"):
@@ -249,8 +250,47 @@ class Hotkeys:
             else:
                 for rider in riders:
                     if isinstance(rider, Chord) and not rider.installed:
+                        rider._stopped = False
                         rider.start()
+        if isinstance(new, Chord) and new.installed and isinstance(self._ask_chord, Chord):
+            if self._ask_chord.installed:
+                self._ask_chord.stop()
+            self._ask_chord._stopped = False
+            if self._ask_chord is not new and self._ask_chord not in new.riders:
+                new.riders.append(self._ask_chord)
+        elif (
+            not isinstance(new, Chord)
+            and isinstance(self._ask_chord, Chord)
+            and self._ask_chord is not previous
+            and self._ask_chord not in riders
+            and not self._ask_chord.installed
+        ):
+            self._ask_chord._stopped = False
+            self._ask_chord.start()
         self._chord = new
+        return previous
+
+    @property
+    def ask_chord(self):
+        return self._ask_chord
+
+    @ask_chord.setter
+    def ask_chord(self, value) -> None:
+        self.replace_ask_chord(value)
+
+    def replace_ask_chord(self, new):
+        """Replace `self.ask_chord`, updating any riding attachment on `self.chord`."""
+        previous = self._ask_chord
+        talk = self._chord
+        if previous is not None and previous is not new and hasattr(talk, "riders"):
+            talk.riders = [rider for rider in talk.riders if rider is not previous]
+        if isinstance(new, Chord) and isinstance(talk, Chord) and talk.installed:
+            if new.installed:
+                new.stop()
+            new._stopped = False
+            if new is not talk and new not in talk.riders:
+                talk.riders.append(new)
+        self._ask_chord = new
         return previous
 
     def _sync_button_hook(self) -> None:
@@ -788,6 +828,7 @@ class Chord:
         #: file is written around — a swap here is what makes that possible.
         self.clock = time.monotonic
         self.installed = False
+        self._stopped = False
         #: Which of `mods` are down right now. A set is the honest shape and the wrong
         #: one here — this is touched on the input path of every keystroke on the
         #: machine, so it is a plain dict of name -> bool, written in place.
@@ -909,6 +950,7 @@ class Chord:
             return None
 
     def stop(self) -> None:
+        self._stopped = True
         if self._thread.is_alive():
             _post_thread_message(self._tid, WM_QUIT, 0, 0)
             if threading.current_thread() is not self._thread:
@@ -979,6 +1021,8 @@ class Chord:
         left is the part that genuinely is Win32: which virtual key is which modifier,
         and what the words on the queue are called.
         """
+        if self._stopped:
+            return
         # Mirrored rather than read from the machine, because `self.gesture` is a plain
         # attribute precisely so that switching it at runtime is one assignment that
         # cannot fail — `Chord`'s own docstring argues for it. A property over

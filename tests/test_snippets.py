@@ -89,3 +89,29 @@ class Snippets(unittest.TestCase):
         self.s.toggle_mode(to=DICTATE)
         self.assertEqual(self.s.send(), "sk-updated")
         self.assertEqual(self.s.thread.last, "api key")
+
+    def test_snippet_expansion_preserved_across_hand_edit_and_local_edit_but_not_non_speech(self):
+        self.assertEqual(self.post(**self.entry)[0], 200)
+
+        # 1. Dictate -> begin_edit -> commit_edit -> send expands.
+        self.s._route("My sign of.")
+        self.assertEqual(self.s.begin_edit(), "My sign of.")
+        self.s.commit_edit("My sign off.")
+        self.assertEqual(self.s.send(), self.entry["text"])
+
+        # 2. begin_edit on empty draft -> commit_edit -> send does NOT expand.
+        self.assertEqual(self.s.begin_edit(), "")
+        self.s.commit_edit("My sign off.")
+        self.assertEqual(self.s.send(), "My sign off.")
+
+        # 3. paste_draft -> begin_edit -> commit_edit -> send does NOT expand.
+        self.assertEqual(self.s.paste_draft("My sign of."), "")
+        self.assertEqual(self.s.begin_edit(), "My sign of.")
+        self.s.commit_edit("My sign off.")
+        self.assertEqual(self.s.send(), "My sign off.")
+
+        # 4. Dictate -> spoken local edit -> send expands.
+        self.s._route("My sign of.")
+        self.s._route("change of to off")
+        self.assertEqual(self.s.draft.text, "My sign off.")
+        self.assertEqual(self.s.send(), self.entry["text"])

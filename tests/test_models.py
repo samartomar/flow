@@ -79,7 +79,7 @@ class TestAMacNamesItsGpu(unittest.TestCase):
     def test_the_chip_its_cores_and_metal_and_no_memory_figure(self):
         got, run = self.ask(self.IOREG)
         self.assertEqual(got, {"name": "Apple M5 Pro, 20-core GPU, Metal", "memory_mb": None})
-        self.assertEqual(run.call_args[0][0][0], "ioreg")  # never nvidia-smi on a Mac
+        self.assertEqual(run.call_args[0][0][0], "/usr/sbin/ioreg")  # never nvidia-smi on a Mac
 
     def test_an_intel_mac_or_a_failed_query_is_no_gpu(self):
         self.assertIsNone(self.ask("")[0])

@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import base64
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -268,6 +269,36 @@ def native_host() -> str:
     answer there is `SAY`, a fixed path.
     """
     return SAY if NATIVE == "say" else host()
+
+
+def abort_audio_queue(q: queue.Queue) -> None:
+    """Evict at most one buffered item and enqueue EOF `None` for cancelled/expired epochs."""
+    while True:
+        try:
+            q.put_nowait(None)
+            return
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+
+
+def push_audio_chunk(q: queue.Queue, item, active) -> bool:
+    """Enqueue `item` without dropping chunks while `active()` remains True."""
+    while active():
+        try:
+            q.put(item, timeout=0.05)
+            return True
+        except queue.Full:
+            continue
+    return False
+
+
+def complete_audio_queue(q: queue.Queue, active) -> None:
+    """Wait to enqueue EOF `None` while `active()` holds so buffered chunks are never evicted."""
+    if not push_audio_chunk(q, None, active):
+        abort_audio_queue(q)
 
 
 class Voice(NamedTuple):

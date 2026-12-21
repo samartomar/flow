@@ -1252,6 +1252,38 @@ class TestLifecycleHardeningAndStartup(unittest.TestCase):
         diag_cls.return_value.close.assert_called_once_with()
         hist_cls.return_value.flush.assert_called_once_with()
 
+    def test_mouse_dictate_toggle_with_keyboard_ask_chord_starts_ask_hook_standalone(self):
+        import flow.__main__ as mod
+        from flow.buttons import ButtonHold
+        from test_recorder import _mock_win32_modules
+
+        with _mock_win32_modules() as (hotkey, _inject, _dlls):
+            hotkeys = hotkey.Hotkeys(hotkey.DEFAULT_BINDINGS)
+            profile = mock.Mock(chord="mouse4", gesture="toggle", ask_chord="ctrl+alt+win")
+            start_calls = []
+
+            def fake_start(chord_self, _timeout=2.0):
+                start_calls.append(chord_self)
+                chord_self.installed = True
+                return True
+
+            out = io.StringIO()
+            with mock.patch.object(hotkey.Chord, "start", fake_start), \
+                    contextlib.redirect_stdout(out):
+                talk = mod._chord(profile, hotkeys, hotkey.Chord, hotkey.parse_chord,
+                                  hotkey._echo, hotkey.CHORD_IGNORED_LINE,
+                                  hotkey.CHORD_UNAVAILABLE, "ctrl+win")
+                ask = mod._ask_chord(profile, hotkeys, hotkey.Chord, hotkey.parse_chord,
+                                     hotkey._echo, "ctrl+alt+win")
+        self.assertIsInstance(talk, ButtonHold)
+        self.assertEqual(talk.gesture, "toggle")
+        self.assertEqual(talk.riders, [])
+        self.assertIsInstance(ask, hotkey.Chord)
+        self.assertTrue(ask.installed)
+        self.assertEqual(start_calls, [ask])
+        self.assertIn("chord   toggle", out.getvalue())
+        self.assertIn("chord   ask", out.getvalue())
+
     @unittest.skipUnless(sys.platform != "win32", "POSIX single-instance parity")
     def test_linux_uses_posix_single_instance_guard_and_survives_oserror(self):
         import flow.desktop_launch

@@ -456,7 +456,7 @@ def chip() -> str:
     if _CHIP_CACHE is not None:
         return _CHIP_CACHE
     try:
-        out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"],
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
                              capture_output=True, text=True, timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""

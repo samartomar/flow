@@ -416,6 +416,8 @@ _nvidia_cache: bool | None = None
 
 
 def _nvidia_smi() -> str | None:
+    from .refine import trusted
+
     # Match Setup's Windows driver locations before looking on PATH.
     for variable, relative in (
         ("SystemRoot", "System32/nvidia-smi.exe"),
@@ -426,7 +428,9 @@ def _nvidia_smi() -> str | None:
             candidate = Path(root) / relative
             if candidate.is_file():
                 return str(candidate)
-    return shutil.which("nvidia-smi")
+    if os.name != "nt" and Path("/usr/bin/nvidia-smi").is_file():
+        return "/usr/bin/nvidia-smi"
+    return trusted(shutil.which("nvidia-smi"))
 
 
 def _nvidia_present() -> bool:
@@ -520,7 +524,7 @@ def _apple_silicon() -> bool:
     if platform.machine() == "arm64":
         return True
     try:
-        out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True,
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], capture_output=True,
                              text=True, timeout=5)
         return out.stdout.strip() == "1"
     except (OSError, subprocess.SubprocessError):
@@ -1112,7 +1116,7 @@ def _make_runnable(exe: Path) -> None:
         raise NotAvailable(f"could not make the GPU helper executable: {exc}") from exc
     if sys.platform == "darwin":
         try:
-            subprocess.run(["xattr", "-d", "com.apple.quarantine", str(exe)],
+            subprocess.run(["/usr/bin/xattr", "-d", "com.apple.quarantine", str(exe)],
                            capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1586,7 +1590,7 @@ def _alive(pid: int) -> bool:
 def _command_of(pid: int) -> str:
     """The executable path of process `pid`, as `ps` reports it, or ""."""
     try:
-        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True,
+        out = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True,
                              text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return ""

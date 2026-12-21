@@ -228,6 +228,12 @@ func testHomeOriginIsolation() {
            "instance must allow exact shown origin")
     expect(!home.isHome(URL(string: "http://127.0.0.1:8080/")),
            "instance must reject different port after show")
+    expect(home.isNotesEditorFragment("/notes/editor"),
+           "canonical notes editor fragment should match")
+    expect(home.isNotesEditorFragment("code=abc&page=notes&section=editor"),
+           "bootstrap code notes editor fragment should match")
+    expect(!home.isNotesEditorFragment("code=abc&page=notes"),
+           "notes index fragment should not match notes editor")
     home.close()
 }
 

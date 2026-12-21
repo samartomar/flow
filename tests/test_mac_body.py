@@ -200,7 +200,7 @@ class TestHomeOnAMac(unittest.TestCase):
             self.assertEqual(window._mac_browser_pids(), [311])
         argv = run.call_args.args[0]
         # `--` first, or pgrep reads the flag as one of its own options (measured).
-        self.assertEqual(argv[:2], ["pgrep", "-o"])
+        self.assertEqual(argv[:2], ["/usr/bin/pgrep", "-o"])
         if hasattr(os, "getuid"):
             self.assertIn("-u", argv)
             self.assertEqual(argv[argv.index("-u") + 1], str(os.getuid()))
@@ -441,3 +441,25 @@ class TestTheBlockedStripGoesToTheSwitch(unittest.TestCase):
         with mock.patch.object(uc, "_open_mac_mic_settings") as opened:
             p._on_press(mock.Mock(x=0, y=p.dev(uc.NOTICE_H - 1)))
         opened.assert_called_once_with()
+
+    def test_mac_mouse_button_startup_preserves_toggle_gesture(self):
+        from types import SimpleNamespace
+        from flow import keys_mac
+        from flow.buttons import ButtonHold
+
+        profile = SimpleNamespace(chord="mouse4", ask_chord="", gesture="toggle",
+                                  hotkeys={}, faults=())
+        helper = mock.Mock()
+        helper.start.return_value = "ready"
+        helper.keys = "ready"
+        helper.voiceover = False
+        helper.ask.return_value = None
+        lines = []
+        hotkeys, _ = keys_mac.start(
+            profile, lines.append,
+            helper_factory=mock.Mock(return_value=helper),
+            builder=lambda on_compile=None: Path("/bin/flow-keys"),
+        )
+        self.assertIsInstance(hotkeys.chord, ButtonHold)
+        self.assertEqual(hotkeys.chord.gesture, "toggle")
+        self.assertTrue(any("toggle" in line and "mouse4" in line for line in lines))

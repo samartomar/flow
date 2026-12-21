@@ -86,7 +86,7 @@ def set_open_at_login(enabled: bool) -> None:
     if not enabled:
         if path.exists():
             try:
-                _run(["launchctl", "bootout", domain, str(path)])
+                _run(["/bin/launchctl", "bootout", domain, str(path)])
             except ApiError as exc:
                 msg = str(exc).lower()
                 if not any(hint in msg for hint in (
@@ -107,7 +107,7 @@ def set_open_at_login(enabled: bool) -> None:
     }))
     temporary.replace(path)
     try:
-        _run(["launchctl", "bootstrap", domain, str(path)])
+        _run(["/bin/launchctl", "bootstrap", domain, str(path)])
     except ApiError:
         path.unlink(missing_ok=True)
         raise

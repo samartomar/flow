@@ -343,10 +343,13 @@ class SettingsService:
         attr = "chord" if action == "dictate" else "ask_chord"
         previous = getattr(hotkeys, attr, None)
         ask = action == "ask"
-        if shortcut in BUTTONS:
+        gesture = "hold" if ask else getattr(self.api.profile, "gesture", "hold")
+        if not (shortcut or "").strip():
+            new = None
+        elif shortcut in BUTTONS:
             from ...buttons import button_hold
 
-            new = button_hold(hotkeys.presses, shortcut, ask=ask)
+            new = button_hold(hotkeys.presses, shortcut, ask=ask, gesture=gesture)
             new.start()
         elif sys.platform == "darwin":
             from ...keys_mac import MacChord, parse_chord
@@ -354,7 +357,8 @@ class SettingsService:
             mods, _why = parse_chord(shortcut)
             if mods is None:
                 return False
-            new = MacChord(hotkeys.presses, mods, gesture="hold", action="ask" if ask else "talk",
+            new = MacChord(hotkeys.presses, mods, gesture=gesture,
+                           action="ask" if ask else "talk",
                            end_action="ask-end" if ask else "talk-end",
                            break_action="ask-break" if ask else "talk-break",
                            toggle_action="ask-toggle" if ask else "toggle")
@@ -365,17 +369,27 @@ class SettingsService:
             mods, _why = parse_chord(shortcut)
             if mods is None:
                 return False
-            options = ASK_ACTIONS if ask else {"gesture": getattr(self.api.profile, "gesture", "hold")}
+            options = ASK_ACTIONS if ask else {"gesture": gesture}
             new = Chord(hotkeys.presses, mods, **options)
-            if not new.start():
-                return False
+            talk = getattr(hotkeys, "chord", None)
+            if not (ask and isinstance(talk, Chord) and getattr(talk, "installed", False)):
+                if not new.start():
+                    return False
         setattr(hotkeys, attr, new)
+        if ask and not hasattr(hotkeys, "replace_ask_chord"):
+            talk = getattr(hotkeys, "chord", None)
+            riders = getattr(talk, "riders", None)
+            if isinstance(riders, list):
+                if previous is not None and previous in riders:
+                    riders[:] = [rider for rider in riders if rider is not previous]
+                if new is not None and not getattr(new, "installed", False) and new not in riders:
+                    riders.append(new)
         mouse = getattr(hotkeys, "button_hook", None)
         if mouse is not None:
             mouse.listeners = [listener for listener in mouse.listeners if listener is not previous]
-            if shortcut in BUTTONS:
+            if shortcut in BUTTONS and new is not None:
                 mouse.listeners.append(new)
-        if previous is not None:
+        if previous is not None and previous is not new:
             previous.stop()
         return True
 

@@ -27,8 +27,11 @@ from __future__ import annotations
 
 import os
 import posixpath
+import shutil
 import subprocess
 import sys
+
+from . import refine
 
 from .edits import SEND_ENTER_WORD, SEND_WORD, TAKE_VERBS
 
@@ -364,7 +367,8 @@ def open_path(target: str | os.PathLike[str], *, directory: bool = False) -> Non
     if sys.platform == "win32":
         os.startfile(target)
         return
-    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    opener = ("/usr/bin/open" if sys.platform == "darwin"
+              else (refine.trusted(shutil.which("xdg-open")) or "/usr/bin/xdg-open"))
     try:
         subprocess.Popen(
             [opener, resolved],

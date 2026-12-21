@@ -260,7 +260,7 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
 
         def run(argv, timeout):
             calls.append(argv)
-            if argv[:2] == ["xcrun", "swiftc"]:
+            if argv[:2] == ["/usr/bin/xcrun", "swiftc"]:
                 self.binary.parent.mkdir(parents=True, exist_ok=True)
                 self.binary.write_text("built")
             return mock.Mock(returncode=0, stdout="", stderr="")
@@ -272,7 +272,7 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
                 mock.patch.object(native, "_run", run):
             native.build()
             native.build()
-        self.assertEqual(sum(1 for c in calls if c[:2] == ["xcrun", "swiftc"]), 1)
+        self.assertEqual(sum(1 for c in calls if c[:2] == ["/usr/bin/xcrun", "swiftc"]), 1)
         self.assertTrue(native._up_to_date())
 
     def test_a_changed_source_or_plist_is_rebuilt(self):
@@ -284,7 +284,7 @@ class TestTheHelperIsRebuiltWhenItsSourceChanges(unittest.TestCase):
             native.build()
             self.plist.write_text("<plist><dict/></plist>")
             native.build()
-        self.assertEqual(sum(1 for c in calls if c[:2] == ["xcrun", "swiftc"]), 3)
+        self.assertEqual(sum(1 for c in calls if c[:2] == ["/usr/bin/xcrun", "swiftc"]), 3)
 
     def test_an_unstamped_binary_from_an_older_flow_is_not_trusted_by_auto(self):
         self.binary.parent.mkdir(parents=True)
@@ -407,7 +407,7 @@ class TestTheStatusIsAskedBeforeTheProbe(unittest.TestCase):
             plist.write_text("<plist/>")
 
             def fake_run(argv, timeout):
-                if argv[:2] == ["xcrun", "swiftc"]:
+                if argv[:2] == ["/usr/bin/xcrun", "swiftc"]:
                     out = Path(argv[argv.index("-o") + 1])
                     self.assertNotEqual(out, binary)
                     self.assertEqual(out.parent, bin_dir)

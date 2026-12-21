@@ -783,12 +783,12 @@ class TestHelpFittingAndOpenPathHardening(unittest.TestCase):
                 with mock.patch("subprocess.Popen") as popen:
                     helpfile.open_path(Path(d) / "." / "not-a-dir.txt")
                 popen.assert_called_once()
-                self.assertEqual(popen.call_args.args[0], ["open", os.path.abspath(str(file_path))])
+                self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", os.path.abspath(str(file_path))])
                 self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
             with mock.patch.object(helpfile.os, "name", "nt"), \
                     mock.patch("subprocess.Popen") as popen:
                 helpfile.open_path("/somewhere")
-            self.assertEqual(popen.call_args.args[0], ["open", "/somewhere"])
+            self.assertEqual(popen.call_args.args[0], ["/usr/bin/open", "/somewhere"])
 
 
 

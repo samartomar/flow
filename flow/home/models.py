@@ -137,14 +137,16 @@ def gpu() -> dict | None:
             result = _apple_gpu()
         else:
             try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-                out = subprocess.run(
-                    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, timeout=5, creationflags=flags,
-                ).stdout.strip().splitlines()
-                if out:
-                    name, _, memory = out[0].partition(",")
-                    result = {"name": name.strip(), "memory_mb": int(float(memory.strip() or 0))}
+                exe = parakeet._nvidia_smi()
+                if exe:
+                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+                    out = subprocess.run(
+                        [exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                        capture_output=True, text=True, timeout=5, creationflags=flags,
+                    ).stdout.strip().splitlines()
+                    if out:
+                        name, _, memory = out[0].partition(",")
+                        result = {"name": name.strip(), "memory_mb": int(float(memory.strip() or 0))}
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         _GPU = result
@@ -169,7 +171,7 @@ def _apple_gpu() -> dict:
     any number there would be the machine's RAM under a label that says otherwise.
     """
     try:
-        out = subprocess.run(["ioreg", "-rc", "AGXAccelerator", "-d1"], capture_output=True,
+        out = subprocess.run(["/usr/sbin/ioreg", "-rc", "AGXAccelerator", "-d1"], capture_output=True,
                              text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return {}

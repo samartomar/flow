@@ -1241,6 +1241,7 @@ class Session:
         self._playback_ids: tuple[int, ...] = ()
         self._playback_handoff = None
         self._speech_revision = -1
+        self._edit_from_speech = False
         #: The audio of the utterance being decoded, kept until routing is done so a
         #: suspected mis-heard command can be re-decoded without asking the user to
         #: say it again.
@@ -3332,6 +3333,7 @@ class Session:
         if p.kind == "append":
             self._append_dictation(utterance, record)
         elif p.kind == "undo":
+            was_speech = self._is_speech_origin()
             # P8: an undo that lands straight on top of an append is the signature of
             # a command the router read as dictation. Recorded before the undo, since
             # undoing is what clears the evidence.
@@ -3339,11 +3341,15 @@ class Session:
                 self.profile.note_misroute(self._last_append.text)
             if not self.draft.undo():
                 self._emit("note", "nothing to undo")
+            else:
+                self._keep_speech_origin(was_speech)
         elif p.kind == "local":
+            was_speech = self._is_speech_origin()
             before = self.draft.text
             new, applied = apply_local(before, p)
             if applied:
                 self.draft.set(new)
+                self._keep_speech_origin(was_speech)
                 # Repeated corrections are offered for review in the Dictionary.
                 #
                 # The case operations are in this list, and they are not an afterthought:
@@ -4354,7 +4360,11 @@ class Session:
         # matching words or from the most recently completed decode.
         revision = self.draft.revision
         empty = not self.draft.text
+        empty = not self.draft.text
+        was_speech = self._is_speech_origin() if not empty else False
         self.draft.append(utterance)
+        if empty or was_speech:
+            self._speech_revision = self.draft.revision
         if self.draft.revision == revision:
             return
         if empty:
@@ -4449,6 +4459,13 @@ class Session:
             and bool(self.draft.text)
         )
 
+    def _is_speech_origin(self) -> bool:
+        return self._speech_revision == self.draft.revision and bool(self.draft.text)
+
+    def _keep_speech_origin(self, was_speech: bool) -> None:
+        if was_speech and self.draft.text:
+            self._speech_revision = self.draft.revision
+
     def rescue_last_append(self) -> bool:
         """"That was a command." Take back the last dictation and re-read it.
 
@@ -4474,10 +4491,12 @@ class Session:
         )
         self._last_append = None
 
+        was_speech = self._is_speech_origin()
         restored = self.draft.undo()
         if not restored:
             self._emit("note", "nothing to re-read")
             return False
+        self._keep_speech_origin(was_speech)
 
         p = plan(utterance, self.draft.text, self.send_words, mode=self.mode)
         if self._apply_rescued_plan(p, "re-read"):
@@ -4510,7 +4529,11 @@ class Session:
         command" on the same words would re-decode a different sentence — the original
         defect, reached through the recovery path for it.
         """
+        empty = not self.draft.text
+        was_speech = self._is_speech_origin() if not empty else False
         self.draft.append(utterance)
+        if empty or was_speech:
+            self._speech_revision = self.draft.revision
         self._last_append = Append(
             utterance,
             Utterance(-1, audio, self._capture_generation) if audio is not None else None,
@@ -4557,17 +4580,21 @@ class Session:
             self._emit("send", p.op)
             return True
         if p.kind == "undo":
+            was_speech = self._is_speech_origin()
             if self.draft.undo():
+                self._keep_speech_origin(was_speech)
                 self._emit("edit", f"{verb} — undid")
             else:
                 self._emit("note", "nothing to undo")
             self._after_draft_change()
             return True
         if p.kind == "local":
+            was_speech = self._is_speech_origin()
             before = self.draft.text
             new, applied = apply_local(before, p)
             if applied:
                 self.draft.set(new)
+                self._keep_speech_origin(was_speech)
                 if self.profile is not None and p.op in LEARNABLE:
                     gone = removed_text(before, new).split(" … ")[0]
                     got = added_text(before, new).split(" … ")[0]
@@ -4746,6 +4773,7 @@ class Session:
         self.editing = True
         self._edit_revision = self.draft.revision
         self._edit_panel_only = initial is not None
+        self._edit_from_speech = not self._edit_panel_only and self._is_speech_origin()
         self._edit_opened = initial if initial is not None else self.draft.text
         self.diag.write("edit", ok=True, chars=len(self._edit_opened))
         self._emit("note", "editing - the microphone is off while you type")
@@ -4756,6 +4784,8 @@ class Session:
         if not self.editing:
             return
         self.editing = False
+        was_speech = self._edit_from_speech or self._is_speech_origin()
+        self._edit_from_speech = False
         moved = not self._edit_panel_only and self.draft.revision != self._edit_revision
         learned = 0
         original = self._edit_opened if self._edit_panel_only else self.draft.text
@@ -4766,6 +4796,7 @@ class Session:
             # previous text goes on the undo stack for free.
             if not self._edit_panel_only:
                 self.draft.set(text)
+                self._keep_speech_origin(was_speech)
             # Against what the box opened on, not against the draft: see `_edit_opened`.
             # Only a later acceptance can add an inferred pair to the Dictionary.
             learned = self._learn_typed(self._edit_opened, text)
@@ -4855,6 +4886,7 @@ class Session:
         if not self.editing:
             return
         self.editing = False
+        self._edit_from_speech = False
         self._emit("note", "editing cancelled - listening again")
         self.diag.write("edit", ok=False, route="cancel")
 

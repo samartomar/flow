@@ -347,3 +347,83 @@ window.FlowSettings.close(null);
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestHoldRebindAndGesture(unittest.TestCase):
+    def test_rebind_ask_chord_and_undo_cleans_riders_and_preserves_mouse_toggle_gesture(self):
+        from unittest import mock
+        import flow.home.api as home_api
+        import flow.home.services.settings as home_settings
+        from flow.buttons import ButtonHold
+        from test_home import Pumped
+        from test_recorder import _mock_win32_modules
+
+        h = Pumped(self)
+        h.profile.chord = "ctrl+win"
+        h.profile.ask_chord = "ctrl+alt+win"
+        h.profile.gesture = "toggle"
+        h.profile.save()
+
+        with _mock_win32_modules() as (hotkey, _inject, _dlls):
+            keys = hotkey.Hotkeys(hotkey.DEFAULT_BINDINGS)
+            talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}), gesture="toggle")
+            talk.installed = True
+            keys.chord = talk
+            initial_ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}),
+                                       **hotkey.ASK_ACTIONS)
+            keys.ask_chord = initial_ask
+            h.home.hotkeys = keys
+            self.assertEqual(talk.riders, [initial_ask])
+
+            with mock.patch.object(home_settings.sys, "platform", "win32"), \
+                    mock.patch.object(home_api, "available", return_value=[]), \
+                    mock.patch.object(home_settings, "_open_at_login", return_value=False), \
+                    mock.patch.object(hotkey.Chord, "start", return_value=True):
+                # Rebind Ask from ctrl+alt+win -> alt+shift: old rider removed & stopped.
+                status, page = h.call("POST", "/api/settings/recorder",
+                                      {"action": "ask", "shortcut": "alt+shift"})
+                self.assertEqual(status, 200)
+                self.assertEqual(len(talk.riders), 1)
+                self.assertIs(talk.riders[0], keys.ask_chord)
+                self.assertTrue(initial_ask._stopped)
+                self.assertNotIn(initial_ask, talk.riders)
+                # Feeding ctrl+alt+win to talk+riders no longer emits "ask".
+                for msg, vk in ((hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL),
+                                (hotkey.WM_KEYDOWN, hotkey.VK_LMENU),
+                                (hotkey.WM_KEYDOWN, hotkey.VK_LWIN)):
+                    talk._feed(msg, vk)
+                    for r in list(talk.riders):
+                        r._feed(msg, vk)
+                self.assertNotIn("ask", keys.drain())
+
+                # Rebind Ask -> mouse5: alt+shift rider removed & stopped.
+                prev_ask = keys.ask_chord
+                status, page2 = h.call("POST", "/api/settings/recorder",
+                                       {"action": "ask", "shortcut": "mouse5"})
+                self.assertEqual(status, 200)
+                self.assertIsInstance(keys.ask_chord, ButtonHold)
+                self.assertEqual(talk.riders, [])
+                self.assertTrue(prev_ask._stopped)
+
+                # Undo back to "" when previous was "" cleanly detaches & stops rider.
+                h.profile.ask_chord = ""
+                h.profile.save()
+                status, page3 = h.call("POST", "/api/settings/recorder",
+                                       {"action": "ask", "shortcut": "alt+shift"})
+                self.assertEqual(status, 200)
+                undo_token = page3["recorder"]["undo"]
+                self.assertTrue(undo_token)
+                alt_ask = keys.ask_chord
+                self.assertEqual(talk.riders, [alt_ask])
+                status, page4 = h.call("POST", "/api/settings/recorder", {"undo": undo_token})
+                self.assertEqual(status, 200)
+                self.assertIsNone(keys.ask_chord)
+                self.assertEqual(talk.riders, [])
+                self.assertTrue(alt_ask._stopped)
+
+                # Rebind Dictate -> mouse4 when profile.gesture == "toggle": ButtonHold keeps toggle!
+                status, _ = h.call("POST", "/api/settings/recorder",
+                                   {"action": "dictate", "shortcut": "mouse4"})
+                self.assertEqual(status, 200)
+                self.assertIsInstance(keys.chord, ButtonHold)
+                self.assertEqual(keys.chord.gesture, "toggle")

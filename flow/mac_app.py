@@ -97,7 +97,7 @@ def say_already_running(run=None) -> bool:
 
     run = subprocess.run if run is None else run
     try:
-        run(["osascript", "-e", f'display alert "Flow" message "{ALREADY_RUNNING}"'],
+        run(["/usr/bin/osascript", "-e", f'display alert "Flow" message "{ALREADY_RUNNING}"'],
             capture_output=True, timeout=120)
         return True
     except (OSError, subprocess.SubprocessError):

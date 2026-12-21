@@ -42,7 +42,7 @@ def _probe_macos_theme() -> None:
     dark = False
     try:
         answer = subprocess.run(
-            ["defaults", "read", "-g", "AppleInterfaceStyle"],
+            ["/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle"],
             capture_output=True, text=True, timeout=1, check=False,
         )
         dark = answer.returncode == 0 and answer.stdout.strip() == "Dark"

@@ -921,12 +921,14 @@ class TestDItLearnsNothingAboutTheKeysItRejects(unittest.TestCase):
         # the same four derived fields that line carried (armed, other, talking, the
         # tap clock), so a key repeat that changed none of them is not written again.
         # It is a copy of the trace's own verdict and cannot hold a key.
+        # Argued again for `_stopped`: one lifecycle boolean indicating `stop()` ran so a
+        # replaced or detached rider cannot keep firing; it cannot hold a keystroke.
         chord, _presses = _chord()
         _Keyboard(chord).down(VK_LCONTROL, VK_LWIN, VK_A).up(VK_A, VK_LWIN, VK_LCONTROL)
         self.assertEqual(
             set(vars(chord)),
             {"presses", "mods", "action", "warm_action", "end_action", "break_action",
-             "toggle_action", "gesture", "clock", "installed", "_down", "_other",
+             "toggle_action", "gesture", "clock", "installed", "_stopped", "_down", "_other",
              "_extra", "_armed", "_talking", "_hold", "riders", "touched", "own_key",
              "_hook",
              "_tid", "_ready", "_proc", "_thread", "trace", "_traced"},

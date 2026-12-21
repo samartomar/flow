@@ -838,7 +838,7 @@ def mac_host_app(pid: int | None = None, ps=None) -> str:
 
     try:
         if ps is None:
-            out = subprocess.run(["ps", "-eo", "pid=,ppid=,comm="],
+            out = subprocess.run(["/bin/ps", "-eo", "pid=,ppid=,comm="],
                                  capture_output=True, text=True, timeout=2).stdout
             table: dict[int, tuple[int, str]] = {}
             for line in out.splitlines():

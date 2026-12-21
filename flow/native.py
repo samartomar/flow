@@ -93,7 +93,7 @@ _BUILD_LOCK = threading.Lock()
 def _compile_argv(output: Path | None = None) -> list[str]:
     """`swiftc`'s arguments: the plist is linked in as `__TEXT,__info_plist` when present."""
     target = output or BINARY
-    argv = ["xcrun", "swiftc", "-O", "-parse-as-library", "-o", str(target), str(SOURCE)]
+    argv = ["/usr/bin/xcrun", "swiftc", "-O", "-parse-as-library", "-o", str(target), str(SOURCE)]
     if PLIST.exists():
         argv += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
                  "-Xlinker", str(PLIST)]
@@ -117,7 +117,7 @@ def build(force: bool = False) -> Path:
         if not SOURCE.exists():
             raise NotAvailable(f"helper source missing: {SOURCE}")
         try:
-            which = _run(["xcrun", "--find", "swiftc"], 20.0)
+            which = _run(["/usr/bin/xcrun", "--find", "swiftc"], 20.0)
         except (OSError, subprocess.SubprocessError) as exc:
             raise NotAvailable(f"no Swift toolchain: {exc}") from exc
         if which.returncode != 0:

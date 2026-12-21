@@ -46,7 +46,7 @@ def _pause_macos() -> None:
         return
     try:
         subprocess.run(
-            ["osascript", "-e", 'if application "Music" is running then tell application "Music" to pause'],
+            ["/usr/bin/osascript", "-e", 'if application "Music" is running then tell application "Music" to pause'],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             check=False, timeout=2,
         )

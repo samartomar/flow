@@ -96,7 +96,16 @@ class TestRecorderAndShortcuts(unittest.TestCase):
 @contextlib.contextmanager
 def _mock_win32_modules():
     """Import `flow.hotkey` and `flow.inject` safely on any OS with mocked WinDLL."""
-    saved = {name: sys.modules.get(name) for name in ("flow.hotkey", "flow.inject")}
+    import flow as _flow_pkg
+
+    saved = {
+        name: sys.modules.get(name)
+        for name in ("flow.hotkey", "flow.inject", "flow.ui", "flow.__main__")
+    }
+    saved_attrs = {
+        attr: (hasattr(_flow_pkg, attr), getattr(_flow_pkg, attr, None))
+        for attr in ("hotkey", "inject", "ui", "__main__")
+    }
     dlls: dict[str, mock.MagicMock] = {}
     tids = iter(range(1001, 2000))
     thread_tids: dict[int, int] = {}
@@ -182,6 +191,11 @@ def _mock_win32_modules():
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = mod
+        for attr, (had, val) in saved_attrs.items():
+            if had:
+                setattr(_flow_pkg, attr, val)
+            elif hasattr(_flow_pkg, attr):
+                delattr(_flow_pkg, attr)
 
 
 class TestCrossPlatformWin32Mocks(unittest.TestCase):
@@ -248,6 +262,33 @@ class TestCrossPlatformWin32Mocks(unittest.TestCase):
             pending.result = mock.Mock(side_effect=TimeoutError)
             with mock.patch.object(hotkey, "Future", return_value=pending):
                 self.assertFalse(keys.rebind_capture("ask_once", "alt+shift+3"))
+
+            # Replacing ask_chord detaches old rider from talk.riders and _stopped guards _feed.
+            talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+            talk.installed = True
+            keys.chord = talk
+            old_ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}),
+                                   **hotkey.ASK_ACTIONS)
+            keys.ask_chord = old_ask
+            self.assertEqual(talk.riders, [old_ask])
+            new_ask = hotkey.Chord(keys.presses, frozenset({"alt", "shift"}),
+                                   **hotkey.ASK_ACTIONS)
+            keys.ask_chord = new_ask
+            old_ask.stop()
+            self.assertEqual(talk.riders, [new_ask])
+            # Feeding ctrl+alt+win through talk+riders or directly to stopped old_ask does not fire "ask".
+            keys.drain()
+            for msg, vk in ((hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL),
+                            (hotkey.WM_KEYDOWN, hotkey.VK_LMENU),
+                            (hotkey.WM_KEYDOWN, hotkey.VK_LWIN)):
+                talk._feed(msg, vk)
+                for r in list(talk.riders):
+                    r._feed(msg, vk)
+                old_ask._feed(msg, vk)
+            self.assertNotIn("ask", keys.drain())
+            keys.ask_chord = None
+            new_ask.stop()
+            self.assertEqual(talk.riders, [])
 
             keys.stop()
 

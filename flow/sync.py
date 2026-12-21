@@ -354,13 +354,20 @@ class Sync:
         with self.lock:
             self.check()
             values = portable.flatten(document["settings"]) | dict.fromkeys(document["deleted"])
-            active = {key: clock for key, clock in clocks.items()
-                      if portable.category(key) in categories and key not in self.state.get("excluded", [])
-                      and (key not in portable.FIELDS or key in expected.get("preferences", {}))}
-            self._apply(expected, {key: values[key] for key in active})
+            eligible = lambda key: (
+                portable.category(key) in categories
+                and key not in self.state.get("excluded", [])
+                and (key not in portable.FIELDS or key in expected.get("preferences", {}))
+            )
+            active = {key: clock for key, clock in clocks.items() if eligible(key)}
+            removed_by_gc = {
+                key for key in (set(self.state.get("clocks", {})) | set(self.state.get("resets", [])))
+                if key not in values and eligible(key)
+            }
+            self._apply(expected, {key: values[key] for key in active} | dict.fromkeys(removed_by_gc))
             now = self.clock()
             self._save(categories=categories, base=self.capture(categories), clocks=active,
-                       resets=sorted(set(self.state.get("resets", [])) - active.keys()),
+                       resets=sorted(set(self.state.get("resets", [])) - active.keys() - removed_by_gc),
                        device=device, pending={}, skipped=skipped, last=now, attempt=now)
             self.review = None
 

@@ -191,11 +191,15 @@ def _chord(profile, hotkeys, Chord, parse_chord, echo, ignored_line,
     if wanted in BUTTONS:
         from .buttons import button_hold
 
-        chord = button_hold(hotkeys.presses, wanted)
+        gesture = getattr(profile, "gesture", None) if profile else None
+        chord = button_hold(hotkeys.presses, wanted, gesture=gesture)
         chord.start()
         hotkeys.button_hook.listeners.append(chord)
         hotkeys.chord = chord
-        say(f"chord   {'hold':8s} {chord.describe()}  (hold to talk, release to send)")
+        if chord.gesture == "hold":
+            say(f"chord   {'hold':8s} {chord.describe()}  (hold to talk, release to send)")
+        else:
+            say(f"chord   {'toggle':8s} {chord.describe()}  (press to start, again to stop)")
         return chord
     mods, reason = parse_chord(wanted)
     if mods is None:
@@ -269,7 +273,7 @@ def _ask_chord(profile, hotkeys, Chord, parse_chord, echo, default):
                                           reason="those are the talk keys"))
         return None
     chord = Chord(hotkeys.presses, mods, gesture="hold", **ASK_ACTIONS)
-    if talk is not None:
+    if isinstance(talk, Chord):
         talk.riders.append(chord)
     elif not chord.start():
         say(ASK_CHORD_UNAVAILABLE)

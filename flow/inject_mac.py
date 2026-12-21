@@ -237,7 +237,7 @@ def frontmost() -> tuple[str, str]:
         'get (name of p) & "|" & (bundle identifier of p)',
         "end tell",
     ])
-    ok, out = _run(["osascript", "-e", script])
+    ok, out = _run(["/usr/bin/osascript", "-e", script])
     if not ok:
         return "", ""
     name, _, bundle = out.strip().rpartition("|")
@@ -363,7 +363,7 @@ def set_clipboard_text(text: str, *, exclude_history: bool = True,
     if exclude_history or transient:
         script = _CLIPBOARD_JXA if exclude_history else _RESTORE_CLIPBOARD_JXA
         payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
-        ok, reason = _run(["osascript", "-l", "JavaScript", "-e", script, payload])
+        ok, reason = _run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, payload])
         if ok and reason.strip().lower() == "false":
             ok, reason = False, "pasteboard writeObjects failed"
     else:
@@ -792,7 +792,7 @@ def _paste_with_osascript(text: str, restore_clipboard: bool, submit: bool) -> b
         # turn of the target's run loop and the Return can win.
         keys += ["delay 0.05", *_guard(bundle, 9002), "key code 36"]
     script = chr(10).join(['tell application "System Events"', *keys, "end tell"])
-    ok, reason = _run(["osascript", "-e", script])
+    ok, reason = _run(["/usr/bin/osascript", "-e", script])
     if not ok:
         if "9002" in reason:
             # The text is in the window; only the Return was declined. Not "not pasted",

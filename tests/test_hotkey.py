@@ -881,3 +881,38 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
                 mock.patch.object(hotkey.time, "sleep"):
             self.assertTrue(hotkey._post_thread_message(123, hotkey.WM_QUIT, 0, 0))
             self.assertEqual(attempts[0], 3)
+
+    def test_replacing_ask_chord_detaches_old_rider_and_stops_feeding_it(self):
+        from flow.buttons import ButtonHold
+
+        keys = Hotkeys(DEFAULT_BINDINGS)
+        talk = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
+        talk.installed = True
+        keys.chord = talk
+        old_ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}), **hotkey.ASK_ACTIONS)
+        keys.ask_chord = old_ask
+        self.assertEqual(talk.riders, [old_ask])
+
+        new_ask = hotkey.Chord(keys.presses, frozenset({"alt", "shift"}), **hotkey.ASK_ACTIONS)
+        keys.ask_chord = new_ask
+        old_ask.stop()
+        self.assertEqual(talk.riders, [new_ask])
+
+        keys.drain()
+        talk._feed(hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL)
+        talk._feed(hotkey.WM_KEYDOWN, hotkey.VK_LMENU)
+        talk._feed(hotkey.WM_KEYDOWN, hotkey.VK_LWIN)
+        for rider in list(talk.riders):
+            rider._feed(hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL)
+            rider._feed(hotkey.WM_KEYDOWN, hotkey.VK_LMENU)
+            rider._feed(hotkey.WM_KEYDOWN, hotkey.VK_LWIN)
+        old_ask._feed(hotkey.WM_KEYDOWN, hotkey.VK_LCONTROL)
+        self.assertNotIn("ask", keys.drain())
+
+        btn = ButtonHold(keys.presses, "mouse5", action="ask", end_action="ask-end")
+        btn.start()
+        keys.ask_chord = btn
+        new_ask.stop()
+        self.assertEqual(talk.riders, [])
+        keys.ask_chord = None
+        self.assertEqual(talk.riders, [])

@@ -836,8 +836,8 @@ class TestTheHistoryPage(unittest.TestCase):
         self.assertFalse((h.folder / "accuracy.json").exists())
 
     def test_off_deletes_even_when_the_save_times_out_and_lands_later(self):
-        # The bridge raises Busy but the posted save still runs when the pill pumps again.
-        # Saved first, that left "off" on disk and the file with it, for good.
+        # Delete runs before the bridge save: even if the save times out on the bridge
+        # (and is abandoned rather than executing late), the file is already deleted.
         h = Pumped(self, choice=KEEP)
         h.session.delivered("words")
         h.session.history.flush()
@@ -851,8 +851,8 @@ class TestTheHistoryPage(unittest.TestCase):
             code, _page = h.call("/api/history/choice", {"choice": "off"})
         self.assertEqual(code, 503)
         self.assertFalse(h.session.history.path.exists())
-        h.session.run_posted()  # the save lands late
-        self.assertEqual(Profile(h.profile.path).history, OFF)
+        h.session.run_posted()  # timed-out bridge call does not execute late
+        self.assertIsNone(Profile(h.profile.path).history)
         self.assertFalse(h.session.history.path.exists())
 
     def test_a_choice_that_is_neither_is_refused(self):

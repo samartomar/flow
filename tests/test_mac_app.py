@@ -99,7 +99,7 @@ class OpenedWhileATerminalFlowRuns(unittest.TestCase):
         run = mock.Mock()
         self.assertTrue(mac_app.say_already_running(run))
         argv = run.call_args.args[0]
-        self.assertEqual(argv[:2], ["osascript", "-e"])
+        self.assertEqual(argv[:2], ["/usr/bin/osascript", "-e"])
         self.assertIn("Quit Flow", argv[2])
         self.assertNotIn('"', mac_app.ALREADY_RUNNING)
 

@@ -750,6 +750,80 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
         self.call(b, "sync")
         self.assertEqual(b.profile.theme, "dark")
 
+    def test_three_device_end_to_end_sync_after_tombstone_compaction(self):
+        from unittest.mock import patch
+        from flow import reconcile
+
+        a, b, c = self.start(), self.start(), self.start()
+        terms = [f"word{i}" for i in range(5)]
+        a.home.lexicon_path.write_text("\n".join(terms) + "\n")
+        self.call(a, "connect")
+        self.approve(a, ["terms"])
+        for dev in (b, c):
+            self.call(dev, "connect")
+            self.approve(dev, ["terms"])
+            self.assertEqual(set(dev.home.lexicon_path.read_text().split()), set(terms))
+
+        with patch.object(reconcile, "MAX_TOMBSTONES", 2):
+            # 1. A deletes 4 > MAX_TOMBSTONES entries; B syncs and adds a new entry,
+            # replacing A's Drive publication; C then syncs against B cleanly.
+            self.call(a, "reset", keys=[f"term:word{i}" for i in range(4)], scope="everywhere")
+            res_a = self.call(a, "sync")
+            self.assertEqual(res_a["error"], "")
+
+            b.home.lexicon_path.write_text(b.home.lexicon_path.read_text() + "Extra\n")
+            res_b = self.call(b, "sync")
+            self.assertEqual(res_b["error"], "")
+            self.assertEqual(set(b.home.lexicon_path.read_text().split()), {"word4", "Extra"})
+            pub_b = next(iter(self.google.files.values()))
+            self.assertEqual(len(pub_b["deleted"]), 2)
+            self.assertTrue(pub_b.get("floor"))
+
+            res_c = self.call(c, "sync")
+            self.assertEqual(res_c["error"], "")
+            self.assertEqual(set(c.home.lexicon_path.read_text().split()), {"word4", "Extra"})
+
+            # 2. B locally modifies a compacted entry and keeps its edit -> C syncs cleanly.
+            a.home.lexicon_path.write_text(a.home.lexicon_path.read_text() + "alpha\nbeta\ngamma\n")
+            self.call(a, "sync")
+            self.call(b, "sync")
+            self.call(c, "sync")
+            self.call(a, "reset", keys=["term:alpha", "term:beta", "term:gamma"], scope="everywhere")
+            self.call(a, "sync")
+            b_lines = [line for line in b.home.lexicon_path.read_text().splitlines() if line]
+            b.home.lexicon_path.write_text(
+                "\n".join("Alpha" if line == "alpha" else line for line in b_lines) + "\n"
+            )
+            preview_b = self.call(b, "sync")["preview"]
+            self.assertEqual([row["key"] for row in preview_b["changes"]], ["term:alpha"])
+            res_b2 = self.call(b, "approve", preview=preview_b["id"], choices=[])
+            self.assertEqual(res_b2["error"], "")
+            self.assertIn("Alpha", b.home.lexicon_path.read_text())
+            res_c2 = self.call(c, "sync")
+            self.assertEqual(res_c2["error"], "")
+            self.assertIn("Alpha", c.home.lexicon_path.read_text())
+            self.assertNotIn("beta", c.home.lexicon_path.read_text())
+            self.assertNotIn("gamma", c.home.lexicon_path.read_text())
+
+            # 3. Fresh Device D re-adds a compacted entry ("delta") -> offline C syncs cleanly.
+            a.home.lexicon_path.write_text(a.home.lexicon_path.read_text() + "delta\nomega\nsigma\n")
+            self.call(a, "sync")
+            self.call(c, "sync")
+            self.call(a, "reset", keys=["term:delta", "term:omega", "term:sigma"], scope="everywhere")
+            self.call(a, "sync")
+            d = self.start()
+            d.home.lexicon_path.write_text("delta\n")
+            self.call(d, "connect")
+            self.approve(d, ["terms"])
+            res_c3 = self.call(c, "sync")
+            self.assertEqual(res_c3["error"], "")
+            self.assertIn("delta", c.home.lexicon_path.read_text())
+
+            # 4. True missing revision (not covered by gc_floor) still raises SignInError.
+            with patch.dict(c.home.sync.state["clocks"], {"term:ghost": {"unknown_dev": 999}}):
+                res_err = self.call(c, "sync")
+            self.assertIn("Disconnect and reconnect", res_err["error"])
+
 
 class SecurityAndResilienceRegressions(unittest.TestCase):
     def test_oauth_requires_explicit_scope_and_single_callback_params(self):

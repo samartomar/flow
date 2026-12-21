@@ -556,33 +556,16 @@ class Synth:
             else:
                 return True
         if q is not None:
-            self._finish_queue(q)
+            from .speak import abort_audio_queue
+
+            abort_audio_queue(q)
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return False
 
-    def _put(self, q: queue.Queue, item: bytes, epoch: int) -> bool:
-        while True:
-            with self._lock:
-                if epoch != self._epoch:
-                    return False
-            try:
-                q.put(item, timeout=0.1)
-                return True
-            except queue.Full:
-                continue
-
-    @staticmethod
-    def _finish_queue(q: queue.Queue) -> None:
-        while True:
-            try:
-                q.put_nowait(None)
-                return
-            except queue.Full:
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    pass
+    def _active(self, epoch: int) -> bool:
+        with self._lock:
+            return epoch == self._epoch
 
     def _close_stream(self, stream, state: list[bool] | None, *, abort: bool) -> None:
         if abort:
@@ -611,7 +594,7 @@ class Synth:
         """Fetch MP3 from the service into `q`. Always terminates the queue with None,
         and always settles the reply: sound arrived, or `_trouble` says why not."""
         import asyncio
-        from .speak import CEILING_SLACK_SEC, WORDS_PER_SEC
+        from .speak import CEILING_SLACK_SEC, WORDS_PER_SEC, complete_audio_queue, push_audio_chunk
 
         heard = False
         why = ""
@@ -644,7 +627,7 @@ class Synth:
                         if epoch != self._epoch:
                             return
                     if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
-                        if not self._put(q, chunk["data"], epoch):
+                        if not push_audio_chunk(q, chunk["data"], lambda: self._active(epoch)):
                             return
                         if not heard:
                             heard = True
@@ -675,7 +658,7 @@ class Synth:
                     self._trouble = why
             if settled is not None:
                 settled.set()
-            self._finish_queue(q)
+            complete_audio_queue(q, lambda: self._active(epoch))
 
     def _play(self, q: queue.Queue, epoch: int) -> None:
         """Decode what arrives and write it to the device until one of them ends."""
@@ -826,7 +809,9 @@ class Synth:
             state, self._stream_closed = self._stream_closed, None
             q, self._q = self._q, None
         if q is not None:
-            self._finish_queue(q)
+            from .speak import abort_audio_queue
+
+            abort_audio_queue(q)
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return True

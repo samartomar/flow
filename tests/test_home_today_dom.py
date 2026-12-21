@@ -38,7 +38,7 @@ class TestTodayRealDom(unittest.TestCase):
         if change:
             change(data)
         self.page.route("**/api/home", lambda route: route.fulfill(json=data))
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=home")
         self.page.wait_for_selector("#page h1")
 
     def test_session_playback_decodes_only_new_recordings_and_clears_on_disable(self):
@@ -56,7 +56,7 @@ class TestTodayRealDom(unittest.TestCase):
                 return start.apply(this, args);
             };
         """)
-        page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=home")
         expect(page.locator(".today-page h1")).to_have_text("Welcome back!")
         expect(page.locator(".playback-choice")).to_have_count(0)
         self.assertIsNotNone(history.playback_epoch)
@@ -80,7 +80,7 @@ class TestTodayRealDom(unittest.TestCase):
 
     def test_setup_name_and_settings_change_the_home_greeting(self):
         page = self.page
-        page.goto(f"{self.server.origin}/#token={self.server.token}&page=start")
+        page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=start")
         page.locator("#fr-name").fill("Samar")
         with page.expect_response("**/api/start/step") as saved:
             page.locator('[data-act="fr-next"]').click()
@@ -398,7 +398,7 @@ class TestTodayRealDom(unittest.TestCase):
         self.assertEqual(self.page.evaluate("localStorage.getItem('flow-tip-dismissed')"), "dictation-guide")
 
     def test_setup_reflects_history_choice_and_opens_permissions_setup(self):
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=home")
         keep = self.page.locator('[data-act="today-history-keep"]')
         keep.click()
         expect(keep).to_have_count(0, timeout=1500)
@@ -575,7 +575,7 @@ class TestTodayRealDom(unittest.TestCase):
           }).observe(document, {childList: true, subtree: true});
         """)
         self.page.add_init_script(f"window.flowTodayFixture = {json.dumps(data)};")
-        self.page.goto(f"{self.server.origin}/#token={self.server.token}&page=home", wait_until="commit")
+        self.page.goto(f"{self.server.origin}/#code={self.server.issue_auth_code()}&page=home", wait_until="commit")
         self.page.wait_for_selector(".today-page:not(.today-loading)")
         proof = self.page.evaluate("window.todayLoadingProof")
         self.assertGreaterEqual(proof.pop("at"), 250)
