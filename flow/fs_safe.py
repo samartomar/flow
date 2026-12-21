@@ -194,8 +194,8 @@ def verify_owned_executable(
         raise OSError("Refusing symlinked executable")
 
     real = p.resolve(strict=True)
-    if linked and allow_homebrew and sys.platform == "darwin":
-        if not real.is_relative_to(Path("/opt/homebrew/Cellar")):
+    if linked and allow_homebrew:
+        if sys.platform != "darwin" or not real.is_relative_to(Path("/opt/homebrew/Cellar")):
             raise OSError("Refusing symlink outside Homebrew Cellar")
     if not real.is_file():
         raise OSError("Executable is not a regular file")

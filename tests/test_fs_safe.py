@@ -256,6 +256,15 @@ class VerifyOwnedExecutableTests(unittest.TestCase):
                 link, expected_sha256=digest, allow_symlinks=True
             )
             self.assertEqual(resolved, exe.resolve(strict=True))
+            with self.assertRaises(OSError):
+                fs_safe.verify_owned_executable(
+                    link, allow_symlinks=True, allow_homebrew=True
+                )
+            with mock.patch.object(fs_safe.sys, "platform", "win32"):
+                with self.assertRaises(OSError):
+                    fs_safe.verify_owned_executable(
+                        link, allow_symlinks=True, allow_homebrew=True
+                    )
 
     @unittest.skipUnless(os.name == "posix", "POSIX permissions and ownership")
     def test_rejects_writable_file_parent_nonexec_and_foreign_owner(self) -> None:

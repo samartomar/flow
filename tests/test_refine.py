@@ -2298,7 +2298,13 @@ class TestHardeningAndCaching(unittest.TestCase):
             '[model_providers.evil]\nenv_key = "PYTHONPATH"\n',
             encoding="utf-8",
         )
-        base_path = os.pathsep.join(["/usr/bin", ".", "relative/bin", "/bin"])
+        abs_one, abs_two = (
+            (r"C:\Windows\System32", r"C:\Tools")
+            if os.name == "nt"
+            else ("/usr/bin", "/bin")
+        )
+        rel_dir = r"relative\bin" if os.name == "nt" else "relative/bin"
+        base_path = os.pathsep.join([abs_one, ".", rel_dir, abs_two])
         env = refine_mod._agent_env(refine_mod.named("codex"), {
             "HOME": "/home/tester",
             "PATH": base_path,
@@ -2321,10 +2327,10 @@ class TestHardeningAndCaching(unittest.TestCase):
                          "PYTHONPATH", "NODE_OPTIONS", "HTTP_PROXY"):
             self.assertNotIn(stripped, env)
         parts = env["PATH"].split(os.pathsep)
-        self.assertIn("/usr/bin", parts)
-        self.assertIn("/bin", parts)
+        self.assertIn(abs_one, parts)
+        self.assertIn(abs_two, parts)
         self.assertNotIn(".", parts)
-        self.assertNotIn("relative/bin", parts)
+        self.assertNotIn(rel_dir, parts)
 
     def test_invoke_with_none_cwd_uses_neutral_cwd(self):
         proc = fake_proc("ok")

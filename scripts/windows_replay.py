@@ -23,12 +23,14 @@ from flow.home import Home
 from flow.home.models import BY_VARIANT
 
 # Only the test helpers are copied here. Never add the checkout to sys.path.
-ROOT = Path(os.environ["RUNNER_TEMP"])
-sys.path.append(str(ROOT / "helpers"))
-from check_audio import check_edge
-import selfdrive
-import send_check
-from windows_prompts import SHORT, SPANISH, TECHNICAL
+# The "agent" child runs under Flow's scrubbed agent env, which strips RUNNER_TEMP.
+if sys.argv[1] != "agent":
+    ROOT = Path(os.environ["RUNNER_TEMP"])
+    sys.path.append(str(ROOT / "helpers"))
+    from check_audio import check_edge
+    import selfdrive
+    import send_check
+    from windows_prompts import SHORT, SPANISH, TECHNICAL
 
 FRESH = sys.argv[1] == "fresh"
 
@@ -225,8 +227,10 @@ def check_assistant():
     from flow.refine import Cli, ask, refine
 
     agent = Cli("fixture", (sys.executable, "agent"), stdin_ok=True)
-    assert refine("Please revise this sentence.", "shorten this", cli=agent) == ("Revised.", "fixture")
-    assert ask("Is this a test?", cli=agent) == ("Yes.", "fixture")
+    got_refine = refine("Please revise this sentence.", "shorten this", cli=agent)
+    assert got_refine == ("Revised.", "fixture"), got_refine
+    got_ask = ask("Is this a test?", cli=agent)
+    assert got_ask == ("Yes.", "fixture"), got_ask
     print("Refine and Ask passed with local CLI fixture")
 
 
