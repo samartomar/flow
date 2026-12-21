@@ -944,10 +944,9 @@ def _plan_exact(
         if _TAKE_REPLY.match(u):
             return Plan("take")
 
-    if m := _FOLLOWUP.match(u):
-        return Plan("followup", payload=_strip(m[1] or ""))
+        if m := _FOLLOWUP.match(u):
+            return Plan("followup", payload=_strip(m[1] or ""))
 
-    if mode != "dictate":
         # After `_TAKE_REPLY`, and the order is the whole reason both can exist: "keep that
         # answer" moves it into the draft and "keep note" files it, and they share a verb.
         # Testing the more specific one first is what keeps the shared verb from being

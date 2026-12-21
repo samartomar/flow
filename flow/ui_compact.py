@@ -3135,7 +3135,7 @@ class CompactPill(tk.Tk):
                 # app's focused field only after returning focus to that app.
                 from .windows_mac import restore_panel_target
                 restore_panel_target(target)
-            refusal = ("" if self._mac_workspace() and self.pinned and target == self.pinned
+            refusal = ("" if self.pinned and target == self.pinned
                        else landing.check(self._target_landing_probe(), target))
             if refusal:
                 problem = ("not pasted: Secure Keyboard Entry is on"
@@ -3144,7 +3144,7 @@ class CompactPill(tk.Tk):
                 _copy_to_clipboard(self, text)
                 self._recover = RECOVER_FRAMES
                 self._remember_landing_failure(refusal)
-                self._handed_over(text, problem, window=None)
+                self._handed_over(text, problem, copied=True, window=None)
                 return problem
             self._hand_copied = False
             problem = self._hand(text, target)
@@ -5137,7 +5137,7 @@ class CompactPill(tk.Tk):
         recorded = self.mac_last_front_app
         if any(recorded):
             current = self._mac_front_identity(pid)
-            if any(current) and current != recorded:
+            if current != recorded:
                 self.mac_last_front = 0
                 self.mac_last_front_app = ("", "")
                 return 0
@@ -7780,8 +7780,17 @@ class CompactPill(tk.Tk):
                     font = (*FONT_BODY[:2], "overstrike" if kind == "delete" else "bold")
                 for word in group:
                     width = self._text_width(word, font)
-                    while width > right - 26:
-                        word = word[:max(1, int((len(word) - 1) * (right - 26) / width))] + "…"
+                    max_w = max(0, right - 26)
+                    while width > max_w:
+                        if len(word) <= 2:
+                            word = "…"
+                            width = self._text_width(word, font)
+                            break
+                        cut = max(1, min(len(word) - 2, int((len(word) - 1) * max_w / max(1, width))))
+                        candidate = word[:cut] + "…"
+                        if len(candidate) >= len(word):
+                            candidate = word[:-2] + "…" if len(word) > 2 else "…"
+                        word = candidate
                         width = self._text_width(word, font)
                     if x + width > right:
                         if len(rows) == cap:

@@ -125,7 +125,7 @@ class DesktopSettings:
         for _ in range(30):
             try:
                 ready = desktop_splash.MODEL in await desktop_local.discover(desktop_splash.PORT, owner="splash")
-            except desktop_local.LocalError:
+            except (desktop_local.LocalError, TimeoutError):
                 ready = False
             if ready:
                 self.restore_attempted = False

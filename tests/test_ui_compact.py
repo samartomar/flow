@@ -4282,6 +4282,40 @@ class TestCompactPillAuditRegressions(unittest.TestCase):
             self.assertEqual(p2._verified_mac_last_front(), 0)
             self.assertEqual(p2.mac_last_front, 0)
 
+        # Dead PID (_mac_front_identity -> ("", "")) also clears stale mac_last_front.
+        p2.mac_last_front = 4242
+        p2.mac_last_front_app = ("OldApp", "com.old")
+        with mock.patch.object(p2, "_mac_front_identity", return_value=("", "")):
+            self.assertEqual(p2._verified_mac_last_front(), 0)
+            self.assertEqual(p2.mac_last_front, 0)
+
+        # deliver_to passes copied=True on refusal and skips pinned landing.check on Win32 too.
+        p_del = pill()
+        p_del.on_send = mock.Mock()
+        p_del._handed_over = mock.Mock()
+        p_del._remember_landing_failure = mock.Mock()
+        p_del._clear_landing_failures = mock.Mock()
+        p_del.pinned = 123
+        with mock.patch.object(uc.sys, "platform", "win32"), \
+                mock.patch.object(uc.landing, "check", return_value="not_pasted") as lcheck:
+            p_del.deliver_to("hello", 123)
+            lcheck.assert_not_called()
+            p_del._handed_over.reset_mock()
+            p_del.pinned = 0
+            with mock.patch.object(uc, "_copy_to_clipboard"):
+                problem = p_del.deliver_to("hello", 456)
+            self.assertIn("not pasted", problem)
+            self.assertTrue(p_del._handed_over.call_args.kwargs.get("copied"))
+
+        # _diff_rows terminates even when a 2-char "x…" token exceeds narrow width.
+        p_diff = pill()
+        p_diff._panel_w = lambda: 60  # right - 26 = 8
+        p_diff._diff_cache = None
+        p_diff._refine_outcome = {"heard": "abcdef", "landed": "ghijkl"}
+        p_diff._text_width = lambda text, _font: len(text) * 20
+        rows = p_diff._diff_rows(3)
+        self.assertTrue(rows)
+
         # Off-frame profile save on tk-backed pill.
         p3 = pill()
         p3.tk = object()

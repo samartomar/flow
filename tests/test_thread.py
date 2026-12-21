@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # sibling helpers
 from flow.audio import BLOCK  # noqa: E402
 from flow.edits import plan  # noqa: E402
 from flow.refine import refine  # noqa: E402
-from flow.session import Session  # noqa: E402
+from flow.session import REFINE, Session  # noqa: E402
 from flow.thread import CONTEXT_CHARS, MAX_CHARS, MAX_TURNS, Thread  # noqa: E402
 from cli_env import cli_on_path, fake_cli_proc, stdin_sent  # noqa: E402
 
@@ -226,6 +226,7 @@ class TestSessionThread(unittest.TestCase):
         mic.utterance()
         s.wait_idle(timeout=5.0)
         s.send()
+        s.toggle_mode(to=REFINE)
         mic.utterance()
         s.wait_idle(timeout=5.0)
         self.assertEqual(s.draft.text, "and add a rollback")
@@ -255,6 +256,7 @@ class TestSessionThread(unittest.TestCase):
         mic.utterance()
         s.wait_idle(timeout=5.0)
         s.send()
+        s.toggle_mode(to=REFINE)
         mic.utterance()  # the follow-up
         s.wait_idle(timeout=5.0)
         with mock.patch("flow.session.refine", return_value=("OK", "codex")) as r:
@@ -283,10 +285,11 @@ class TestSessionThread(unittest.TestCase):
         mic.utterance()
         s.wait_idle(timeout=5.0)
         s.send()
+        s.toggle_mode(to=REFINE)
         mic.utterance()
         s.wait_idle(timeout=5.0)
         self.assertTrue(s.following_up)
-        s.send()
+        s.send(dictate=True)
         self.assertFalse(s.following_up)
         self.assertEqual(len(s.thread), 2)
         s.close()

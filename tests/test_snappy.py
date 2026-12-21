@@ -211,6 +211,32 @@ class TestTheSendWordFiresOnTheSilenceAfterIt(unittest.TestCase):
         self.s.tick()
         self.assertNotIn("send", self.kinds())
 
+    def test_growing_partial_clears_stale_trigger_pending(self):
+        self.speak(12)
+        self.settle()
+        self.assertEqual(self.s._trigger_pending, "boom")
+        # Speaker continues: "boom boxes are loud" -> Plan("append") clears _trigger_pending.
+        self.asr.partial = "boom boxes are loud"
+        self.speak(12)
+        self.settle()
+        self.assertIsNone(self.s._trigger_pending)
+        self.mic._blocks = [QUIET] * TRIGGER_QUIET_BLOCKS
+        self.s.tick()
+        self.assertNotIn("send", self.kinds())
+
+    def test_exceeding_trigger_max_sec_clears_stale_trigger_pending(self):
+        self.speak(12)
+        self.settle()
+        self.assertEqual(self.s._trigger_pending, "boom")
+        # Utterance grows past TRIGGER_MAX_SEC even if partial still says "boom".
+        extra = int(TRIGGER_MAX_SEC * 16_000 / BLOCK) + 2
+        self.speak(extra)
+        self.settle()
+        self.assertIsNone(self.s._trigger_pending)
+        self.mic._blocks = [QUIET] * TRIGGER_QUIET_BLOCKS
+        self.s.tick()
+        self.assertNotIn("send", self.kinds())
+
 
 class TestTheGateCountsItsQuiet(unittest.TestCase):
     def test_quiet_blocks_only_count_while_the_gate_is_open(self):

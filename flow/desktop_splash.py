@@ -33,9 +33,12 @@ class PortInUse(RuntimeError):
 def install():
     if CLI.is_file():
         return True
+    env = _scrubbed_env()
+    env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+    env["NONINTERACTIVE"] = "1"
     result = subprocess.run(
         [str(BREW), "install", "incoai/tap/splash"], timeout=900,
-        env={**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1", "NONINTERACTIVE": "1"},
+        env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return result.returncode == 0 and CLI.is_file()
 

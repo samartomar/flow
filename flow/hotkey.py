@@ -240,16 +240,16 @@ class Hotkeys:
         previous = self._chord
         if previous is not None and previous is not new:
             riders = list(getattr(previous, "riders", ()))
-            if new is not None and hasattr(new, "riders"):
+            if hasattr(previous, "riders"):
+                previous.riders.clear()
+            if isinstance(new, Chord):
                 for rider in riders:
                     if rider is not new and rider not in new.riders:
                         new.riders.append(rider)
-                if hasattr(previous, "riders"):
-                    previous.riders.clear()
-                if not isinstance(new, Chord):
-                    for rider in riders:
-                        if isinstance(rider, Chord) and not rider.installed:
-                            rider.start()
+            else:
+                for rider in riders:
+                    if isinstance(rider, Chord) and not rider.installed:
+                        rider.start()
         self._chord = new
         return previous
 

@@ -118,6 +118,7 @@
   };
   settings.registerSection("everyday", {
     title: "Every day",
+    leave: () => leaveSettings(),
     render: everyday,
     actions: {
       "listening-mic-open": (_el, context) => openPopover(context),

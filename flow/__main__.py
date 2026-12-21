@@ -746,153 +746,9 @@ def _run_app(args, desktop_launch=None) -> int:
         say("agents over ACP: " + (", ".join(warm) or "none")
             + (f" (one process per call: {', '.join(cold)})" if cold else ""))
 
-    # `background=True`: written from a thread of its own. The trace records every
-    # partial, route and state change from the UI thread, and each write was a file
-    # open on the frame budget — see `Diag.__init__`.
-    diag = None if args.no_profile else Diag(background=True)
-    if profile is not None and profile.calibrated:
-        say(f"profile: room {profile.floor_db:.1f} dB, "
-            f"margin {profile.margin_db():.1f} dB, {len(profile.pairs)} learned pairs")
-    elif profile is not None:
-        say("profile: not calibrated - Flow Home > Voice > Tune Flow to your voice "
-            "(or `flow --calibrate`)")
-    # Said out loud, unprompted. A file that records what somebody did is one they are
-    # entitled to know exists and to delete, and the surest way to make it feel like
-    # telemetry is for them to find it by accident.
-    say(f"trace: {diag.path} (timings and state only, no words; --no-profile to disable)"
-        if diag is not None else "trace: off")
-    # History (decisions.md 2026-09-23, "History"): built whenever there is a profile
-    # to hold the choice, and keeping nothing until somebody makes it. Said out loud for
-    # the trace's reason, with more force — this file, when it exists, holds the words.
+    diag = None
     history = None
-    if profile is not None:
-        from .history import KEEP, OFF, History
-
-        history = History(profile.path.parent / "history.jsonl", profile)
-        if history.choice == KEEP:
-            say(f"history: {history.path} (what you dictate and ask, kept "
-                f"{history.days} days; Flow Home > History)")
-        elif history.choice == OFF:
-            say("history: off - nothing you say is kept")
-        else:
-            say("history: not kept - Flow Home > History asks whether to keep it")
-
-    lexicon = Lexicon(NUL_PATH if args.no_lexicon else args.lexicon)
-    if args.no_lexicon:
-        say("lexicon: disabled")
-    else:
-        say(f"lexicon: {len(lexicon.pairs())} corrections from {lexicon.path}")
-
-    # Built unless refused, not only when asked for. Speech used to be a launch flag
-    # while the mode it serves is a runtime toggle, so anyone who discovered converse
-    # mode with ctrl+alt+M mid-session had no way to turn the voice on — which is
-    # exactly what happened the first time someone tried it. Entering converse mode is
-    # the opt-in; a conversation you have to read is not the feature.
-    speaker = None
-
-    def setup_speech(session) -> None:
-        """Find the voices, build the speaker, hand it to the session. On a thread.
-
-        Every line of this used to run before the pill existed, and the first line is
-        a PowerShell start-up: 439 ms measured to list the Windows voices, plus the
-        Piper and Edge imports, plus the speech host's own process start in
-        `available`. On a Mac the same step is `say -v '?'`: 0.39 s measured to list
-        the voices (macOS 27.2, Apple silicon), and `say` takes about 0.6 s to first
-        audio. Nothing on screen depends on any of it — a reply cannot be spoken
-        before a question has been asked — so it runs beside the window rather than
-        in front of it, and `session.speaker` goes from None to a speaker when it is
-        ready. The voice icon on the pill row appears at the same moment.
-        """
-        from .speak import Speaker, default_voice, installed_voices, pick
-
-        try:
-            # The flag wins over the profile, and the profile over whatever is best.
-            # A saved voice that has since been uninstalled resolves to None and is
-            # said out loud rather than silently ignored — the reply would otherwise
-            # come back in a voice nobody chose, which reads as the setting not
-            # working.
-            wanted = args.voice or (profile.voice if profile is not None else None)
-            chosen = pick(wanted)
-            # `default_voice` and not None, so that a machine with a better engine
-            # installed does not fall through to `System.Speech`'s own default — which
-            # is one of the 2013 voices the menu has stopped offering. See its
-            # docstring: hiding them from the list while still speaking in them is the
-            # worst of both.
-            fallback = default_voice()
-            if wanted and chosen is None:
-                say(f"voice: {wanted!r} is not installed - using "
-                    f"{fallback or 'the engine default'}")
-            chosen = chosen or fallback
-            found = Speaker(voice=chosen)
-            if not found.available:
-                say("speech: engine unavailable - replies will be silent")
-                return
-            n = len(installed_voices())
-            say(f"speech: on, voice {chosen or 'engine default'} "
-                f"({n} installed; --voice, or the right-click menu, to change)")
-            session.speaker = found
-        except Exception as exc:
-            say(f"speech: unavailable ({exc}) - replies will be silent")
-
-    # Said whichever way it resolves, including "not set". The owner accepted that a
-    # stored workspace goes stale silently when a project moves; this line is what they
-    # accepted it in exchange for.
-    workspace, workspace_note = resolve_workspace(args.cwd, profile)
-    say(workspace_note)
-    # Every path that arrives via the flag joins the recents the menu offers — the
-    # flag is how a new workspace enters, the list is where it lives after (item 36).
-    # Only a *resolved* flag: a typo'd --cwd in the recents would be a stale entry
-    # from birth, and a stored workspace re-resolved at launch is not an arrival.
-    # Saved now rather than at the next Send: a launch that never Sends still arrived.
-    if profile is not None and args.cwd and workspace is not None:
-        profile.note_workspace(workspace)
-        profile.save()
-
-    # The microphone: an index from `--device` is a pin for this launch, and a name the
-    # profile remembers is resolved against the devices plugged in right now. A name that
-    # is not connected falls back to the system default and says so — a missing headset
-    # must not be the reason Flow cannot hear anyone.
-    mic_index = args.device
-    if mic_index is None and profile is not None and profile.mic_device:
-        from .audio import find_input
-
-        mic_index = find_input(profile.mic_device)
-        if mic_index is None:
-            say(f"microphone: {profile.mic_device} is not connected - using the system default")
-        else:
-            say(f"microphone: {profile.mic_device}")
-    # A Mac's microphone is a permission charged to the app Flow runs in, and a refusal
-    # arrives as silence, not an error (`audio.mac_mic_permission`). Said at launch,
-    # and an undecided one is asked now rather than in the middle of the first hold.
-    if sys.platform == "darwin":
-        from .audio import mac_ask_for_mic, mac_host_app, mac_mic_line, mac_mic_permission
-
-        mic_status = mac_mic_permission()
-        mic_line = mac_mic_line(mic_status, mac_host_app())
-        if mic_line:
-            say(mic_line)
-        if mic_status == "undetermined":
-            mac_ask_for_mic()
-
-    session_cls = Session
-    if session_cls is None:
-        from .session import Session as session_cls
-    from .session import CONVERSE
-
-    dev_vocab = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
-    session = session_cls(
-        asr=parakeet.make_transcriber(initial_build, lexicon, dev_vocab=dev_vocab),
-        device=mic_index,
-        speaker=speaker,
-        profile=profile,
-        diag=diag,
-        cli=pinned,
-        cli_timeout=cli_timeout,
-        refine_cwd=workspace,
-        lite=lite,
-        history=history,
-        background_mic=sys.platform == "win32" and bool(getattr(sys, "frozen", False)),
-    )
+    session = None
     home = None
     mac_helper = None
     hotkeys = None
@@ -913,6 +769,152 @@ def _run_app(args, desktop_launch=None) -> int:
         relaunch_pill = None
 
     try:
+        # `background=True`: written from a thread of its own. The trace records every
+        # partial, route and state change from the UI thread, and each write was a file
+        # open on the frame budget — see `Diag.__init__`.
+        diag = None if args.no_profile else Diag(background=True)
+        if profile is not None and profile.calibrated:
+            say(f"profile: room {profile.floor_db:.1f} dB, "
+                f"margin {profile.margin_db():.1f} dB, {len(profile.pairs)} learned pairs")
+        elif profile is not None:
+            say("profile: not calibrated - Flow Home > Voice > Tune Flow to your voice "
+                "(or `flow --calibrate`)")
+        # Said out loud, unprompted. A file that records what somebody did is one they are
+        # entitled to know exists and to delete, and the surest way to make it feel like
+        # telemetry is for them to find it by accident.
+        say(f"trace: {diag.path} (timings and state only, no words; --no-profile to disable)"
+            if diag is not None else "trace: off")
+        # History (decisions.md 2026-09-23, "History"): built whenever there is a profile
+        # to hold the choice, and keeping nothing until somebody makes it. Said out loud for
+        # the trace's reason, with more force — this file, when it exists, holds the words.
+        if profile is not None:
+            from .history import KEEP, OFF, History
+
+            history = History(profile.path.parent / "history.jsonl", profile)
+            if history.choice == KEEP:
+                say(f"history: {history.path} (what you dictate and ask, kept "
+                    f"{history.days} days; Flow Home > History)")
+            elif history.choice == OFF:
+                say("history: off - nothing you say is kept")
+            else:
+                say("history: not kept - Flow Home > History asks whether to keep it")
+
+        lexicon = Lexicon(NUL_PATH if args.no_lexicon else args.lexicon)
+        if args.no_lexicon:
+            say("lexicon: disabled")
+        else:
+            say(f"lexicon: {len(lexicon.pairs())} corrections from {lexicon.path}")
+
+        # Built unless refused, not only when asked for. Speech used to be a launch flag
+        # while the mode it serves is a runtime toggle, so anyone who discovered converse
+        # mode with ctrl+alt+M mid-session had no way to turn the voice on — which is
+        # exactly what happened the first time someone tried it. Entering converse mode is
+        # the opt-in; a conversation you have to read is not the feature.
+        speaker = None
+
+        def setup_speech(session) -> None:
+            """Find the voices, build the speaker, hand it to the session. On a thread.
+
+            Every line of this used to run before the pill existed, and the first line is
+            a PowerShell start-up: 439 ms measured to list the Windows voices, plus the
+            Piper and Edge imports, plus the speech host's own process start in
+            `available`. On a Mac the same step is `say -v '?'`: 0.39 s measured to list
+            the voices (macOS 27.2, Apple silicon), and `say` takes about 0.6 s to first
+            audio. Nothing on screen depends on any of it — a reply cannot be spoken
+            before a question has been asked — so it runs beside the window rather than
+            in front of it, and `session.speaker` goes from None to a speaker when it is
+            ready. The voice icon on the pill row appears at the same moment.
+            """
+            from .speak import Speaker, default_voice, installed_voices, pick
+
+            try:
+                # The flag wins over the profile, and the profile over whatever is best.
+                # A saved voice that has since been uninstalled resolves to None and is
+                # said out loud rather than silently ignored — the reply would otherwise
+                # come back in a voice nobody chose, which reads as the setting not
+                # working.
+                wanted = args.voice or (profile.voice if profile is not None else None)
+                chosen = pick(wanted)
+                # `default_voice` and not None, so that a machine with a better engine
+                # installed does not fall through to `System.Speech`'s own default — which
+                # is one of the 2013 voices the menu has stopped offering. See its
+                # docstring: hiding them from the list while still speaking in them is the
+                # worst of both.
+                fallback = default_voice()
+                if wanted and chosen is None:
+                    say(f"voice: {wanted!r} is not installed - using "
+                        f"{fallback or 'the engine default'}")
+                chosen = chosen or fallback
+                found = Speaker(voice=chosen)
+                if not found.available:
+                    say("speech: engine unavailable - replies will be silent")
+                    return
+                n = len(installed_voices())
+                say(f"speech: on, voice {chosen or 'engine default'} "
+                    f"({n} installed; --voice, or the right-click menu, to change)")
+                session.speaker = found
+            except Exception as exc:
+                say(f"speech: unavailable ({exc}) - replies will be silent")
+
+        # Said whichever way it resolves, including "not set". The owner accepted that a
+        # stored workspace goes stale silently when a project moves; this line is what they
+        # accepted it in exchange for.
+        workspace, workspace_note = resolve_workspace(args.cwd, profile)
+        say(workspace_note)
+        # Every path that arrives via the flag joins the recents the menu offers — the
+        # flag is how a new workspace enters, the list is where it lives after (item 36).
+        # Only a *resolved* flag: a typo'd --cwd in the recents would be a stale entry
+        # from birth, and a stored workspace re-resolved at launch is not an arrival.
+        # Saved now rather than at the next Send: a launch that never Sends still arrived.
+        if profile is not None and args.cwd and workspace is not None:
+            profile.note_workspace(workspace)
+            profile.save()
+
+        # The microphone: an index from `--device` is a pin for this launch, and a name the
+        # profile remembers is resolved against the devices plugged in right now. A name that
+        # is not connected falls back to the system default and says so — a missing headset
+        # must not be the reason Flow cannot hear anyone.
+        mic_index = args.device
+        if mic_index is None and profile is not None and profile.mic_device:
+            from .audio import find_input
+
+            mic_index = find_input(profile.mic_device)
+            if mic_index is None:
+                say(f"microphone: {profile.mic_device} is not connected - using the system default")
+            else:
+                say(f"microphone: {profile.mic_device}")
+        # A Mac's microphone is a permission charged to the app Flow runs in, and a refusal
+        # arrives as silence, not an error (`audio.mac_mic_permission`). Said at launch,
+        # and an undecided one is asked now rather than in the middle of the first hold.
+        if sys.platform == "darwin":
+            from .audio import mac_ask_for_mic, mac_host_app, mac_mic_line, mac_mic_permission
+
+            mic_status = mac_mic_permission()
+            mic_line = mac_mic_line(mic_status, mac_host_app())
+            if mic_line:
+                say(mic_line)
+            if mic_status == "undetermined":
+                mac_ask_for_mic()
+
+        session_cls = Session
+        if session_cls is None:
+            from .session import Session as session_cls
+        from .session import CONVERSE
+
+        dev_vocab = False if args.no_dev_vocab else (profile.dev_vocab if profile is not None else True)
+        session = session_cls(
+            asr=parakeet.make_transcriber(initial_build, lexicon, dev_vocab=dev_vocab),
+            device=mic_index,
+            speaker=speaker,
+            profile=profile,
+            diag=diag,
+            cli=pinned,
+            cli_timeout=cli_timeout,
+            refine_cwd=workspace,
+            lite=lite,
+            history=history,
+            background_mic=sys.platform == "win32" and bool(getattr(sys, "frozen", False)),
+        )
         if args.cli_model is not None:
             session.cli_model = args.cli_model.strip()
         if args.cli_effort is not None:
@@ -1193,29 +1195,23 @@ def _run_app(args, desktop_launch=None) -> int:
         say_gesture(design, args.arm)
         pill = build(design, arm=args.arm)
 
-        build_ready = _threading.Event()
+        home.default_build = initial_build
 
         def finish_build_setup() -> None:
             """Resolve GPU backend and stage/warm speech models off pre-pill startup."""
             selected_build = initial_build
             backend = ""
             build_choices: tuple[str, ...] = ()
-            try:
-                backend = parakeet.gpu_backend()[0]
-                selected_build, build_choices = parakeet.language_choices(backend, saved_build)
-                if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
-                    # Keep the requested language visible when its runtime needs repair.
-                    build_choices = (selected_build, *build_choices)
-                if build_choices:
-                    home.build_choices = build_choices
-                    home.default_build = selected_build
-                    if (not args.no_warm
-                            and (saved_build != selected_build
-                                 or not parakeet.model_present(selected_build)
-                                 or profile is None or profile.warm)):
-                        home.stage_build(selected_build)
-            finally:
-                build_ready.set()
+            backend = parakeet.gpu_backend()[0]
+            selected_build, build_choices = parakeet.language_choices(backend, saved_build)
+            if selected_build not in build_choices and sys.platform in ("darwin", "win32"):
+                # Keep the requested language visible when its runtime needs repair.
+                build_choices = (selected_build, *build_choices)
+            if build_choices:
+                home.build_choices = build_choices
+                home.default_build = selected_build
+                if not args.no_warm and (profile is None or profile.warm):
+                    home.stage_build(selected_build)
             if not args.no_warm and (profile is None or profile.warm):
                 staging_current = build_choices and home.requested_build == selected_build
                 if staging_current:
@@ -1275,7 +1271,6 @@ def _run_app(args, desktop_launch=None) -> int:
                 target=setup_speech, args=(session,), daemon=True, name="voices").start()
         if diag is not None:
             pill.after(10_000, record_identity_later)
-        build_ready.wait()
         # The rebuild-the-world loop, and it exists because a design's window tree really is
         # built once in its constructor — that fact is what made the switch launch-time
         # until now, and this is the one seam where it costs nothing. `mainloop()` returns
@@ -1322,7 +1317,8 @@ def _run_app(args, desktop_launch=None) -> int:
         #
         # `quit_app` still owns its own calls, because it is reachable from the menu and
         # the chord and must not depend on this block ever being reached.
-        session.close()
+        if session is not None:
+            session.close()
         # The Mac's helper, for the hook's reason: `quit_app` stops it through
         # `hotkeys.stop()` when there is a chord, and when there is none nothing else
         # would. (It would exit on its own when this process's pipe closed; this is the

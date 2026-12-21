@@ -311,6 +311,33 @@ class TestJobSafetyAndConcurrency(Harness):
         self.assertEqual(j.state, jobs.FAILED)
         agent.reply.assert_called_once_with(42, {"outcome": {"outcome": "cancelled"}})
 
+    def test_followup_permission_during_reply_is_not_overwritten_to_working(self):
+        j = jobs.Job(1, "claude", "task", "title", self.dir)
+        j.state = jobs.NEEDS_YOU
+        j.question = jobs.Question(
+            "Ask", "detail", (jobs.Option("allow", "Allow", "allow_once"),), False, rid=10
+        )
+
+        def reply_triggers_next_ask(rid, result):
+            # Simulate agent immediately sending a follow-up permission request before reply returns.
+            self.jobs._asked(j, {
+                "id": 11,
+                "params": {
+                    "toolCall": {"title": "Run second command"},
+                    "options": [{"optionId": "allow2", "name": "Allow", "kind": "allow_once"}],
+                },
+            })
+
+        agent = unittest.mock.Mock()
+        agent.reply.side_effect = reply_triggers_next_ask
+        j._agent = agent
+        with self.jobs._lock:
+            self.jobs.jobs.append(j)
+        self.assertTrue(self.jobs.answer(1, "allow"))
+        self.assertEqual(j.state, jobs.NEEDS_YOU)
+        self.assertIsNotNone(j.question)
+        self.assertEqual(j.question.rid, 11)
+
 
 if __name__ == "__main__":
     unittest.main()

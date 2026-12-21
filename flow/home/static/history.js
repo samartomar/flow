@@ -157,7 +157,7 @@
     const isExpanded = expanded.has(key);
     const tone = row.outcome === "set_aside" ? "needs-you" : ["not_pasted", "cancelled"].includes(row.outcome) ? "wrong" : row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : "";
     const glyph = row.outcome === "asked" ? "ask" : row.outcome === "refined" ? "refine" : row.outcome === "set_aside" ? "warning" : ["not_pasted", "cancelled"].includes(row.outcome) ? "error" : "mic";
-    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}${row.outcome === "set_aside" ? " is-set-aside" : ""}${["not_pasted", "cancelled"].includes(row.outcome) ? " is-wrong" : ""}${heardView && heardView.id === row.id ? " is-focus" : ""}" tabindex="0" data-row="${esc(key)}">
+    return `<article class="history-item${["set_aside", "not_pasted"].includes(row.outcome) ? " is-recoverable" : ""}${row.outcome === "set_aside" ? " is-set-aside" : ""}${["not_pasted", "cancelled"].includes(row.outcome) ? " is-wrong" : ""}${heardView && heardView.id === row.id ? " is-focus" : ""}" data-row="${esc(key)}">
       <span class="history-time">${esc(row.time || "")}</span><div class="history-row-body">
         <div class="history-words${long && !isExpanded ? " is-clamped" : ""}" data-text="${esc(row.id)}">${highlight(row.text, data.query, esc)}</div>
         ${row.answer ? `<div class="history-answer">${highlight(row.answer, data.query, esc)}</div>` : ""}

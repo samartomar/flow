@@ -221,9 +221,34 @@ class InlineSetup(unittest.TestCase):
             env = launch.call_args.kwargs["env"]
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost")
-            for _ in range(20):
-                if server.last_error():
+            for _ in range(50):
+                if server.last_error() == "fatal: port busy":
                     break
                 import time
                 time.sleep(0.01)
             self.assertEqual(server.last_error(), "fatal: port busy")
+
+    def test_splash_install_scrubs_env_and_restore_catches_timeout(self):
+        import asyncio
+        import os
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "secret", "HOME": "/tmp/home"}, clear=False), \
+                patch.object(desktop_splash, "CLI", Path("/nonexistent/splash")), \
+                patch("subprocess.run") as run:
+            run.return_value.returncode = 1
+            self.assertFalse(desktop_splash.install())
+        env = run.call_args.kwargs["env"]
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertEqual(env["HOMEBREW_NO_AUTO_UPDATE"], "1")
+        self.assertEqual(env["NONINTERACTIVE"], "1")
+
+        # restore_splash treats TimeoutError like LocalError and proceeds to start splash.
+        self.eye.enabled = True
+        self.eye.managed_splash = True
+        with patch("flow.desktop_local.discover", side_effect=[TimeoutError(), [desktop_splash.MODEL]]), \
+                patch.object(self.eye.inline.splash, "running", return_value=False), \
+                patch.object(self.eye.inline.splash, "start") as start_splash, \
+                patch("asyncio.sleep", return_value=None):
+            ok = asyncio.run(self.eye.inline.restore_splash())
+        self.assertTrue(ok)
+        start_splash.assert_called_once_with(offline=True)

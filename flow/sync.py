@@ -223,7 +223,13 @@ class Sync:
                     self.check()
                     self.account = dict(client=self.google.client_id, id=identity, label=label, name=name)
                     try:
-                        self.state = _read(self.path)
+                        try:
+                            state = _read(self.path)
+                        except (OSError, ValueError):
+                            state = {}
+                        if not isinstance(state, dict):
+                            state = {}
+                        self.state = state
                         self.state.update(categories=[], daily=False)
                         _write(self.path, self.state)
                         self.vault.save(self.key, refresh)

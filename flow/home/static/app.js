@@ -383,6 +383,7 @@
         fix: {label: "Restart dictation", action: "restart_dictation"},
       }],
     };
+    failureSignature = JSON.stringify(live.failures);
     document.getElementById("gone").hidden = true;
     refreshToolbar();
     renderStatus();
@@ -2257,6 +2258,7 @@
         const crashed = nextLive?.health === "stopped" || nextLive?.failures?.some((f) => f.code === "core_crashed");
         if (crashed) return;
         recoveryMode = false;
+        failureSignature = "";
         live = nextLive;
         if (editorOpen()) {
           show(true);

@@ -1174,6 +1174,84 @@ class TestLifecycleHardeningAndStartup(unittest.TestCase):
         self.assertEqual(observed, ["v2-int8"])
         stage.assert_called_once_with("v2-int8")
 
+    def test_profile_warm_false_skips_stage_build_and_warm(self):
+        import flow.parakeet
+        import flow.profile
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof = Path(folder) / "profile.json"
+            prof.write_text('{"schema": 1, "welcomed": true, "warm": false}', encoding="utf-8")
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof), \
+                    mock.patch.object(mod, "Session") as session, \
+                    mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8")), \
+                    mock.patch.object(flow.parakeet, "model_present", return_value=True), \
+                    mock.patch("flow.home.Home.stage_build") as stage, \
+                    mock.patch.object(flow.ui_compact, "CompactPill"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = mod.main(["--lite", "--no-speak", "--no-lexicon"])
+        self.assertEqual(code, 0)
+        stage.assert_not_called()
+        session.return_value.warm.assert_not_called()
+
+    def test_mainloop_does_not_block_on_gpu_backend(self):
+        import threading
+        import flow.parakeet
+        import flow.profile
+        import flow.ui_compact
+        import flow.__main__ as mod
+
+        entered_mainloop = threading.Event()
+        gpu_entered = threading.Event()
+        observed: list[str] = []
+
+        def slow_gpu_backend():
+            gpu_entered.set()
+            self.assertTrue(entered_mainloop.wait(2.0), "mainloop blocked on gpu_backend")
+            return ("", "")
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof = Path(folder) / "profile.json"
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof), \
+                    mock.patch.object(mod, "Session") as session, \
+                    mock.patch.object(flow.parakeet, "gpu_backend", side_effect=slow_gpu_backend), \
+                    mock.patch.object(flow.parakeet, "qualified_builds", return_value=("v2-int8", "int8")), \
+                    mock.patch("flow.home.Home.stage_build"), \
+                    mock.patch.object(flow.ui_compact, "CompactPill") as pill, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pill.return_value.switch_to = None
+                pill.return_value.mainloop.side_effect = lambda: (
+                    observed.append(session.return_value.home.default_build),
+                    entered_mainloop.set(),
+                )
+                code = mod.main(["--lite", "--no-speak", "--no-lexicon"])
+        self.assertEqual(code, 0)
+        self.assertTrue(gpu_entered.is_set())
+        self.assertEqual(observed, ["v2-int8"])
+
+    def test_setup_failure_before_try_still_closes_diag_and_flushes_history(self):
+        import flow.diag
+        import flow.history
+        import flow.profile
+        import flow.__main__ as mod
+
+        with tempfile.TemporaryDirectory() as folder:
+            prof = Path(folder) / "profile.json"
+            prof.write_text('{"schema": 1, "welcomed": true}', encoding="utf-8")
+            with mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch.object(flow.profile, "DEFAULT_PATH", prof), \
+                    mock.patch.object(flow.diag, "Diag") as diag_cls, \
+                    mock.patch.object(flow.history, "History") as hist_cls, \
+                    mock.patch.object(flow.profile, "resolve_workspace", side_effect=RuntimeError("boom")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    mod.main(["--lite", "--no-speak", "--no-lexicon"])
+        diag_cls.return_value.close.assert_called_once_with()
+        hist_cls.return_value.flush.assert_called_once_with()
+
     @unittest.skipUnless(sys.platform != "win32", "POSIX single-instance parity")
     def test_linux_uses_posix_single_instance_guard_and_survives_oserror(self):
         import flow.desktop_launch

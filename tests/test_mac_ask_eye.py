@@ -111,6 +111,32 @@ class TheGlow(unittest.TestCase):
         self.assertEqual(len(bars), outline.RINGS * 4)
         self.assertTrue(all(c.kwargs == {"ignore_mouse": True} for c in panel.call_args_list))
 
+    def test_macos_batches_update_and_window_snapshot_across_all_24_bars(self):
+        from flow import ui
+
+        root = mock.Mock()
+        o = outline.Outline(root, "#8B5CF6")
+        bars = [mock.Mock() for _ in range(outline.RINGS * 4)]
+        seen_calls = []
+
+        def fake_panel(win, size=None, *, ignore_mouse=False, origin=None,
+                       update=True, screens=None, windows=None):
+            seen_calls.append((win, size, ignore_mouse, origin, update, screens, windows))
+            return True
+
+        outline._PANEL_POS_CACHE = None
+        with mock.patch.object(sys, "platform", "darwin"), \
+                mock.patch.object(o, "_bar", side_effect=bars), \
+                mock.patch.object(outline, "_monitor", return_value=None), \
+                mock.patch("flow.ui.mac_panel", fake_panel), \
+                mock.patch("flow.ui._mac_window_snapshot", return_value=(["s1"], "wins")) as snap:
+            o.show((100, 100, 500, 400))
+        root.update_idletasks.assert_called_once_with()
+        snap.assert_called_once_with()
+        self.assertEqual(len(seen_calls), outline.RINGS * 4)
+        self.assertTrue(all(c[4] is False and c[5] == ["s1"] and c[6] == "wins" for c in seen_calls))
+        outline._PANEL_POS_CACHE = None
+
     def test_the_monitor_is_nsscreens_on_a_mac(self):
         laptop = ((0, 0, 1512, 982), (0, 38, 1512, 920))
         with mock.patch.object(sys, "platform", "darwin"), \

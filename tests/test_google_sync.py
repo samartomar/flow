@@ -966,3 +966,86 @@ class SecurityAndResilienceRegressions(unittest.TestCase):
             self.assertIn("5", str(ctx.exception))
             memset_spy.assert_called_once()
         credentials._win_api.cache_clear()
+
+    def test_tombstone_gc_allows_peer_sync_after_exceeding_max_tombstones(self):
+        from unittest.mock import patch
+        from flow import portable, reconcile
+
+        with patch.object(reconcile, "MAX_TOMBSTONES", 2):
+            # Device 1 deletes 3 terms; oldest tombstone (term:a) is compacted into floor.
+            pub1, _, _ = reconcile.merge(
+                {"device": "d1", "clocks": {}, "resets": []},
+                {},
+                {"term:a": [None], "term:b": [None], "term:c": [None]},
+                {"term:a": {"d1": 1}, "term:b": {"d1": 5}, "term:c": {"d1": 3}},
+                ["terms"],
+                [],
+            )
+            self.assertEqual(pub1["deleted"], ["term:b", "term:c"])
+            self.assertEqual(pub1["floor"], {"d1": 1})
+
+            # Peer Device 2 still holds term:a in previous clocks and base/local lexicon.
+            remote, clocks = reconcile.read({"f1": pub1}, portable.validate)
+            pub2, conflicts, _ = reconcile.merge(
+                {
+                    "device": "d2",
+                    "base": {"terms": ["a"]},
+                    "clocks": {"term:a": {"d1": 1}, "term:b": {"d1": 5}, "term:c": {"d1": 3}},
+                    "resets": [],
+                },
+                {"term:a": "a"},
+                remote,
+                clocks,
+                ["terms"],
+                [],
+            )
+            self.assertEqual(conflicts, [])
+            self.assertNotIn("a", pub2["settings"]["terms"])
+            # Next sync on a peer that no longer has term:a locally does not resurrect it or fail.
+            remote2, clocks2 = reconcile.read({"f2": pub1}, portable.validate)
+            pub3, conflicts3, _ = reconcile.merge(
+                {
+                    "device": "d3",
+                    "clocks": {"term:a": {"d1": 1}},
+                    "resets": [],
+                },
+                {},
+                remote2,
+                clocks2,
+                ["terms"],
+                [],
+            )
+            self.assertEqual(conflicts3, [])
+            self.assertNotIn("term:a", pub3["deleted"])
+
+            # True missing revision (no floor covering previous clock) still raises SignInError.
+            with self.assertRaises(SignInError):
+                reconcile.merge(
+                    {"device": "d2", "clocks": {"term:z": {"d1": 9}}, "resets": []},
+                    {},
+                    remote,
+                    clocks,
+                    ["terms"],
+                    [],
+                )
+
+    def test_connect_survives_corrupt_or_non_dict_account_state_file(self):
+        import hashlib
+        import json
+        from flow.sync import Sync
+
+        device = Pumped(self)
+        google = Account()
+        vault = Vault()
+        sync = Sync(device.home, google, vault)
+        key = hashlib.sha256(
+            json.dumps(["test", "A", str(device.folder / "sync")]).encode()
+        ).hexdigest()
+        state_path = device.folder / "sync" / f"{key}.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        for bad in ("{not valid json", "[]"):
+            state_path.write_text(bad, encoding="utf-8")
+            sync._run({"action": "connect"})
+            self.assertEqual(sync.error, "")
+            self.assertEqual(sync.account["id"], "A")
+            self.assertEqual(sync.state, {"categories": [], "daily": False})

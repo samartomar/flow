@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import threading
 
-from . import desktop_local
+from . import desktop_local, desktop_splash
 
 _ENV_KEYS = ("HOME", "TMPDIR", "PATH", "USER", "LANG")
 
@@ -86,7 +86,7 @@ def profile(endpoint=None, speech=None):
         "[profiles.local]", 'adapter = "ollama"' if ollama else 'adapter = "openai-compat"',
         "model = " + _toml_string(model), "endpoint = " + _toml_string(base),
     ]
-    if port in (18869, 18870):
+    if port in (18869, 18870, desktop_splash.PORT):
         routes.append('reasoning_effort = "high"')
     if speech:
         if type(speech) is not int or not 1 <= speech <= 65535:

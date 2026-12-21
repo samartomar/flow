@@ -415,9 +415,39 @@ class TestARescueInFlightIsBoundToWhatItDiagnosed(unittest.TestCase):
                 s.pump_results()
                 self.assertEqual(s.draft.text, before)
 
-        # Even if draft.clear() is called directly, _finish_rescue never gives back into empty draft.
+        # Even if draft.clear() or clear_draft() is called and new words are dictated,
+        # _finish_rescue never re-injects withdrawn speech into the new draft.
         s, _asr, _mic = self._mid_rescue()
         s.draft.clear()
+        self.assertIsNone(s._post_hoc)
+        s.draft.set("fresh dictation")
         s.wait_idle(timeout=5.0)
         s.pump_results()
-        self.assertEqual(s.draft.text, "")
+        self.assertEqual(s.draft.text, "fresh dictation")
+
+        s, _asr, _mic = self._mid_rescue()
+        s.clear_draft()
+        self.assertIsNone(s._post_hoc)
+        self.assertIsNone(s._pending_rescue)
+        s.draft.set("after clear_draft")
+        s.wait_idle(timeout=5.0)
+        s.pump_results()
+        self.assertEqual(s.draft.text, "after clear_draft")
+
+        # _recall() and _pump_refine() also clear _post_hoc so withdrawn words cannot come back.
+        s, _asr, _mic = self._mid_rescue()
+        s.thread.add("previous prompt")
+        s._recall()
+        self.assertIsNone(s._post_hoc)
+        s.wait_idle(timeout=5.0)
+        s.pump_results()
+        self.assertNotIn("the lead toosdai", s.draft.text)
+
+        s, _asr, _mic = self._mid_rescue()
+        s._refine_op = 77
+        s._refine_result = (77, s.draft.revision, ("refined draft", "codex"), ())
+        s._pump_refine()
+        self.assertIsNone(s._post_hoc)
+        s.wait_idle(timeout=5.0)
+        s.pump_results()
+        self.assertEqual(s.draft.text, "refined draft")

@@ -187,23 +187,24 @@ final class Core {
         p.standardInput = stdin
         p.standardOutput = stdout
         p.standardError = log ?? FileHandle.nullDevice
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
+        stdout.fileHandleForReading.readabilityHandler = { [weak self, weak p] h in
             let chunk = h.availableData
             if chunk.isEmpty { h.readabilityHandler = nil }
             DispatchQueue.main.async {
-                if let self {
-                    self.take(chunk, log: log)
-                } else if chunk.isEmpty {
-                    try? log?.close()
+                guard let self, let p, self.process === p else {
+                    if chunk.isEmpty { try? log?.close() }
+                    return
                 }
+                self.take(chunk, log: log)
             }
         }
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
-                self?.ready = false
-                self?.pendingReplies.removeAll()
-                self?.queuedRequests.removeAll()
-                self?.onExit(proc.terminationStatus)
+                guard let self, self.process === proc else { return }
+                self.ready = false
+                self.pendingReplies.removeAll()
+                self.queuedRequests.removeAll()
+                self.onExit(proc.terminationStatus)
             }
         }
         do { try p.run() } catch {

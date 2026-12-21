@@ -57,7 +57,6 @@ class AnswerStream:
             try:
                 event = json.loads(line)
             except (TypeError, ValueError, RecursionError):
-                self.failed = True
                 return
             if not isinstance(event, dict):
                 return
