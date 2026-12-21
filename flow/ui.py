@@ -1070,7 +1070,9 @@ def _monitor_at(x: int, y: int, sw: int, sh: int, win=None) -> tuple[tuple, tupl
     the call is unavailable places exactly where it placed before.
     """
     try:
-        user32 = _user32
+        windll = getattr(ctypes, "windll", None)
+        user32 = (_user32 if isinstance(windll, ctypes.LibraryLoader)
+                  else windll.user32)
         handle = user32.MonitorFromPoint(_POINT(int(x), int(y)),
                                          _MONITOR_DEFAULTTONEAREST)
         info = _MONITORINFO()

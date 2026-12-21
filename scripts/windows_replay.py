@@ -64,7 +64,9 @@ def settings(pill, key=None):
 def interrupt(pill, key):
     session = pill.session
     # Settings clears the request before cancellation finishes. Wait for the worker too.
-    job = session.home.models.downloads.jobs()[BY_VARIANT[key].name]
+    name = BY_VARIANT[key].name
+    pump(pill, lambda: name in session.home.models.downloads.jobs(), 30)
+    job = session.home.models.downloads.jobs()[name]
     pump(pill, lambda: job.done > 0 or job.finished.is_set())
     print("Interrupt at", job.done, "of", job.total, job.error)
     assert 0 < job.done < job.total
@@ -79,8 +81,10 @@ def interrupt(pill, key):
 def wait_for_build(pill, key):
     session = pill.session
     if FRESH:
+        name = BY_VARIANT[key].name
         for attempt in range(3):
-            job = session.home.models.downloads.jobs()[BY_VARIANT[key].name]
+            pump(pill, lambda: name in session.home.models.downloads.jobs(), 30)
+            job = session.home.models.downloads.jobs()[name]
             pump(pill, job.finished.is_set)
             print(key, job.state, job.done, job.total, job.error, flush=True)
             if job.state == "done":

@@ -792,6 +792,8 @@ class TestMouseAndHeadsetHolds(unittest.TestCase):
         self.assertIs(keys.hook, ask)
 
     def test_replacing_chord_transfers_riders(self):
+        from flow.buttons import ButtonHold
+
         keys = Hotkeys(DEFAULT_BINDINGS)
         first = hotkey.Chord(keys.presses, frozenset({"ctrl", "win"}))
         ask = hotkey.Chord(keys.presses, frozenset({"ctrl", "alt", "win"}))
