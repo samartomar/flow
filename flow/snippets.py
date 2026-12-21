@@ -1,11 +1,10 @@
 """Local spoken shortcuts. Match a complete dictation after voice command routing."""
 
 import json
-import os
 from pathlib import Path
-import tempfile
 import threading
 
+from . import fs_safe
 from .lexicon import NUL_PATH
 
 _LOCK = threading.RLock()
@@ -34,6 +33,8 @@ def _cached(lexicon: Path) -> tuple[dict[str, str], dict[str, str]]:
         return {}, {}
     target = path_for(lexicon)
     try:
+        if fs_safe.is_link(target.parent) or fs_safe.is_link(target):
+            raise OSError("Refusing symlinked snippets file")
         st = target.stat()
     except FileNotFoundError:
         _CACHE.pop(target, None)
@@ -41,7 +42,7 @@ def _cached(lexicon: Path) -> tuple[dict[str, str], dict[str, str]]:
     hit = _CACHE.get(target)
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
         return hit[2], hit[3]
-    entries = json.loads(target.read_text(encoding="utf-8"))
+    entries = json.loads(fs_safe.open_read_nofollow(target).decode("utf-8"))
     if not isinstance(entries, dict):
         raise ValueError("Invalid snippets file.")
     for phrase, text in entries.items():
@@ -92,13 +93,8 @@ def change(lexicon: Path, body: dict) -> None:
                 raise ValueError("That phrase already has a snippet. Edit it or choose another phrase.")
             entries[phrase.strip()] = text
         target = path_for(lexicon)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        out = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
-        temporary = Path(out.name)
-        try:
-            with out:
-                out.write(json.dumps(entries, ensure_ascii=False, indent=2).encode("utf-8"))
-            os.replace(temporary, target)
-            _CACHE.pop(target, None)
-        finally:
-            temporary.unlink(missing_ok=True)
+        fs_safe.atomic_write_private(
+            target,
+            json.dumps(entries, ensure_ascii=False, indent=2),
+        )
+        _CACHE.pop(target, None)

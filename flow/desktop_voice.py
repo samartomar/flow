@@ -1,4 +1,5 @@
 """Session-only transcription for DeskDive's 16 kHz WAV speech adapter."""
+import hmac
 import io
 import json
 import secrets
@@ -39,7 +40,7 @@ class _Speech(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").strip().lower()
         port = self.server.server_port
         if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
-                or self.path != self.server.route or self.headers.get("Origin")):
+                or not hmac.compare_digest(self.path, self.server.route) or self.headers.get("Origin")):
             self.send_error(403)
             return
         try:

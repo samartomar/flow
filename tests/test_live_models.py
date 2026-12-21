@@ -121,6 +121,17 @@ class LiveModels(unittest.TestCase):
         self.wait()
         (self.root / "qwen/nested/config.json").write_bytes(b"broken")
         self.assertIsNone(models.pack_path("qwen"))
+        # Same-byte-size tampering of small metadata files must also be rejected.
+        target_cfg = self.root / "qwen/nested/config.json"
+        target_cfg.write_bytes(b"test")
+        models.change("qwen", "download")
+        self.wait()
+        self.assertEqual(models.pack_path("qwen"), self.root / "qwen")
+        st = target_cfg.stat()
+        target_cfg.write_bytes(b"XXXX")
+        import os
+        os.utime(target_cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertIsNone(models.pack_path("qwen"))
         models.change("qwen", "download")
         self.wait()
 
@@ -284,3 +295,52 @@ class LiveRuntimeHardening(unittest.TestCase):
                 self.assertIsNone(rt.runtime_python())
                 rt.remove_runtime()
             self.assertTrue((real / ".flow-runtime").exists())
+
+    def test_ensure_runtime_writes_structured_marker_and_scrubs_uv_env(self):
+        from flow import live_runtime as rt
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "models/live/runtime-test"
+            seen_envs = []
+
+            def fake_run(cmd, **kw):
+                seen_envs.append(kw.get("env"))
+                (root / "bin").mkdir(parents=True, exist_ok=True)
+                (root / "bin/python").write_text("#!/bin/sh\n")
+
+            with patch.object(rt, "_root", return_value=root), \
+                 patch.object(rt.sys, "platform", "darwin"), \
+                 patch("flow.live_runtime.platform.machine", return_value="arm64"), \
+                 patch("flow.live_runtime.shutil.which", return_value=fake_exe("uv")), \
+                 patch.dict("os.environ", {
+                     "SECRET_TOKEN": "nope",
+                     "HTTP_PROXY": "http://user:pass@proxy.local:8080",
+                     "HTTPS_PROXY": "https://proxy.clean:8443",
+                     "PATH": "/usr/bin",
+                 }, clear=False), \
+                 patch("flow.live_runtime.subprocess.run", side_effect=fake_run):
+                rt.ensure_runtime()
+
+            self.assertEqual((root / ".flow-runtime").read_text(encoding="utf-8"), "flow-live-runtime-v1\n")
+            self.assertNotIn("SECRET_TOKEN", seen_envs[0])
+            self.assertNotIn("HTTP_PROXY", seen_envs[0])
+            self.assertEqual(seen_envs[0]["HTTPS_PROXY"], "https://proxy.clean:8443")
+
+    def test_cleanup_stale_ignores_symlink_and_out_of_root_entries(self):
+        from flow import screen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            (outside / "keep.txt").write_text("keep")
+            tdir = Path(tmp) / "t"
+            tdir.mkdir()
+            link = tdir / "flow-screen-link"
+            try:
+                link.symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with patch("flow.screen.tempfile.gettempdir", return_value=str(tdir)):
+                removed = screen.cleanup_stale(max_age_sec=0)
+            self.assertEqual(removed, 0)
+            self.assertTrue((outside / "keep.txt").exists())

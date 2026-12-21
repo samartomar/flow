@@ -79,17 +79,25 @@ class TestThePiecesComeFirst(unittest.TestCase):
                                  ("reply", "It means the port is taken.")])
 
     def test_ask_is_given_the_session_choice_of_acp_and_a_place_for_pieces(self):
+        import tempfile
+        from flow.profile import Profile
         got = {}
 
         def fake(question, **kw):
             got.update(kw)
             return "ok", "claude"
 
-        s = session()
-        s.use_acp = True
-        ask_with(s, fake)
-        self.assertTrue(got["use_acp"])
-        self.assertTrue(callable(got["on_chunk"]))
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Profile(Path(folder) / "profile.json")
+            profile.history = "keep"
+            profile.acp = True
+            s = Session(asr=FakeAsr(), mic=FakeMic(), profile=profile)
+            ask_with(s, fake)
+            self.assertTrue(got["use_acp"])
+            self.assertTrue(callable(got["on_chunk"]))
+            profile.history = "off"
+            ask_with(s, fake)
+            self.assertFalse(got["use_acp"])
 
 
 class TestADroppedQuestionStops(unittest.TestCase):
@@ -168,6 +176,19 @@ class TestTheCardGrows(unittest.TestCase):
         p = self.pill(("reply_partial", "half a rewrite"), landing=(123, "what was said"))
         self.assertNotEqual(p._panel_result, "half a rewrite")
         p._open_panel.assert_not_called()
+
+    def test_answer_stream_caps_text_and_result_at_output_max_chars(self):
+        import json as _json
+        from flow import voice_stream
+
+        seen = []
+        stream = voice_stream.AnswerStream("claude", seen.append)
+        big = "a" * (voice_stream.OUTPUT_MAX_CHARS + 100)
+        stream.line(_json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": big}}}))
+        stream.line(_json.dumps({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "tail"}}}))
+        stream.line(_json.dumps({"type": "result", "result": big}))
+        self.assertEqual(len(stream.text), voice_stream.OUTPUT_MAX_CHARS)
+        self.assertEqual(len(stream.result), voice_stream.OUTPUT_MAX_CHARS)
 
 
 if __name__ == "__main__":

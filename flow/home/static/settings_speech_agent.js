@@ -375,17 +375,30 @@
         `<span class="settings-switch-track"></span><span>Off</span></button></div>`;
       const projects = (data.projects?.recent || []).filter((path) => typeof path === "string");
       if (data.projects?.current && !projects.includes(data.projects.current)) projects.unshift(data.projects.current);
+      const trustedPaths = (data.projects?.trusted || []).filter((p) => typeof p === "string");
+      const isWorkspaceTrusted = (path) => {
+        if (!path) return false;
+        const norm = path.replace(/[\\/]+$/, "").toLowerCase();
+        return trustedPaths.some((item) => item.replace(/[\\/]+$/, "").toLowerCase() === norm);
+      };
       const projectRow = (path) => {
         const selected = (data.projects?.current || "") === path;
         const name = path ? leaf(path) : "No project";
-        return `<button type="button" class="settings-project-row ${selected ? "on" : ""}" data-act="project-select" ` +
-          `data-path="${esc(path)}" data-project-name="${esc(`${name} ${path}`.toLowerCase())}" aria-pressed="${selected}">` +
+        const isTrusted = isWorkspaceTrusted(path);
+        const searchKey = esc(`${name} ${path}`.toLowerCase());
+        const row = `<button type="button" class="settings-project-row ${selected ? "on" : ""}" data-act="project-select" ` +
+          `data-path="${esc(path)}" data-project-name="${searchKey}" aria-pressed="${selected}">` +
           `${context.icon(path ? "folder" : "ask", selected ? context.C.text : context.C.soft, 16)}` +
           `<span><strong>${esc(name)}</strong>${path ?
             `<span class="settings-detail settings-project-path-full" title="${esc(path)}">${esc(path)}</span>` +
             `<span class="settings-detail settings-project-path-compact">${esc(compactPath(path))}</span>` :
             '<span class="settings-detail">Ask without a project folder</span>'}</span>` +
           `${selected ? context.icon("check", context.C.text, 16) : ""}</button>`;
+        if (!path) return row;
+        return row + `<div class="settings-project-trust" data-project-name="${searchKey}">` +
+          `<button type="button" class="btn ghost sm" data-act="project-trust" data-path="${esc(path)}" ` +
+          `data-trusted="${isTrusted ? "true" : "false"}" aria-pressed="${isTrusted}">` +
+          `${isTrusted ? "Trusted · hooks &amp; tools allowed" : "Trust hooks &amp; tools"}</button></div>`;
       };
       const search = projectPicker || projectQuery ?
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
@@ -472,6 +485,12 @@
       },
       "project-add": (_element, context) => {
         context.run(() => context.api("settings/workspace/add", {}));
+      },
+      "project-trust": (element, context) => {
+        const path = element.dataset.path || "";
+        if (!path) return;
+        const isTrusted = element.dataset.trusted === "true";
+        context.run(() => context.api("settings/workspace", {trust: path, trusted: !isTrusted}));
       },
     },
     changes: {

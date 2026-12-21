@@ -1983,3 +1983,135 @@ class TestHardenedHomeEdgeCases(unittest.TestCase):
             with api_mod._PICKER_LOCK:
                 api_mod._ACTIVE_PICKERS.discard(proc)
         proc.terminate.assert_called_once_with()
+
+    def test_sec13_agent_model_validation(self):
+        h = Pumped(self)
+        with mock.patch.object(api_mod, "available", return_value=[]):
+            status, _ = h.call("POST", "/api/agent", {"model": " gpt-5 "})
+            self.assertEqual(status, 200)
+            self.assertEqual(h.session.cli_model, "gpt-5")
+            status, _ = h.call("POST", "/api/agent", {"model": ""})
+            self.assertEqual(status, 200)
+            self.assertEqual(h.session.cli_model, "")
+            for bad in ("--evil", "gpt-5\nfoo", ";rm", 123):
+                status, err = h.call("POST", "/api/agent", {"model": bad})
+                self.assertEqual(status, 400)
+                self.assertIn("invalid model name", err["error"])
+
+    def test_sec22_redaction_and_auth_launch_html_cleanup(self):
+        from flow.home import firstrun, report, window
+        import urllib.request
+
+        h = Pumped(self)
+        with mock.patch("flow.home.report.Path.home", return_value=Path("/Users/alice")), \
+                mock.patch.dict("os.environ", {"USER": "alice"}, clear=False):
+            h.session.mic = mock.Mock(device_name="Alice's AirPods")
+            fr = firstrun.FirstRun(h.folder / "firstrun.json")
+            fr.refresh(h.session)
+            self.assertNotIn("Alice", fr._data["mic"])
+            h.session.failure_history = [{"at": 1700000000, "code": "alice at /Users/alice"}]
+            rep = report.build(h.home, None)
+            self.assertNotIn("alice", rep.lower())
+
+        profile_dir = h.folder / "edge-profile"
+        profile_dir.mkdir(parents=True)
+        launch = window._write_bootstrap("http://127.0.0.1:1/#code=x", profile_dir)
+        self.assertTrue(launch.exists())
+        srv = h.home.server()
+        code = srv.issue_auth_code()
+        srv.on_auth = window.cleanup_bootstraps
+        req = urllib.request.Request(
+            f"{srv.origin}/api/auth",
+            data=json.dumps({"code": code}).encode("utf-8"),
+            headers={"Host": f"127.0.0.1:{srv.port}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            self.assertEqual(resp.status, 200)
+        self.assertFalse(launch.exists())
+
+    def test_sec27_error_sanitization(self):
+        h = Pumped(self)
+        with mock.patch.dict(h.home.api.routes, {("GET", "/api/state"): mock.Mock(side_effect=RuntimeError("/secret/internal/path"))}):
+            status, body = h.call("GET", "/api/state")
+        self.assertEqual(status, 500)
+        self.assertEqual(body, {"error": "internal server error"})
+
+        h.home.flow_window = mock.Mock(view=mock.Mock())
+        with mock.patch("flow.home.page_services.editor_action", side_effect=OSError("/secret/note.md")):
+            status, body = h.call("POST", "/api/flow-window/editor", {"action": "read"})
+        self.assertEqual(status, 400)
+        self.assertNotIn("/secret", body["error"])
+
+        with mock.patch.object(h.profile, "save", return_value=False):
+            status, body = h.call("POST", "/api/history/days", {"days": 30})
+        self.assertEqual(status, 400)
+        self.assertNotIn(str(h.profile.path), body["error"])
+
+    def test_sec29_headers_sec_fetch_site_methods_content_length_and_auth_throttle(self):
+        import http.client
+
+        h = Pumped(self)
+        srv = h.home.server()
+        port = srv.port
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/", headers={"Host": f"127.0.0.1:{port}"})
+            r = conn.getresponse()
+            r.read()
+            self.assertEqual(r.getheader("Cross-Origin-Opener-Policy"), "same-origin")
+            self.assertIn("camera=()", r.getheader("Permissions-Policy") or "")
+        finally:
+            conn.close()
+
+        # Sec-Fetch-Site: same-site is rejected on /api/.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/api/state", headers={
+                "Host": f"127.0.0.1:{port}", "X-Flow-Token": srv.token,
+                "Sec-Fetch-Site": "same-site",
+            })
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+
+        # Unsupported methods return 405 JSON with security headers.
+        for method in ("PUT", "DELETE", "PATCH", "OPTIONS"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                conn.request(method, "/api/state", headers={
+                    "Host": f"127.0.0.1:{port}", "X-Flow-Token": srv.token,
+                })
+                r = conn.getresponse()
+                r.read()
+                self.assertEqual(r.status, 405)
+                self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+            finally:
+                conn.close()
+
+        # Duplicate Content-Length and non-zero Content-Length on GET are rejected.
+        import socket
+        for raw in (
+            f"POST /api/auth HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{{}}".encode(),
+            f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 5\r\n\r\nhello".encode(),
+        ):
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as sock:
+                sock.sendall(raw)
+                head = sock.recv(1024).decode("utf-8", "replace")
+                self.assertIn(" 400 ", head)
+
+        # Auth failure throttling returns 429 after 20 failed attempts.
+        for i in range(21):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                conn.request("POST", "/api/auth", json.dumps({"code": "wrong"}), {
+                    "Host": f"127.0.0.1:{port}", "Content-Type": "application/json",
+                })
+                resp = conn.getresponse()
+                resp.read()
+                if i < 20:
+                    self.assertEqual(resp.status, 401)
+                else:
+                    self.assertEqual(resp.status, 429)
+            finally:
+                conn.close()

@@ -231,3 +231,15 @@ class TestOfflineSettings(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     save_download("partial", ".json", FailingBytes())
                 self.assertFalse((root / "Downloads" / "partial.json").exists())
+
+    def test_sec33_caps_portable_entries_and_rejects_empty_clock_device_key(self):
+        from flow import portable, reconcile
+
+        with self.assertRaisesRegex(ValueError, "Too many"):
+            portable.validate({"version": 1, "terms": [f"w{i}" for i in range(2001)]})
+        with self.assertRaisesRegex(ValueError, "Too many"):
+            portable.validate({"version": 1, "pairs": [[f"w{i}", f"r{i}"] for i in range(2001)]})
+
+        bad_doc = reconcile.publication({"term:alpha": "alpha"}, {"term:alpha": {"": 1}})
+        with self.assertRaisesRegex(ValueError, "Missing revision"):
+            reconcile.read({"f1": bad_doc}, portable.validate)

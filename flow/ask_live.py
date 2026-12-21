@@ -117,6 +117,8 @@ class AskLive:
         self._op = None
         self._spoken_prefix = ""
         self._interrupted = False
+        self._last_spoken_text = ""
+        self._last_spoken_until = 0.0
 
     @property
     def speaking(self):
@@ -368,6 +370,8 @@ class AskLive:
         self._ready = self._hearing = self._heard_words = False
         self._last_reflection = float("-inf")
         self._answer = self._pending = self._notice = ""
+        self._last_spoken_text = ""
+        self._last_spoken_until = 0.0
         if hands_free and isinstance(self.window.current_answer, str):
             self._answer = self.window.current_answer
         self._last_audio = self._retry = ""
@@ -404,6 +408,8 @@ class AskLive:
         self._op = None
         self.clear_draft()
         self._answer = self._pending = ""
+        self._last_spoken_text = ""
+        self._last_spoken_until = 0.0
         try:
             if self._capture:
                 self._capture.stop()
@@ -487,8 +493,20 @@ class AskLive:
             return self.read_aloud(self._answer or self._last_audio)
         return False
 
-    def _speak_answer(self, text):
+    def _note_spoken(self, text):
+        norm = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+        if norm:
+            self._last_spoken_text = norm
+            self._last_spoken_until = monotonic() + 8.0
+
+    def _speak(self, text, **kw):
+        self._note_spoken(text)
+        self._voice.speak(text, **kw)
+
+    def _speak_answer(self, text, *, track_echo=True):
         self._last_audio = text
+        if track_echo:
+            self._note_spoken(text)
         self._voice.speak(text)
         if self._capture is not None and getattr(self._voice, "failed", False) is not True:
             self._capture.playback(True)
@@ -569,6 +587,10 @@ class AskLive:
 
     def _turn(self, text, decode=None):
         key = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+        if (key and (self.speaking or monotonic() <= self._last_spoken_until)
+                and self._last_spoken_text
+                and f" {key} " in f" {self._last_spoken_text} "):
+            return
         if self.hands_free:
             from .voice_turn import blocks_send, split_turn, spoken_turn, trigger_words
             triggers = trigger_words(self.session)
@@ -602,6 +624,9 @@ class AskLive:
                 self._notice = f'Did you mean “{self.enter_phrase}”? Repeat it to send'
                 return
             if action in ("retry", "stop"):
+                if self._sending is not None:
+                    self._sending = None
+                    self._confirm_send = True
                 words, action = text, ""
             if prefix and not self._fragmented and key in (triggers[0], "tengo"):
                 deadline, original, displayed = prefix
@@ -625,6 +650,15 @@ class AskLive:
                 else:
                     self._append(words, decode)
             if self._sending is not None:
+                deadline, expected = self._sending
+                current = self.window.view.capture_input()
+                if (fragmented or self._confirm_send or prior_draft != expected
+                        or (words and blocks_send(words)) or blocks_send(current)):
+                    self._sending = None
+                    self._confirm_send = True
+                    self._notice = "Draft changed · review and send again"
+                elif words and current != expected:
+                    self._sending = (deadline, current)
                 return
             if action == "send" and (self._confirm_send or fragmented):
                 self._confirm_send = False
@@ -642,24 +676,29 @@ class AskLive:
         elif key in ("stop talking", "stop speaking"):
             self.interrupt()
         elif self._enter_command(text):
+            from .voice_turn import blocks_send
+            if self._confirm_send or blocks_send(self.draft) or blocks_send(text):
+                self._confirm_send = False
+                self._notice = "Send paused · review the draft and click Send"
+                return
             self.handoff()
         elif re.fullmatch(r"(?:(?:hey|hello|hi) )?(?:flow? )?(?:can you hear me|are you there|are you listening)(?: now| flow?)?", key):
-            self._voice.speak("Yes, I can hear you.", social=True)
+            self._speak("Yes, I can hear you.", social=True)
         elif _CHECK_IN.fullmatch(key):
-            self._voice.speak("I'm good, thanks. How are you?", social=True)
+            self._speak("I'm good, thanks. How are you?", social=True)
         elif key in ("what are you doing today", "what are you up to today"):
             if self.session.asking:
-                self._voice.speak("Still working on it.")
+                self._speak("Still working on it.")
             else:
-                self._voice.speak("I'm here to help. What's on your mind?", social=True)
+                self._speak("I'm here to help. What's on your mind?", social=True)
         elif key in ("hello", "hi", "hey flow", "hello flow", "hi flow", "hello there", "hello there how are you doing"):
-            self._voice.speak("Hello!", social=True)
+            self._speak("Hello!", social=True)
         elif key in ("thanks", "thank you", "thank you flow", "thanks flow", "thanks that s great"):
-            self._voice.speak("You're welcome.", social=True)
+            self._speak("You're welcome.", social=True)
         elif key in ("are you done", "any updates", "any update", "have you finished",
                      "repeat that", "say that again"):
             if self.session.asking and key not in ("repeat that", "say that again"):
-                self._voice.speak("Still working on it.")
+                self._speak("Still working on it.")
             else:
                 self.read_aloud(self._answer or "I don't have a confirmed result yet.")
         elif text.strip():
@@ -710,13 +749,20 @@ class AskLive:
                 self._sending = None
                 self._notice = "Draft changed or timed out · review and send again"
                 self._confirm_send = True
-        self._capture.playback(self._voice.playing or s.talking)
+        self._capture.playback(getattr(self._voice, "busy", False) or self._voice.playing or s.talking)
         for kind, value, *metadata in self._capture.poll():
             s.diag.write("ask_mic", effect=kind)
             if kind == "flushed" and self._sending is not None:
+                from .voice_turn import blocks_send
+                _deadline, expected = self._sending
+                current = self.window.view.capture_input()
                 self._sending = None
                 self._hearing = self._fragmented = False
-                self.handoff()
+                if current != expected or self._confirm_send or blocks_send(expected):
+                    self._confirm_send = True
+                    self._notice = "Draft changed · review and send again"
+                else:
+                    self.handoff()
                 continue
             if kind == "recover":
                 self._sending = None
@@ -787,7 +833,6 @@ class AskLive:
                 if not self.enabled:
                     return
         if self._sending is not None:
-            self._sending = (self._sending[0], self.window.view.capture_input())
             self.status = "Finishing speech…"
             return
         if self.hands_free and hasattr(self._capture, "receiving"):
@@ -805,11 +850,12 @@ class AskLive:
         if not self._hearing and not s.talking and not (self.hands_free and self.speaking):
             if self._pending:
                 self._pending_since = None
-                self._speak_answer(self._pending)
+                confirm_prompt = f"Check the draft, then say {self.enter_phrase} again."
+                self._speak_answer(self._pending, track_echo=self._pending != confirm_prompt)
                 self._pending = ""
                 self._reflection_to_say = ""
             elif self._reflection_to_say and not self.speaking:
-                self._voice.speak(self._reflection_to_say)
+                self._speak(self._reflection_to_say)
                 if self._capture is not None and getattr(self._voice, "failed", False) is not True:
                     self._capture.playback(True)
                 self._reflection_to_say = ""

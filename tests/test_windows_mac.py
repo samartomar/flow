@@ -332,5 +332,39 @@ class Split9AxAndCacheFixes(unittest.TestCase):
         self.assertGreater(push.call_count, 0)
 
 
+class Group2SecureInputAndPasswordFields(unittest.TestCase):
+    def test_is_secure_input_reads_carbon_and_handles_missing_library(self):
+        with mock.patch.object(wm, "_secure_fn", return_value=lambda: True):
+            self.assertTrue(wm.is_secure_input())
+        with mock.patch.object(wm, "_secure_fn", return_value=lambda: False):
+            self.assertFalse(wm.is_secure_input())
+        with mock.patch.object(wm, "_secure_fn", return_value=None):
+            self.assertFalse(wm.is_secure_input())
+
+    def test_ax_secure_text_field_detected_by_is_password_field_and_focused_editable(self):
+        cf, ax = mock.Mock(), mock.Mock()
+        ax.AXIsProcessTrusted.return_value = True
+        ax.AXUIElementCreateSystemWide.return_value = 1
+
+        def copy_val(_el, attr):
+            return {"AXFocusedUIElement": 2, "AXSubrole": 3, "AXRole": 4}.get(attr)
+
+        def str_val(ref):
+            return {3: "AXSecureTextField", 4: "AXTextField"}.get(ref, "")
+
+        with mock.patch.object(wm, "_lib", return_value=(cf, None, ax)), \
+                mock.patch.object(wm, "_ax_copy", side_effect=copy_val), \
+                mock.patch.object(wm, "_string", side_effect=str_val):
+            self.assertTrue(wm.is_password_field(77))
+            self.assertFalse(wm.focused_editable(77))
+
+        with mock.patch.object(wm, "_lib", return_value=(cf, None, ax)), \
+                mock.patch.object(wm, "_ax_copy", side_effect=copy_val), \
+                mock.patch.object(wm, "_string",
+                                  side_effect=lambda ref: {3: "AXStandard", 4: "AXTextField"}.get(ref, "")):
+            self.assertFalse(wm.is_password_field(77))
+            self.assertTrue(wm.focused_editable(77))
+
+
 if __name__ == "__main__":
     unittest.main()

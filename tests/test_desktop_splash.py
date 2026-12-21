@@ -45,3 +45,16 @@ class DirectLaunch(unittest.TestCase):
 
         parsed = tomllib.loads(desktop_native.profile((desktop_splash.PORT, desktop_splash.MODEL)))
         self.assertEqual(parsed["profiles"]["local"]["reasoning_effort"], "high")
+
+    def test_profile_accepts_flow_voice_token_endpoint_and_rejects_privileged_or_malformed_ports(self):
+        from flow import desktop_native
+
+        tok = "a" * 48
+        parsed = tomllib.loads(desktop_native.profile((8000, "vision"), speech=f"43210/{tok}"))
+        self.assertEqual(parsed["profiles"]["voice"]["endpoint"], f"http://127.0.0.1:43210/{tok}/v1")
+        for bad_port in (80, 1023, 65536, True):
+            with self.assertRaises(ValueError):
+                desktop_native.profile((bad_port, "vision"))
+        for bad_speech in (80, 1023, "80/" + tok, "43210/not-hex", "43210/" + "a" * 10):
+            with self.assertRaises(ValueError):
+                desktop_native.profile((8000, "vision"), speech=bad_speech)

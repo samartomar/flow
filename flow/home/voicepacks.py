@@ -25,6 +25,7 @@ choice made in the list above, as it always was (`flow/edge.py`).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib
 import importlib.util
 import os
@@ -38,6 +39,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import fs_safe
 from .models import human
 
 #: The two engines, by the name the page and the voice list use. `spec` is the extra's own
@@ -82,6 +84,20 @@ ENGINES = {
 #: is not something to find out about in the middle of an answer.
 RELOADS = frozenset({"edge"})
 
+#: Hash-pinned requirements manifests generated from `uv.lock` for the optional voice engines.
+LOCKED_REQUIREMENTS = {
+    "piper-tts==1.8.0": Path(__file__).resolve().parent.parent / "voice-requirements.txt",
+    "edge-tts==7.3.1": Path(__file__).resolve().parent.parent / "edge-requirements.txt",
+}
+
+_INSTALLER_ENV_KEYS = (
+    "PATH", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
+    "LANG", "LC_ALL", "UV_CACHE_DIR", "PIP_CACHE_DIR", "SSL_CERT_FILE",
+    "SYSTEMROOT", "COMSPEC", "WINDIR", "LOCALAPPDATA", "APPDATA", "PATHEXT",
+)
+_PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+_NO_PROXY_ENV_KEYS = ("NO_PROXY", "no_proxy")
+
 #: How long an install may take before it is given up on. A slow connection and a cold
 #: uv cache are minutes, not hours.
 INSTALL_TIMEOUT_SEC = 600
@@ -107,6 +123,8 @@ class PiperVoice:
     size: int      # bytes of the .onnx
     md5: str       # of the .onnx
     json_md5: str  # of the .onnx.json sidecar
+    sha256: str = ""
+    json_sha256: str = ""
 
     @property
     def label(self) -> str:
@@ -174,18 +192,31 @@ def _hf_endpoint(*, allow_local_http: bool = False) -> str:
     return raw
 
 
-class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Block redirects away from HTTPS (or loopback HTTP when explicitly tested)."""
+def _redirect_host_allowed(host: str, *, origin_host: str = "") -> bool:
+    h = (host or "").rstrip(".").lower()
+    if not h:
+        return False
+    if origin_host and h == origin_host.rstrip(".").lower():
+        return True
+    return h == "huggingface.co" or h.endswith(".huggingface.co") or h.endswith(".hf.co")
 
-    def __init__(self, *, allow_local_http: bool = False) -> None:
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block redirects away from HTTPS or trusted Hugging Face / origin hosts."""
+
+    def __init__(self, *, allow_local_http: bool = False, origin_host: str = "") -> None:
         self._allow_local_http = allow_local_http
+        self._origin_host = origin_host
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urllib.parse.urljoin(req.full_url, newurl)
-        if not _url_allowed(target, allow_local_http=self._allow_local_http):
+        origin_host = self._origin_host or (urllib.parse.urlsplit(req.full_url).hostname or "")
+        target_host = urllib.parse.urlsplit(target).hostname or ""
+        if not _url_allowed(target, allow_local_http=self._allow_local_http) or not _redirect_host_allowed(
+                target_host, origin_host=origin_host):
             raise urllib.error.HTTPError(
                 target, code,
-                f"blocked insecure redirect to {urllib.parse.urlsplit(target).scheme}://",
+                f"blocked untrusted redirect to {urllib.parse.urlsplit(target).scheme}://{target_host}",
                 headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -193,17 +224,20 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _safe_fetch(url: str, *, allow_local_http: bool = False):
     if not _url_allowed(url, allow_local_http=allow_local_http):
         raise ValueError("voice download URL must use https://")
+    origin_host = urllib.parse.urlsplit(url).hostname or ""
     if urllib.request.urlopen is not _ORIG_URLOPEN:
         response = urllib.request.urlopen(url, timeout=READ_TIMEOUT_SEC)
     else:
         opener = urllib.request.build_opener(
-            _SafeRedirectHandler(allow_local_http=allow_local_http))
+            _SafeRedirectHandler(allow_local_http=allow_local_http, origin_host=origin_host))
         response = opener.open(url, timeout=READ_TIMEOUT_SEC)
     final_url = response.geturl() if hasattr(response, "geturl") else ""
-    if isinstance(final_url, str) and final_url and not _url_allowed(
-            final_url, allow_local_http=allow_local_http):
-        response.close()
-        raise ValueError("blocked insecure redirect during voice download")
+    if isinstance(final_url, str) and final_url:
+        final_host = urllib.parse.urlsplit(final_url).hostname or ""
+        if not _url_allowed(final_url, allow_local_http=allow_local_http) or not _redirect_host_allowed(
+                final_host, origin_host=origin_host):
+            response.close()
+            raise ValueError("blocked untrusted redirect during voice download")
     return response
 
 
@@ -256,27 +290,66 @@ def _forget(module: str) -> None:
     importlib.invalidate_caches()
 
 
+def _scrubbed_installer_env() -> dict[str, str]:
+    """Build a minimal environment for package installs without leaking user secrets."""
+    env = {k: os.environ[k] for k in _INSTALLER_ENV_KEYS if k in os.environ}
+    for key in _NO_PROXY_ENV_KEYS:
+        if key in os.environ:
+            env[key] = os.environ[key]
+    for key in _PROXY_ENV_KEYS:
+        val = os.environ.get(key)
+        if not val:
+            continue
+        parsed = urllib.parse.urlsplit(val)
+        if not parsed.username and not parsed.password:
+            env[key] = val
+    return env
+
+
 def installer(spec: str) -> tuple[list[str] | None, str]:
     """The command that installs `spec` into this Flow's own environment, or None and why
     not.
 
     uv first — `uv run` puts its own path in `UV`, and PATH has it on every machine that
     installed Flow with it — then pip, if the environment has one (a uv environment does
-    not). A built download cannot install anything into itself, which is why it ships both
-    engines; one that is missing an engine was built without it.
+    not). When `spec` matches a committed lock-derived requirements manifest, enforce
+    `--require-hashes` and `--only-binary :all:`. A built download cannot install anything
+    into itself, which is why it ships both engines; one that is missing an engine was
+    built without it.
     """
     if getattr(sys, "frozen", False):
         return None, "this download of Flow cannot add packages - it ships both engines"
     from ..refine import trusted
 
-    raw_uv = os.environ.get("UV")
-    uv = trusted(raw_uv) if raw_uv else None
+    def _trusted_uv(candidate: str | None) -> str | None:
+        path = trusted(candidate) if candidate else None
+        if not path:
+            return None
+        if fs_safe.is_link(path):
+            try:
+                return str(fs_safe.verify_owned_executable(
+                    path, allow_symlinks=True, allow_homebrew=True))
+            except OSError:
+                return None
+        return path
+
+    uv = _trusted_uv(os.environ.get("UV"))
     if not uv:
-        uv = trusted(_which("uv"))
+        uv = _trusted_uv(_which("uv"))
+    req = LOCKED_REQUIREMENTS.get(spec)
+    use_locked = req is not None and req.is_file() and not fs_safe.is_link(req)
     if uv:
-        return [uv, "pip", "install", "--python", sys.executable, spec], ""
+        if use_locked:
+            return [uv, "pip", "install", "--no-config", "--python", sys.executable,
+                    "--require-hashes", "--only-binary", ":all:", "-r", str(req)], ""
+        return [uv, "pip", "install", "--no-config", "--python", sys.executable,
+                "--only-binary", ":all:", spec], ""
     if importable("pip"):
-        return [sys.executable, "-m", "pip", "install", spec], ""
+        if use_locked:
+            return [sys.executable, "-m", "pip", "install", "--isolated",
+                    "--require-hashes", "--only-binary", ":all:", "-r", str(req)], ""
+        return [sys.executable, "-m", "pip", "install", "--isolated",
+                "--only-binary", ":all:", spec], ""
     return None, f"neither uv nor pip is here to install with - run: uv pip install \"{spec}\""
 
 
@@ -389,7 +462,8 @@ class VoicePacks:
             self._set_job(job, state="failed", error=why)
             return
         try:
-            done = self._run(command, capture_output=True, text=True, encoding="utf-8",
+            done = self._run(command, env=_scrubbed_installer_env(),
+                             capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=INSTALL_TIMEOUT_SEC,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
@@ -477,14 +551,16 @@ class VoicePacks:
         sidecar = folder / f"{voice.key}.onnx.json"
         final_state = "failed"
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            fs_safe.ensure_private_dir(folder)
             # The sidecar first — it is small, and `piper.voices` lists a model only with
             # its sidecar beside it, so the model landing last is what makes it appear.
             self._fetch_to(voice.path + ".json", sidecar, voice.json_md5, None,
-                           max_bytes=SIDECAR_MAX_BYTES)
+                           max_bytes=SIDECAR_MAX_BYTES,
+                           expected_sha256=voice.json_sha256)
             self._fetch_to(voice.path, model, voice.md5, job,
                            expected_size=voice.size or None,
-                           max_bytes=voice.size or (256 * 1024 * 1024))
+                           max_bytes=voice.size or (256 * 1024 * 1024),
+                           expected_sha256=voice.sha256)
             final_state = "done"
             self._set_job(job, state="done")
         except Cancelled:
@@ -495,54 +571,84 @@ class VoicePacks:
         if final_state != "done":
             # What did not finish goes: the `.part`s, and a sidecar whose model never
             # landed — half a pair is not a voice, and would make the row look done.
-            for path in (model, sidecar):
-                path.with_name(path.name + ".part").unlink(missing_ok=True)
-            if not model.is_file():
-                sidecar.unlink(missing_ok=True)
+            if not fs_safe.is_link(folder):
+                for path in (model, sidecar):
+                    part = path.with_name(path.name + ".part")
+                    if not fs_safe.is_link(part):
+                        part.unlink(missing_ok=True)
+                if not fs_safe.is_link(model) and not model.is_file() and not fs_safe.is_link(sidecar):
+                    sidecar.unlink(missing_ok=True)
             return
         _voices_changed("piper")
 
     def _fetch_to(self, path: str, dest: Path, md5: str, job: Job | None, *,
                   expected_size: int | None = None,
-                  max_bytes: int = 256 * 1024 * 1024) -> None:
+                  max_bytes: int = 256 * 1024 * 1024,
+                  expected_sha256: str = "") -> None:
         """Fetch one file into `dest` through a `.part`, checked before it is renamed."""
         base = _hf_endpoint(allow_local_http=self._allow_local_http)
         url = f"{base}/{PIPER_REPO}/resolve/{PIPER_REVISION}/{path}"
         part = dest.with_name(dest.name + ".part")
+        if fs_safe.is_link(dest) or fs_safe.is_link(part):
+            raise OSError("Refusing symlinked voice file")
         digest = hashlib.md5()
+        sha256 = hashlib.sha256() if expected_sha256 else None
         got = 0
-        with self._fetch(url) as response, open(part, "wb") as out:
-            headers = getattr(response, "headers", None)
-            if headers is not None and hasattr(headers, "get"):
-                raw_len = headers.get("Content-Length")
-                if raw_len is not None:
-                    try:
-                        announced = int(raw_len)
-                    except ValueError as exc:
-                        raise ValueError(f"{dest.name} reported an invalid size") from exc
-                    if announced < 0 or announced > max_bytes or (
-                            expected_size is not None and announced != expected_size):
-                        raise ValueError(f"{dest.name} size mismatch")
-            while True:
-                if job is not None and job.cancel.is_set():
-                    raise Cancelled()
-                chunk = response.read(min(CHUNK, max_bytes - got + 1))
-                if not chunk:
-                    break
-                got += len(chunk)
-                if got > max_bytes:
-                    raise ValueError(f"{dest.name} exceeded the expected size")
-                out.write(chunk)
-                digest.update(chunk)
-                if job is not None:
-                    with self._lock:
-                        job.done += len(chunk)
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_TRUNC
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        with self._fetch(url) as response:
+            fd = os.open(part, flags, 0o600)
+            fd_owned = False
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    fd_owned = True
+                    headers = getattr(response, "headers", None)
+                    if headers is not None and hasattr(headers, "get"):
+                        raw_len = headers.get("Content-Length")
+                        if raw_len is not None:
+                            try:
+                                announced = int(raw_len)
+                            except ValueError as exc:
+                                raise ValueError(f"{dest.name} reported an invalid size") from exc
+                            if announced < 0 or announced > max_bytes or (
+                                    expected_size is not None and announced != expected_size):
+                                raise ValueError(f"{dest.name} size mismatch")
+                    while True:
+                        if job is not None and job.cancel.is_set():
+                            raise Cancelled()
+                        chunk = response.read(min(CHUNK, max_bytes - got + 1))
+                        if not chunk:
+                            break
+                        got += len(chunk)
+                        if got > max_bytes:
+                            raise ValueError(f"{dest.name} exceeded the expected size")
+                        out.write(chunk)
+                        digest.update(chunk)
+                        if sha256 is not None:
+                            sha256.update(chunk)
+                        if job is not None:
+                            with self._lock:
+                                job.done += len(chunk)
+            except BaseException:
+                if not fd_owned:
+                    fs_safe._close_quietly(fd)
+                raise
         if expected_size is not None and got != expected_size:
             part.unlink(missing_ok=True)
             raise ValueError(f"{dest.name} did not arrive whole - try again")
-        if digest.hexdigest() != md5:
+        if not hmac.compare_digest(digest.hexdigest(), md5):
             part.unlink(missing_ok=True)
             raise ValueError(f"{dest.name} did not arrive whole - try again")
+        if sha256 is not None and not hmac.compare_digest(sha256.hexdigest().lower(), expected_sha256.lower()):
+            part.unlink(missing_ok=True)
+            raise ValueError(f"{dest.name} did not arrive whole - try again")
+        if fs_safe.is_link(part) or fs_safe.is_link(dest):
+            raise OSError("Refusing symlinked voice file")
         os.replace(part, dest)
 
     # -- what the page draws -------------------------------------------------------------

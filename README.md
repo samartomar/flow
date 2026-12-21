@@ -297,11 +297,12 @@ A few things do go out, and only when you use them:
   approved preferences and dictionary categories to private Drive app data.
   Sign-in and daily sync are optional. Offline export works without Google.
 - A draft you refine or a question you ask goes to that agent CLI's cloud, along with your
-  workspace path if you set one. Workspace and hands-free Ask use native CLI
-  sessions. Agents may retain conversations independently of Flow History.
-  Use trusted workspaces because configured hooks, tools and startup programs
-  can run during planning. Flow uses the foreground program locally to apply any style you
-  assigned to it. Window titles are never stored or sent.
+  workspace path if you set one. Native workspace Ask sessions are ephemeral when Flow History
+  is off (where supported by the CLI), though provider-side retention is governed by your
+  agent vendor account. Workspaces start untrusted (safe/read-only planning with hooks and
+  tools disabled); explicitly trust a folder in **Settings → Agents & Models** before
+  enabling repo hooks, MCP tools, hand-off jobs, or code edits. Flow uses the foreground
+  program locally to apply any style you assigned to it. Window titles are never stored or sent.
 - Dictation that uses the clipboard is marked to be excluded from OS clipboard history on Windows and macOS.
 - If you choose one of Microsoft's natural voices to read answers, the text of each answer
   is sent to Microsoft. Every other voice runs locally.

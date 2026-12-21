@@ -22,6 +22,20 @@ from flow.session import Session
 from flow.home import Home
 from flow.home.models import BY_VARIANT
 
+# The "agent" child runs under Flow's scrubbed agent env, which strips RUNNER_TEMP.
+if len(sys.argv) > 1 and sys.argv[1] == "agent":
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+    assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
+    prompt = sys.stdin.read()
+    if "shorten this" in prompt and "Please revise this sentence." in prompt:
+        print("Revised.")
+    elif "Is this a test?" in prompt:
+        print("Yes.")
+    else:
+        raise ValueError("Expected test prompt")
+    raise SystemExit(0)
+
 # Only the test helpers are copied here. Never add the checkout to sys.path.
 ROOT = Path(os.environ["RUNNER_TEMP"])
 sys.path.append(str(ROOT / "helpers"))
@@ -225,23 +239,16 @@ def check_assistant():
     from flow.refine import Cli, ask, refine
 
     agent = Cli("fixture", (sys.executable, "agent"), stdin_ok=True)
-    assert refine("Please revise this sentence.", "shorten this", cli=agent) == ("Revised.", "fixture")
-    assert ask("Is this a test?", cli=agent) == ("Yes.", "fixture")
+    got_refine = refine("Please revise this sentence.", "shorten this", cli=agent)
+    assert got_refine == ("Revised.", "fixture"), got_refine
+    got_ask = ask("Is this a test?", cli=agent)
+    assert got_ask == ("Yes.", "fixture"), got_ask
     print("Refine and Ask passed with local CLI fixture")
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
-    if sys.argv[1] == "agent":
-        prompt = sys.stdin.read()
-        if "shorten this" in prompt and "Please revise this sentence." in prompt:
-            print("Revised.")
-        elif "Is this a test?" in prompt:
-            print("Yes.")
-        else:
-            raise ValueError("Expected test prompt")
-        return
     if sys.argv[1] == "editor":
         send_check.run_target_window()
         return

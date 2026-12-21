@@ -41,6 +41,8 @@ from typing import Callable
 CALL_SEC = 5.0
 _MAX_HANDSHAKE_BYTES = 8192
 _MAX_FRAME_BYTES = 16 * 1024 * 1024
+_MAX_LINE_BYTES = 16 * 1024 * 1024
+OUTPUT_MAX_CHARS = 1_000_000
 
 
 class DaemonError(Exception):
@@ -81,6 +83,11 @@ class Daemon:
         exe = exe or _codex()
         if not exe:
             raise DaemonError("codex is not installed")
+        if env is None:
+            from . import refine
+            cli = refine.named("codex")
+            if cli is not None:
+                env = refine._agent_env(cli)
         self._lines = own
         try:
             self.proc = subprocess.Popen(
@@ -231,7 +238,14 @@ class Daemon:
     def _read(self) -> None:
         try:
             if self._lines:
-                for line in self.proc.stdout:
+                while True:
+                    line = self.proc.stdout.readline(_MAX_LINE_BYTES + 1)
+                    if not line:
+                        break
+                    if len(line) > _MAX_LINE_BYTES:
+                        from .refine import _kill_tree
+                        _kill_tree(self.proc)
+                        break
                     try:
                         msg = json.loads(line)
                     except ValueError:
@@ -452,11 +466,13 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
                 conversation.plan_ready = True
                 plan_text = item.get("text")
                 if plan_text:
-                    parts = [plan_text]
-                    total_len = len(plan_text)
+                    capped = str(plan_text)[:OUTPUT_MAX_CHARS]
+                    parts = [capped]
+                    total_len = len(capped)
         if method in ("item/agentMessage/delta", "item/plan/delta"):
             delta = str(params.get("delta", ""))
-            if delta:
+            if delta and total_len < OUTPUT_MAX_CHARS:
+                delta = delta[:OUTPUT_MAX_CHARS - total_len]
                 parts.append(delta)
                 total_len += len(delta)
                 if on_chunk is not None and (
@@ -486,7 +502,7 @@ def _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode=None, conversat
 
 
 def ask_workspace(conversation, prompt, *, cwd, exe, env, model, effort, timeout, cancel, on_chunk, image):
-    """Use Codex's own Plan Mode and saved thread, including workspace configuration."""
+    """Use Codex's own Plan Mode and saved thread, gating workspace features on trust."""
     if cancel and cancel.is_set():
         return None, "codex was cancelled"
     if not exe:
@@ -496,6 +512,18 @@ def ask_workspace(conversation, prompt, *, cwd, exe, env, model, effort, timeout
             params = {"cwd": cwd} if cwd else {}
             if model:
                 params["model"] = model
+            if not conversation.implementing:
+                params["sandbox"] = "read-only"
+                params["approvalPolicy"] = "never"
+            if not getattr(conversation, "trusted", False):
+                params["config"] = {
+                    "features.hooks": False,
+                    "features.apps": False,
+                    "project_doc_max_bytes": 0,
+                }
+            keep_history = getattr(conversation, "keep_history", True) is not False
+            if not keep_history and not conversation.native_id:
+                params["ephemeral"] = True
             if conversation.native_id:
                 params["threadId"] = conversation.native_id
                 session = d.call("thread/resume", params, timeout=30)
@@ -507,7 +535,7 @@ def ask_workspace(conversation, prompt, *, cwd, exe, env, model, effort, timeout
                 settings["reasoning_effort"] = effort
             mode = {"mode": "default" if conversation.implementing else "plan", "settings": settings}
             answer, reason = _turn(d, fid, prompt, image, timeout, cancel, on_chunk, mode, conversation)
-            if answer:
+            if answer and keep_history:
                 conversation.native_id = fid
             return answer, reason
     except (DaemonError, KeyError) as exc:

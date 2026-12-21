@@ -450,3 +450,80 @@ class TestSecurityAndConcurrency(FakeAgent):
         cwd_exe = os.path.join(os.getcwd(), "claude-agent-acp")
         with mock.patch("flow.refine._which", return_value=cwd_exe):
             self.assertIsNone(acp.resolve_route("claude"))
+
+    def test_invoke_and_prewarm_with_none_cwd_use_neutral_cwd(self):
+        out, reason, retry = self.pool.invoke("claude", "hello", timeout=10, cwd=None)
+        self.assertEqual((out, reason, retry), ("ANSWER: HELLO", "", False))
+        self.pool.prewarm("claude", None)
+        deadline = time.time() + 5
+        while time.time() < deadline and self.methods().count("session/new") < 2:
+            time.sleep(0.05)
+        cwds = [r["params"]["cwd"] for r in self.requests() if r["method"] == "session/new"]
+        expected = os.path.realpath(refine_mod._neutral_cwd())
+        self.assertTrue(cwds)
+        for used in cwds:
+            self.assertEqual(os.path.realpath(used), expected)
+            if os.path.realpath(os.getcwd()) != expected:
+                self.assertNotEqual(os.path.realpath(used), os.path.realpath(os.getcwd()))
+
+    def test_start_refuses_unsafe_cmd_shim_args_before_spawning(self):
+        agent = acp.Agent("claude", ("C:/npm/claude-agent-acp.cmd", "--bad&calc"), {}, {})
+        with mock.patch("flow.acp.subprocess.Popen") as popen:
+            with self.assertRaisesRegex(acp.AgentError, "unsafe"):
+                agent.start()
+        popen.assert_not_called()
+
+    def test_read_kills_process_and_fails_closed_on_oversized_line(self):
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdout = mock.Mock()
+        proc.stdout.readline.return_value = "x" * (acp._MAX_LINE_BYTES + 2)
+        agent = acp.Agent("claude", ARGV, {}, {})
+        agent.proc = proc
+        with mock.patch("flow.refine._kill_tree") as kill_tree:
+            agent._read()
+        kill_tree.assert_called_once_with(proc)
+        self.assertIn("max line size", agent._dead)
+
+    def test_timed_out_request_adds_rid_to_ignored_and_discards_late_reply(self):
+        agent = acp.Agent("claude", ARGV, {}, {})
+        agent.send_request = mock.Mock(return_value=42)
+        agent.response = mock.Mock(return_value=None)
+        with self.assertRaises(acp.AgentError):
+            agent.request("initialize", {}, 0.1)
+        self.assertIn(42, agent._ignored)
+        agent._take('{"id": 42, "result": {"late": true}}\n')
+        self.assertNotIn(42, agent._responses)
+        self.assertNotIn(42, agent._ignored)
+
+    def test_pool_invoke_caps_streaming_chunks_at_output_max_chars(self):
+        agent = mock.Mock()
+        agent.alive = True
+        agent.prompt_caps = {}
+        sess = {
+            "sessionId": "s1",
+            "configOptions": [{"id": "mode", "category": "mode", "currentValue": "read-only",
+                               "options": [{"value": "read-only"}]}],
+        }
+        agent.warm.return_value = sess
+        agent.new_session.return_value = sess
+        agent.take_session.return_value = sess
+        listeners = {}
+        agent.listen.side_effect = lambda sid, fn: listeners.__setitem__(sid, fn)
+
+        def send_req(method, params):
+            cb = listeners["s1"]
+            big = "a" * (acp.OUTPUT_MAX_CHARS + 500)
+            cb({"params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                      "content": {"type": "text", "text": big}}}})
+            cb({"params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                      "content": {"type": "text", "text": "extra"}}}})
+            return 1
+
+        agent.send_request.side_effect = send_req
+        agent.response.return_value = {"stopReason": "end_turn"}
+        pool = acp.Pool(lambda _n: ARGV)
+        pool._agent = mock.Mock(return_value=agent)
+        out, reason, retry = pool.invoke("claude", "hello", timeout=5, cwd=self.dir)
+        self.assertEqual((reason, retry), ("", False))
+        self.assertEqual(len(out), acp.OUTPUT_MAX_CHARS)

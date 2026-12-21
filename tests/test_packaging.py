@@ -932,3 +932,81 @@ class TestPackagingProvenanceAndParity(unittest.TestCase):
                 if (is_sub or is_helper_run) and node.args:
                     check_argv(node.args[0], rel, node.lineno, env)
         self.assertEqual(violations, [])
+
+    def test_voice_and_edge_requirements_match_uv_lock(self):
+        lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+        pkgs = {p["name"]: p for p in lock["package"]}
+
+        def closure(root: str) -> set[str]:
+            seen: set[str] = set()
+            stack = [root]
+            while stack:
+                name = stack.pop()
+                if name in seen:
+                    continue
+                seen.add(name)
+                for dep in pkgs[name].get("dependencies", []):
+                    stack.append(dep["name"])
+            return seen
+
+        def parse_manifest(path: Path) -> dict[str, tuple[str, set[str]]]:
+            parsed: dict[str, tuple[str, set[str]]] = {}
+            joined = path.read_text(encoding="utf-8").replace("\\\n", " ")
+            for raw_line in joined.splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                pkg_ver = parts[0]
+                name, version = pkg_ver.split("==", 1)
+                hashes = {
+                    part[len("--hash="):]
+                    for part in parts[1:]
+                    if part.startswith("--hash=")
+                }
+                parsed[name] = (version, hashes)
+            return parsed
+
+        for root_pkg, rel_path in (
+            ("piper-tts", "flow/voice-requirements.txt"),
+            ("edge-tts", "flow/edge-requirements.txt"),
+        ):
+            with self.subTest(manifest=rel_path):
+                manifest = parse_manifest(ROOT / rel_path)
+                expected_names = closure(root_pkg)
+                self.assertEqual(set(manifest), expected_names)
+                for name in expected_names:
+                    pkg = pkgs[name]
+                    expected_hashes = set()
+                    if "sdist" in pkg and "hash" in pkg["sdist"]:
+                        expected_hashes.add(pkg["sdist"]["hash"])
+                    for wheel in pkg.get("wheels", []):
+                        if "hash" in wheel:
+                            expected_hashes.add(wheel["hash"])
+                    version, hashes = manifest[name]
+                    self.assertEqual(version, pkg["version"], name)
+                    self.assertEqual(hashes, expected_hashes, name)
+
+    def test_ci_and_release_workflows_enforce_least_privilege_and_pip_audit(self):
+        ci_doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        rel_doc = yaml.safe_load(RELEASE_YML.read_text(encoding="utf-8"))
+        self.assertEqual(ci_doc.get("permissions"), {"contents": "read"})
+        self.assertEqual(rel_doc.get("permissions"), {"contents": "read"})
+
+        gate = rel_doc["jobs"]["gate"]
+        release = rel_doc["jobs"]["release"]
+        self.assertEqual(gate.get("permissions"), {"contents": "read"})
+        needs = release.get("needs")
+        self.assertTrue(needs == "gate" or (isinstance(needs, list) and "gate" in needs))
+        self.assertEqual(release.get("permissions"), {"contents": "write"})
+
+        for name, job_runs in (
+            ("ci.dependency-audit", "\n".join(s.get("run", "") for s in ci_doc["jobs"]["dependency-audit"]["steps"])),
+            ("release.gate", "\n".join(s.get("run", "") for s in gate["steps"])),
+        ):
+            with self.subTest(job=name):
+                self.assertIn("pip-audit", job_runs)
+                self.assertIn("--disable-pip --strict", job_runs)
+                self.assertIn("locked-all.txt", job_runs)
+                for req in ("flow/live-requirements.txt", "flow/voice-requirements.txt", "flow/edge-requirements.txt"):
+                    self.assertIn(req, job_runs)

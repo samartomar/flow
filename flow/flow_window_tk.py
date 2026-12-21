@@ -18,6 +18,7 @@ from .ui import (
     PILL_HOLD_SEC,
     _allow_activate,
     _bare_window,
+    _copy_to_clipboard,
     _load_fonts,
     _no_activate,
     _pointer_monitor,
@@ -2678,9 +2679,8 @@ class TkFlowWindow:
         return self._serialize_inline_spans(line, spans)
 
     def _copy(self, text):
-        self.tk.clipboard_clear()
-        self.tk.clipboard_append(text)
-        self.window.notice = "Copied"
+        err = _copy_to_clipboard(self.tk, text)
+        self.window.notice = err or "Copied"
 
     def _choose_agent(self):
         home = getattr(self.session, "home", None)

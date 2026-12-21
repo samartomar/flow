@@ -875,19 +875,22 @@ class TestSayingItToTheLiveVoice(unittest.TestCase):
             settle(self.s, lambda: "image" in got)
         self.assertEqual(got["image"], made.path)
 
-    def test_the_task_alone_is_enough_when_it_arrives_first(self):
+    def test_model_delegation_text_alone_does_not_capture_the_screen(self):
+        # SEC-34: model-authored delegation text must not authorize a screenshot
+        # unless the user's own speech or screen_mode/eye click already requested it.
         made = shot("Code.exe")
         got = {}
 
         def answer(question, **kw):
             got.update(kw)
-            return "A failing test.", "claude"
+            return "No image was sent.", "claude"
 
-        with mock.patch.object(screen, "capture", return_value=(made, "")), \
+        with mock.patch.object(screen, "capture", return_value=(made, "")) as cap, \
                 mock.patch("flow.session.ask", side_effect=answer):
             self.s._start_ask("What is on the user's screen?", live_task=True)
             settle(self.s, lambda: "image" in got)
-        self.assertEqual(got["image"], made.path)
+        cap.assert_not_called()
+        self.assertIsNone(got["image"])
 
     def test_other_words_picture_nothing(self):
         with mock.patch.object(screen, "capture") as cap:

@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from .. import SAMPLE_RATE, accuracy, calibrate
+from .. import SAMPLE_RATE, accuracy, calibrate, fs_safe
 from ..audio import BLOCK, Mic, SpeechGate, rms_db
 
 #: The longest one accuracy sentence may take to read. The gate ends a take on its own
@@ -57,7 +57,7 @@ def accuracy_measurements(home) -> list[dict]:
     if path is None or getattr(home.profile, "history", None) != KEEP:
         return []
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(fs_safe.open_read_nofollow(path).decode("utf-8"))
     except (OSError, ValueError):
         return []
     if not isinstance(raw, list):
@@ -85,10 +85,7 @@ def record_accuracy(home, errors: float) -> None:
         return
     items = accuracy_measurements(home)
     items.append({"at": round(time.time(), 3), "errors_per_hundred": errors})
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items[-12:], separators=(",", ":")), encoding="utf-8")
-    tmp.replace(path)
+    fs_safe.atomic_write_private(path, json.dumps(items[-12:], separators=(",", ":")))
 
 
 def accuracy_summary(home) -> dict:

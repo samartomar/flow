@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ... import fs_safe
 from ..api import ApiError, _update_ready
 
 
@@ -17,14 +18,16 @@ def _agent_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
-def _run(arguments: list[str]) -> None:
+def _run(arguments: list[str], *, ignore_hints: tuple[str, ...] = ()) -> None:
     try:
         result = subprocess.run(arguments, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ApiError(f"could not change Open at login: {exc}") from exc
+        raise ApiError("could not change Open at login") from exc
     if result.returncode:
-        detail = result.stderr.strip() or f"launchctl exited {result.returncode}"
-        raise ApiError(f"could not change Open at login: {detail}")
+        detail = (result.stderr or "").strip().lower()
+        if ignore_hints and any(hint in detail for hint in ignore_hints):
+            return
+        raise ApiError("could not change Open at login")
 
 
 def _windows_command() -> str:
@@ -64,7 +67,7 @@ def _set_windows_open_at_login(enabled: bool) -> None:
                 except FileNotFoundError:
                     pass
     except OSError as exc:
-        raise ApiError(f"could not change Open at login: {exc}") from exc
+        raise ApiError("could not change Open at login") from exc
 
 
 def open_at_login() -> bool:
@@ -86,14 +89,13 @@ def set_open_at_login(enabled: bool) -> None:
     if not enabled:
         if path.exists():
             try:
-                _run(["/bin/launchctl", "bootout", domain, str(path)])
-            except ApiError as exc:
-                msg = str(exc).lower()
-                if not any(hint in msg for hint in (
-                    "not loaded", "no such process", "could not find",
-                    "input/output error", "exited 3", "exited 5", "exited 113",
-                )):
-                    raise
+                _run(
+                    ["/bin/launchctl", "bootout", domain, str(path)],
+                    ignore_hints=(
+                        "not loaded", "no such process", "could not find",
+                        "input/output error", "exited 3", "exited 5", "exited 113",
+                    ),
+                )
             finally:
                 path.unlink(missing_ok=True)
         return
@@ -145,7 +147,29 @@ class MacDataService:
                     lexicon.unlink(missing_ok=True)
                     path_for(lexicon).unlink(missing_ok=True)
                 except OSError as exc:
-                    raise ApiError(f"could not forget corrections: {exc}") from exc
+                    raise ApiError("could not forget corrections") from exc
+            profile = self.api.profile
+            if profile is not None:
+                sync_dir = profile.path.parent / "sync"
+                if (sync_dir.exists() and not fs_safe.is_link(sync_dir.parent)
+                        and not fs_safe.is_link(sync_dir)):
+                    sync_real = Path(os.path.realpath(sync_dir))
+                    for entry in list(sync_dir.iterdir()):
+                        if fs_safe.is_link(entry) or not entry.is_file():
+                            continue
+                        if Path(os.path.realpath(entry)).parent != sync_real:
+                            continue
+                        is_import = entry.name == "offline.import.json" or entry.name.endswith(".import.json")
+                        is_baseline = (
+                            entry.suffix == ".json"
+                            and len(entry.stem) == 64
+                            and all(ch in "0123456789abcdef" for ch in entry.stem)
+                        )
+                        if is_import or is_baseline:
+                            try:
+                                entry.unlink(missing_ok=True)
+                            except OSError as exc:
+                                raise ApiError("could not forget sync cache") from exc
 
             def forget_learning() -> None:
                 from collections import Counter

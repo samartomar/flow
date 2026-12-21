@@ -365,6 +365,9 @@ class NoteStore:
                 _reject_link(sidecar)
             path.unlink()
             sidecar.unlink(missing_ok=True)
+            for corrupt in self.folder.glob(f"{path.stem}.versions.json.corrupt*"):
+                if not os.path.islink(corrupt):
+                    corrupt.unlink(missing_ok=True)
             self._note_cache.pop(note_id, None)
             self._invalidate()
 

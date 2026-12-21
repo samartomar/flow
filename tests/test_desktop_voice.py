@@ -186,3 +186,32 @@ class Voice(unittest.TestCase):
             self.assertEqual(conn.getresponse().status, 403)
         finally:
             conn.close()
+
+    def test_desktop_local_rejects_privileged_port_and_checks_custom_ollama_metadata(self):
+        import asyncio
+        from flow import desktop_local
+
+        async def run():
+            for bad_port in (80, 1023, True, "11434"):
+                with self.assertRaises(desktop_local.LocalError):
+                    await desktop_local._request("models", None, port=bad_port)
+
+            calls = []
+
+            async def fake_req(path, payload, *, port=None, prefix="/api/", timeout=120):
+                calls.append((path, port, prefix))
+                if path == "models":
+                    return {"data": [{"id": "qwen3-vl:30b", "owned_by": "library"},
+                                     {"id": "text-only", "owned_by": "library"}]}
+                if path == "show":
+                    caps = ["vision"] if payload["model"] == "qwen3-vl:30b" else []
+                    return {"capabilities": caps}
+                return {"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}]}
+
+            with patch.object(desktop_local, "_request", side_effect=fake_req):
+                found = await desktop_local.discover(11435)
+                self.assertEqual(found, ["qwen3-vl:30b"])
+                await desktop_local.api_step((11435, "qwen3-vl:30b"), "r", "p", "YQ==", desktop_local._schema(False))
+            self.assertIn(("show", 11435, "/api/"), calls)
+
+        asyncio.run(run())

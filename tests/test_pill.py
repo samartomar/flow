@@ -1867,3 +1867,36 @@ class TestPillHardeningRegressions(unittest.TestCase):
         while p._clis is None and time.perf_counter() < deadline:
             time.sleep(0.005)
         self.assertEqual(p._clis, ["codex"])
+
+    def test_copy_to_clipboard_excludes_history_in_win32_lite_and_on_darwin(self):
+        # Windows --lite must still apply clipboard history exclusions.
+        lite_widget = mock.Mock(lite=True)
+        with mock.patch.object(ui.sys, "platform", "win32"), \
+                mock.patch.object(ui, "set_clipboard_text", return_value=True) as set_cb:
+            self.assertEqual(ui._copy_to_clipboard(lite_widget, "secret"), "")
+        set_cb.assert_called_once_with("secret", exclude_history=True)
+
+        # Windows lazy import fallback when ui.set_clipboard_text is None.
+        fake_inject = mock.Mock(set_clipboard_text=mock.Mock(return_value=True))
+        with mock.patch.object(ui.sys, "platform", "win32"), \
+                mock.patch.object(ui, "set_clipboard_text", None), \
+                mock.patch.dict(sys.modules, {"flow.inject": fake_inject}):
+            self.assertEqual(ui._copy_to_clipboard(lite_widget, "lazy"), "")
+        fake_inject.set_clipboard_text.assert_called_once_with("lazy", exclude_history=True)
+
+        # macOS routes through inject_mac.set_clipboard_text(..., exclude_history=True)
+        from flow import inject_mac
+
+        mac_widget = mock.Mock()
+        with mock.patch.object(ui.sys, "platform", "darwin"), \
+                mock.patch.object(inject_mac, "set_clipboard_text", return_value=True) as mac_set:
+            self.assertEqual(ui._copy_to_clipboard(mac_widget, "mac words"), "")
+        mac_set.assert_called_once_with("mac words", exclude_history=True)
+        mac_widget.clipboard_append.assert_not_called()
+
+        # macOS falls back to Tk clipboard only if inject_mac.set_clipboard_text returns False.
+        with mock.patch.object(ui.sys, "platform", "darwin"), \
+                mock.patch.object(inject_mac, "set_clipboard_text", return_value=False):
+            self.assertEqual(ui._copy_to_clipboard(mac_widget, "fallback"), "")
+        mac_widget.clipboard_clear.assert_called_once_with()
+        mac_widget.clipboard_append.assert_called_once_with("fallback")

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
-import os
 import platform
 import threading
 import time
 from pathlib import Path
 
+from .. import fs_safe
 from ..version import version
+from .report import _redact_mic
 
 STEPS = ("welcome", "permissions", "keys", "mic", "style", "practice", "history")
 
@@ -22,7 +23,7 @@ class FirstRun:
 
     def _read(self) -> dict:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(fs_safe.open_read_nofollow(self.path).decode("utf-8"))
         except (OSError, ValueError):
             data = {}
         if not isinstance(data, dict):
@@ -49,7 +50,7 @@ class FirstRun:
             self._data.update(
                 os={"system": platform.system(), "release": platform.release()},
                 flow=version(),
-                mic=str(getattr(mic, "device_name", "") or "None"),
+                mic=_redact_mic(str(getattr(mic, "device_name", "") or ""), Path.home()),
                 model=str(model or "None"),
             )
             if self._data != before:
@@ -80,8 +81,7 @@ class FirstRun:
             self.record(step, "skipped")
 
     def _write(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        temporary.write_text(json.dumps(self._data, indent=2, sort_keys=True) + "\n",
-                             encoding="utf-8")
-        os.replace(temporary, self.path)
+        fs_safe.atomic_write_private(
+            self.path,
+            json.dumps(self._data, indent=2, sort_keys=True) + "\n",
+        )

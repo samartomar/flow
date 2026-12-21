@@ -256,3 +256,25 @@ class ReleaseTests(unittest.TestCase):
                 release, "urlopen", return_value=io.BytesIO(raw)):
             with self.assertRaisesRegex(DeskDiveError, "Invalid release"):
                 release.install("0.4.1")
+
+    def test_check_target_rejects_symlinked_or_writable_parent(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            real_dir = base / "real"
+            real_dir.mkdir(mode=0o700)
+            link_dir = base / "link"
+            try:
+                link_dir.symlink_to(real_dir, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with patch.object(release, "TARGET", link_dir / "deskdive"):
+                with self.assertRaises(DeskDiveError):
+                    release._check_target()
+            if os.name == "posix":
+                real_dir.chmod(0o777)
+                with patch.object(release, "TARGET", real_dir / "deskdive"):
+                    with self.assertRaises(DeskDiveError):
+                        release._check_target()
+                real_dir.chmod(0o700)

@@ -103,8 +103,8 @@ class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
         with mock.patch.dict("os.environ", {"UV": trusted_uv}), \
                 mock.patch.object(vp.sys, "frozen", False, create=True):
             cmd, why = vp.installer("piper-tts>=1.6")
-        self.assertEqual(cmd, [trusted_uv, "pip", "install", "--python",
-                               sys.executable, "piper-tts>=1.6"])
+        self.assertEqual(cmd, [trusted_uv, "pip", "install", "--no-config", "--python",
+                               sys.executable, "--only-binary", ":all:", "piper-tts>=1.6"])
         self.assertEqual(why, "")
 
     def test_untrusted_uv_env_var_is_ignored(self):
@@ -113,14 +113,79 @@ class TestBTheInstallerIsUvThenPipAndNeverInTheDownload(unittest.TestCase):
                 mock.patch.object(vp.shutil, "which", return_value=None), \
                 mock.patch.object(vp, "importable", return_value=True):
             cmd, _why = vp.installer("piper-tts>=1.6")
-        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "piper-tts>=1.6"])
+        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "--isolated",
+                               "--only-binary", ":all:", "piper-tts>=1.6"])
 
     def test_pip_when_there_is_no_uv(self):
         with mock.patch.dict("os.environ", {}, clear=True), \
                 mock.patch.object(vp.shutil, "which", return_value=None), \
                 mock.patch.object(vp, "importable", return_value=True):
             cmd, _why = vp.installer("edge-tts>=7.2")
-        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "edge-tts>=7.2"])
+        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "--isolated",
+                               "--only-binary", ":all:", "edge-tts>=7.2"])
+
+    def test_locked_engine_pins_enforce_require_hashes_and_binary_only(self):
+        trusted_uv = r"C:\bin\uv.exe" if sys.platform == "win32" else "/usr/local/bin/uv"
+        for pin, manifest_name in (("piper-tts==1.8.0", "voice-requirements.txt"),
+                                   ("edge-tts==7.3.1", "edge-requirements.txt")):
+            with self.subTest(pin=pin):
+                manifest = vp.LOCKED_REQUIREMENTS[pin]
+                self.assertEqual(manifest.name, manifest_name)
+                self.assertTrue(manifest.is_file())
+                with mock.patch.dict("os.environ", {"UV": trusted_uv}), \
+                        mock.patch.object(vp.sys, "frozen", False, create=True):
+                    cmd, why = vp.installer(pin)
+                self.assertEqual(why, "")
+                self.assertEqual(cmd, [
+                    trusted_uv, "pip", "install", "--no-config", "--python", sys.executable,
+                    "--require-hashes", "--only-binary", ":all:", "-r", str(manifest),
+                ])
+                with mock.patch.dict("os.environ", {}, clear=True), \
+                        mock.patch.object(vp.shutil, "which", return_value=None), \
+                        mock.patch.object(vp, "importable", return_value=True), \
+                        mock.patch.object(vp.sys, "frozen", False, create=True):
+                    pip_cmd, _ = vp.installer(pin)
+                self.assertEqual(pip_cmd, [
+                    sys.executable, "-m", "pip", "install", "--isolated",
+                    "--require-hashes", "--only-binary", ":all:", "-r", str(manifest),
+                ])
+
+    def test_symlinked_manifest_or_uv_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "real.txt"
+            target.write_text("x", encoding="utf-8")
+            link = root / "link.txt"
+            try:
+                link.symlink_to(target)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with mock.patch.dict(vp.LOCKED_REQUIREMENTS, {"piper-tts==1.8.0": link}), \
+                    mock.patch.dict("os.environ", {}, clear=True), \
+                    mock.patch.object(vp.shutil, "which", return_value=None), \
+                    mock.patch.object(vp, "importable", return_value=True), \
+                    mock.patch.object(vp.sys, "frozen", False, create=True):
+                cmd, _ = vp.installer("piper-tts==1.8.0")
+            self.assertNotIn("-r", cmd)
+            self.assertEqual(cmd[-1], "piper-tts==1.8.0")
+
+    def test_scrubbed_installer_env_drops_secrets_and_credentialed_proxies(self):
+        with mock.patch.dict("os.environ", {
+            "PATH": "/usr/bin",
+            "HOME": "/tmp/home",
+            "OPENAI_API_KEY": "sk-secret",
+            "HTTPS_PROXY": "https://user:pass@proxy.example:8443",
+            "HTTP_PROXY": "http://proxy.example:8080",
+            "NO_PROXY": "127.0.0.1",
+            "UV_CACHE_DIR": "/tmp/uv-cache",
+        }, clear=True):
+            env = vp._scrubbed_installer_env()
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["HTTP_PROXY"], "http://proxy.example:8080")
+        self.assertEqual(env["NO_PROXY"], "127.0.0.1")
+        self.assertEqual(env["UV_CACHE_DIR"], "/tmp/uv-cache")
+        self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertNotIn("HTTPS_PROXY", env)
 
     def test_neither_says_the_command_to_run(self):
         with mock.patch.dict("os.environ", {}, clear=True), \
@@ -332,6 +397,59 @@ class TestDAVoiceIsKeptOnlyWhole(unittest.TestCase):
         req = vp.urllib.request.Request("https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/a")
         with self.assertRaises(urllib.error.HTTPError):
             handler.redirect_request(req, None, 302, "Found", {}, "http://insecure.example/x")
+        with self.assertRaises(urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/x")
+        for ok in ("https://cdn-lfs.hf.co/blobs/1", "https://cdn-lfs-us-1.huggingface.co/blobs/2"):
+            redirected = handler.redirect_request(req, None, 302, "Found", {}, ok)
+            self.assertEqual(redirected.full_url, ok)
+        mirror_req = vp.urllib.request.Request("https://hf-mirror.example/rhasspy/piper-voices/resolve/v1.0.0/a")
+        redirected_mirror = handler.redirect_request(
+            mirror_req, None, 302, "Found", {}, "https://hf-mirror.example/cdn/file")
+        self.assertEqual(redirected_mirror.full_url, "https://hf-mirror.example/cdn/file")
+
+    def test_optional_sha256_and_symlink_guards_during_voice_download(self):
+        voice = PiperVoice(
+            "en_GB-test-high", "en/en_GB/test/high/en_GB-test-high.onnx",
+            "British", "high", len(self.MODEL),
+            hashlib.md5(self.MODEL).hexdigest(), hashlib.md5(self.SIDECAR).hexdigest(),
+            sha256="0" * 64, json_sha256=hashlib.sha256(self.SIDECAR).hexdigest(),
+        )
+        packs = self._packs(self.MODEL, self.SIDECAR)
+        job = Job(total=voice.size)
+        packs._download(voice, job)
+        self.assertEqual(job.state, "failed")
+        self.assertIn("did not arrive whole", job.error)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+        good = PiperVoice(
+            voice.key, voice.path, voice.accent, voice.quality, voice.size,
+            voice.md5, voice.json_md5,
+            sha256=hashlib.sha256(self.MODEL).hexdigest(),
+            json_sha256=hashlib.sha256(self.SIDECAR).hexdigest(),
+        )
+        job2 = Job(total=good.size)
+        packs._download(good, job2)
+        self.assertEqual(job2.state, "done")
+        target = self.folder / f"{good.key}.onnx.json"
+        if sys.platform != "win32":
+            import stat
+            self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+        # Symlinked .part target is refused.
+        (self.folder / f"{good.key}.onnx").unlink()
+        (self.folder / f"{good.key}.onnx.json").unlink()
+        decoy = self.folder / "decoy"
+        decoy.write_bytes(b"keep")
+        part_link = self.folder / f"{good.key}.onnx.json.part"
+        try:
+            part_link.symlink_to(decoy)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        job3 = Job(total=good.size)
+        packs._download(good, job3)
+        self.assertEqual(job3.state, "failed")
+        self.assertEqual(decoy.read_bytes(), b"keep")
 
     def test_oversized_response_is_rejected_by_read_cap(self):
         voice = _voice(self.MODEL, self.SIDECAR)

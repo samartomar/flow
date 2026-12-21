@@ -183,6 +183,16 @@ class TestMarkdownNotes(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(self.store.get(note.id).versions), 9)
 
+    def test_sec23_delete_removes_corrupt_version_sidecars(self):
+        note = self.store.create("hello")
+        quarantine = self.store.folder / f"{note.id}.versions.json.corrupt-123"
+        quarantine.write_text("bad json", encoding="utf-8")
+        other = self.store.folder / "other.versions.json.corrupt-123"
+        other.write_text("keep", encoding="utf-8")
+        self.store.delete(note.id)
+        self.assertFalse(quarantine.exists())
+        self.assertTrue(other.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

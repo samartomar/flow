@@ -504,6 +504,36 @@ class TestThisMacApi(unittest.TestCase):
         self.assertEqual(h.profile.history, "off")
         self.assertFalse(h.profile.calibrated)
 
+    def test_sec23_start_over_wipes_sync_baselines_and_imports_safely(self):
+        h = Pumped(self)
+        sync_dir = h.folder / "sync"
+        sync_dir.mkdir(parents=True, exist_ok=True)
+        offline_imp = sync_dir / "offline.import.json"
+        acct_imp = sync_dir / ("a" * 64 + ".import.json")
+        baseline = sync_dir / ("b" * 64 + ".json")
+        unrelated = sync_dir / "keep-me.txt"
+        for p in (offline_imp, acct_imp, baseline, unrelated):
+            p.write_text("x", encoding="utf-8")
+        status, _ = h.call("POST", "/api/settings/this-mac", {
+            "start_over": True, "confirmation": "START OVER"})
+        self.assertEqual(status, 200)
+        self.assertFalse(offline_imp.exists())
+        self.assertFalse(acct_imp.exists())
+        self.assertFalse(baseline.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_sec27_open_at_login_error_does_not_leak_stderr(self):
+        h = Pumped(self)
+        mac = SimpleNamespace(platform="darwin", executable=sys.executable)
+        failed = subprocess.CompletedProcess([], 2, "", "/Users/alice/secret/launchctl-detail")
+        with mock.patch("flow.home.services.settings_mac_data.sys", mac), \
+                mock.patch("flow.home.services.settings_mac_data.os.getuid", return_value=501, create=True), \
+                mock.patch("flow.home.services.settings_mac_data.Path.home", return_value=Path(h.folder)), \
+                mock.patch("flow.home.services.settings_mac_data.subprocess.run", return_value=failed):
+            status, body = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "could not change Open at login")
+
 
 if __name__ == "__main__":
     unittest.main()

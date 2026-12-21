@@ -116,6 +116,103 @@ class ProviderEvents(unittest.TestCase):
             self.assertFalse(reader.failed)
             self.assertFalse(chunks)
 
+
+class WorkspaceTrustAndRetention(unittest.TestCase):
+    def test_untrusted_planners_and_history_off_isolate_and_disable_persistence(self):
+        from flow.voice_stream import planner_args
+
+        untrusted = Conversation(trusted=False, keep_history=False)
+        claude_args = planner_args("claude", untrusted)
+        self.assertIn("--safe-mode", claude_args)
+        self.assertIn("--no-session-persistence", claude_args)
+        self.assertIn("plan", claude_args)
+
+        kiro_args = planner_args("kiro-cli", Conversation(trusted=False, implementing=True))
+        self.assertIn("--trust-tools=", kiro_args)
+
+        trusted = Conversation(trusted=True, keep_history=True, implementing=True)
+        self.assertNotIn("--safe-mode", planner_args("claude", trusted))
+        self.assertNotIn("--no-session-persistence", planner_args("claude", trusted))
+        self.assertNotIn("--trust-tools=", planner_args("kiro-cli", trusted))
+
+        with tempfile.TemporaryDirectory() as ws, cli_on_path("codex"), \
+                patch("flow.codex_daemon.Daemon") as factory:
+            d = factory.return_value.__enter__.return_value
+            d.call.side_effect = lambda *a, **kw: {"thread": {"id": "tid-1"}, "model": "m"}
+            d.next_note.side_effect = [
+                {"method": "item/completed", "params": {"item": {"type": "plan", "text": "plan"}}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ]
+            conv = Conversation(workspace=ws, trusted=False, keep_history=False)
+            ans, _ = refine.ask("Check", cli=refine.named("codex"), conversation=conv, cwd=ws)
+            self.assertEqual(ans, "plan")
+            start_params = d.call.call_args_list[0].args[1]
+            self.assertEqual(start_params["sandbox"], "read-only")
+            self.assertEqual(start_params["approvalPolicy"], "never")
+            self.assertEqual(start_params["config"], {
+                "features.hooks": False,
+                "features.apps": False,
+                "project_doc_max_bytes": 0,
+            })
+            self.assertTrue(start_params["ephemeral"])
+            self.assertEqual(conv.native_id, "")
+
+            d.call.reset_mock()
+            d.next_note.side_effect = [
+                {"method": "item/agentMessage/delta", "params": {"threadId": "tid-1", "delta": "done"}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ]
+            conv_trusted = Conversation(workspace=ws, trusted=True, keep_history=True, implementing=True)
+            ans2, _ = refine.ask("Edit", cli=refine.named("codex"), conversation=conv_trusted, cwd=ws)
+            self.assertEqual(ans2, "done")
+            start_trusted = d.call.call_args_list[0].args[1]
+            self.assertNotIn("config", start_trusted)
+            self.assertNotIn("ephemeral", start_trusted)
+            self.assertEqual(conv_trusted.native_id, "tid-1")
+
+    def test_session_gates_implement_acp_prewarm_and_live_task_screen_capture(self):
+        from flow.profile import Profile
+        from flow.session import CONVERSE, Session
+        from test_ask_stream import FakeAsr, FakeMic, pump
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ws = root / "repo"
+            ws.mkdir()
+            profile = Profile(root / "profile.json")
+            profile.acp = True
+            profile.history = "off"
+            s = Session(asr=FakeAsr(), mic=FakeMic(), profile=profile, refine_cwd=str(ws))
+            self.addCleanup(s.close)
+            s.toggle_mode(to=CONVERSE)
+
+            with patch("flow.session.ask") as ask_mock:
+                s._start_ask("apply patch", implement=True)
+                ask_mock.assert_not_called()
+            errors = [e.text for e in s.events() if e.kind == "error"]
+            self.assertTrue(any("Trust this workspace" in err for err in errors))
+
+            with patch("flow.acp.POOL.prewarm") as prewarm:
+                s._prewarm()
+                prewarm.assert_not_called()
+
+            with patch.object(s, "_picture_if_asked") as pic, \
+                    patch("flow.session.ask", return_value=("ok", "claude")) as ask_mock:
+                s._start_ask("describe error", typed=False, live_task=True)
+                pump(s, lambda _: not s.asking)
+                pic.assert_not_called()
+                self.assertFalse(ask_mock.call_args.kwargs["use_acp"])
+
+            profile.history = "keep"
+            self.assertTrue(s.set_workspace_trusted(str(ws), True))
+            self.assertTrue(s.is_workspace_trusted(str(ws)))
+            with patch("flow.session.ask", return_value=("ok", "claude")) as ask_mock:
+                s._start_ask("explain")
+                pump(s, lambda _: not s.asking)
+                self.assertTrue(ask_mock.call_args.kwargs["use_acp"])
+                self.assertTrue(ask_mock.call_args.kwargs["conversation"].trusted)
+                self.assertTrue(ask_mock.call_args.kwargs["conversation"].keep_history)
+
     def test_quota_errors_are_not_answers(self):
         from flow.voice_stream import AnswerStream
         seen = []

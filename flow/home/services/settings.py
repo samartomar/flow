@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import queue
 import sys
 from pathlib import Path
@@ -41,7 +42,7 @@ def _commit(api, profile, apply, restore) -> None:
             raise
         if not ok:
             snap()
-            raise ApiError(f"could not save {profile.path}")
+            raise ApiError("could not save settings")
 
     call = getattr(api, "_call_mutating", None)
     if callable(call):
@@ -245,6 +246,7 @@ class SettingsService:
             "workspaces": {
                 "current": live["workspace"],
                 "recent": list(getattr(profile, "workspaces", []) or []) if profile else [],
+                "trusted": list(getattr(profile, "trusted_workspaces", []) or []) if profile else [],
             },
             "ask": {"read_answers": live["read_answers"],
                     "speaks": getattr(s, "speaker", None) is not None},
@@ -292,7 +294,8 @@ class SettingsService:
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
                       "choices": ["auto"] + [c.name for c in _api.available()]},
             "projects": {"current": live["workspace"],
-                         "recent": list(getattr(profile, "workspaces", []) or []) if profile else []},
+                         "recent": list(getattr(profile, "workspaces", []) or []) if profile else [],
+                         "trusted": list(getattr(profile, "trusted_workspaces", []) or []) if profile else []},
             "updates": {"version": version(),
                         "ready": getattr(self.api.home, "update_ready", None) or _update_ready(),
                         "check": bool(getattr(profile, "check_update", False)) if profile else False},
@@ -421,7 +424,7 @@ class SettingsService:
             try:
                 profile.hotkeys = _with_hotkey(original, action, shortcut)
                 if not profile.save():
-                    raise ApiError(f"could not save {profile.path}")
+                    raise ApiError("could not save settings")
             except Exception:
                 profile.hotkeys = original
                 if not register(action, previous):
@@ -551,7 +554,7 @@ class SettingsService:
             if not profile.save():
                 (profile.sounds, profile.pause_media, profile.pill_shown,
                  profile.ignored_apps) = prev
-                raise ApiError(f"could not save {profile.path}")
+                raise ApiError("could not save settings")
             if "pill_shown" in body:
                 surface.pill_wanted = profile.pill_shown
                 if surface.pill_wanted:
@@ -751,6 +754,23 @@ class SettingsService:
         return self.api.settings({})
 
     def set_workspace(self, body: dict) -> dict:
+        if "trust" in body:
+            path = body.get("trust")
+            trusted = body.get("trusted")
+            if not isinstance(path, str) or not path.strip() or not isinstance(trusted, bool):
+                raise ApiError("specify a folder path and whether to trust it")
+            if not os.path.isabs(path.strip()) or "\x00" in path:
+                raise ApiError("a trusted workspace must be an absolute folder path")
+            if trusted and not Path(path).is_dir():
+                raise ApiError(f"{path} is not a folder on {HERE}")
+            profile = self.api._need_profile()
+
+            def snap():
+                prev = list(profile.trusted_workspaces)
+                return lambda: setattr(profile, "trusted_workspaces", prev)
+
+            _commit(self.api, profile, lambda: profile.set_workspace_trusted(path, trusted), snap)
+            return self.api.settings({})
         path = body.get("path")
         if path is not None and not isinstance(path, str):
             raise ApiError("a workspace is a folder path")
@@ -797,14 +817,20 @@ class SettingsService:
 
         def snap():
             prev = list(profile.workspaces)
-            return lambda: setattr(profile, "workspaces", prev)
+            prev_trusted = list(profile.trusted_workspaces)
 
-        _commit(
-            self.api, profile,
-            lambda: setattr(profile, "workspaces",
-                            [w for w in profile.workspaces if path_key(w) != path_key(path)]),
-            snap,
-        )
+            def restore():
+                profile.workspaces = prev
+                profile.trusted_workspaces = prev_trusted
+
+            return restore
+
+        def apply():
+            profile.workspaces = [w for w in profile.workspaces if path_key(w) != path_key(path)]
+            if isinstance(path, str) and path.strip():
+                profile.set_workspace_trusted(path, False)
+
+        _commit(self.api, profile, apply, snap)
         return self.api.settings({})
 
     def set_read_answers(self, body: dict) -> dict:

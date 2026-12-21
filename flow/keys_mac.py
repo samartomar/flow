@@ -35,9 +35,10 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
-from . import shortcuts
+from . import fs_safe, shortcuts
 
 from .hold import (
     BREAK,
@@ -105,34 +106,31 @@ def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
 
 
 def stale(binary: Path | None = None, source: Path | None = None) -> bool:
-    """Whether the binary is missing, its recorded source hash mismatches, or it is older
-    than its source.
-
-    `native.build` checks existence only, which means a helper built before a fix keeps
-    running the bug until somebody deletes `~/.flow/bin` by hand. Comparing the recorded
-    `flow-keys.sha256` sidecar (falling back to mtime for legacy binaries) detects source
-    changes reliably across git checkouts and clock skew.
-    """
+    """Whether the binary is missing, unsafe, or mismatches source/binary digests."""
     import hashlib
+    import hmac
 
     # Read at call time, not bound as defaults: a default is fixed at import, so a
     # patched `BINARY` (the tests) would still be judged against the real ~/.flow/bin.
     binary = BINARY if binary is None else binary
     source = SOURCE if source is None else source
-    try:
-        b_stat = binary.stat()
-        s_stat = source.stat()
-    except OSError:
-        return True
     stamp = binary.with_name("flow-keys.sha256")
-    if stamp.is_file():
-        try:
-            want = hashlib.sha256(source.read_bytes()).hexdigest()
-            have = stamp.read_text(encoding="utf-8").strip()
-            return want != have
-        except OSError:
+    bin_stamp = binary.with_name("flow-keys-bin.sha256")
+    if (fs_safe.is_link(binary) or fs_safe.is_link(source)
+            or fs_safe.is_link(stamp) or fs_safe.is_link(bin_stamp)):
+        return True
+    try:
+        want = hashlib.sha256(fs_safe.open_read_nofollow(source)).hexdigest()
+        have = fs_safe.open_read_nofollow(stamp, max_bytes=256).decode("utf-8").strip()
+        if not have or not hmac.compare_digest(want, have):
             return True
-    return b_stat.st_mtime < s_stat.st_mtime
+        have_bin = fs_safe.open_read_nofollow(bin_stamp, max_bytes=256).decode("utf-8").strip()
+        if not have_bin:
+            return True
+        fs_safe.verify_owned_executable(binary, expected_sha256=have_bin)
+        return False
+    except (OSError, ValueError, UnicodeDecodeError):
+        return True
 
 
 def bundled(source: Path | None = None) -> Path | None:
@@ -142,6 +140,7 @@ def bundled(source: Path | None = None) -> Path | None:
     when running under Flow.app (`mac_app.active()`) and while the source/binary digests
     recorded beside it match; otherwise the usual compile into `~/.flow/bin` runs."""
     import hashlib
+    import hmac
     from . import mac_app
 
     if not mac_app.active():
@@ -150,21 +149,24 @@ def bundled(source: Path | None = None) -> Path | None:
     if not path:
         return None
     binary = Path(path)
-    if not os.access(binary, os.X_OK):
-        return None
+    src = source or SOURCE
     stamp = binary.parent.parent / "Resources" / "flow-keys.sha256"
     bin_stamp = binary.parent.parent / "Resources" / "flow-keys-bin.sha256"
+    if (fs_safe.is_link(binary) or fs_safe.is_link(src)
+            or fs_safe.is_link(stamp) or fs_safe.is_link(bin_stamp)):
+        return None
     try:
-        want = stamp.read_text(encoding="utf-8").strip()
-        have = hashlib.sha256((source or SOURCE).read_bytes()).hexdigest()
-        if want != have:
+        want = fs_safe.open_read_nofollow(stamp, max_bytes=256).decode("utf-8").strip()
+        have = hashlib.sha256(fs_safe.open_read_nofollow(src)).hexdigest()
+        if not want or not hmac.compare_digest(want, have):
             return None
+        want_bin: str | None = None
         if bin_stamp.is_file():
-            want_bin = bin_stamp.read_text(encoding="utf-8").strip()
-            have_bin = hashlib.sha256(binary.read_bytes()).hexdigest()
-            if want_bin != have_bin:
+            want_bin = fs_safe.open_read_nofollow(bin_stamp, max_bytes=256).decode("utf-8").strip()
+            if not want_bin:
                 return None
-    except OSError:
+        fs_safe.verify_owned_executable(binary, expected_sha256=want_bin)
+    except (OSError, ValueError, UnicodeDecodeError):
         return None
     return binary
 
@@ -179,6 +181,8 @@ def build(force: bool = False, on_compile=None) -> Path:
     Written to a temporary name and renamed into place: a launch killed mid-compile must
     not leave a truncated binary at the path the next launch will trust.
     """
+    import hashlib
+
     if sys.platform != "darwin":
         raise NotAvailable("the key helper is macOS only")
     if not force:
@@ -196,10 +200,13 @@ def build(force: bool = False, on_compile=None) -> Path:
             raise NotAvailable(f"no Swift toolchain: {exc}") from exc
         if which.returncode != 0:
             raise NotAvailable("no Swift toolchain - run: xcode-select --install")
-        BUILD_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            fs_safe.ensure_private_dir(BUILD_DIR)
+        except OSError as exc:
+            raise NotAvailable(f"build directory unsafe: {exc}") from exc
         if on_compile is not None:
             on_compile()
-        partial = BINARY.with_name(f"{BINARY.name}.{os.getpid()}.partial")
+        partial = BINARY.with_name(f"{BINARY.name}.{uuid.uuid4().hex}.partial")
         try:
             # `-parse-as-library` for `flow_stt`'s reason: `@main` and script mode are
             # mutually exclusive in a single-file build.
@@ -212,16 +219,18 @@ def build(force: bool = False, on_compile=None) -> Path:
             partial.unlink(missing_ok=True)
             detail = (built.stderr or built.stdout or "").strip().splitlines()
             raise NotAvailable("build failed: " + (detail[-1] if detail else "no output"))
+        if os.name == "posix":
+            os.chmod(partial, 0o700)
+        if fs_safe.is_link(BINARY):
+            partial.unlink(missing_ok=True)
+            raise NotAvailable(f"refusing symlinked helper path: {BINARY}")
+        bin_digest = hashlib.sha256(fs_safe.open_read_nofollow(partial)).hexdigest()
+        src_digest = hashlib.sha256(fs_safe.open_read_nofollow(SOURCE)).hexdigest()
         os.replace(partial, BINARY)
-        import hashlib
-
         stamp = BINARY.with_name("flow-keys.sha256")
-        tmp_stamp = BINARY.with_name(f"flow-keys.sha256.{os.getpid()}.partial")
-        tmp_stamp.write_text(
-            hashlib.sha256(SOURCE.read_bytes()).hexdigest() + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp_stamp, stamp)
+        bin_stamp = BINARY.with_name("flow-keys-bin.sha256")
+        fs_safe.atomic_write_private(stamp, src_digest + "\n")
+        fs_safe.atomic_write_private(bin_stamp, bin_digest + "\n")
         return BINARY
 
 
@@ -422,6 +431,7 @@ PASTE_REASONS = {
     "front": "the target window changed before Send",
     "held": "a modifier key stayed down, and Cmd-V would have arrived as something else",
     "access": "",  # `inject_mac.permission_note`, which carries its own path
+    "secure": "Secure Keyboard Entry is on",
     "submit": "",  # pasted; only the Return was declined
     "window": "that window is not in front any more",
     "usage": "the key helper did not understand the request",

@@ -101,14 +101,22 @@ a call goes out.
   prompt as the session's title. `refine.CANDIDATES` now carries each vendor's switch —
   `codex exec --ephemeral`, `claude --no-session-persistence` — measured through
   `_invoke` with a marked prompt and a search of everything either CLI changed: no file
-  held it. kiro-cli has no such switch, and what a provider retains is not governed
-  from here.
+  held it. When Flow History is off, native Ask conversations also pass `--no-session-persistence`
+  / `ephemeral=True` and avoid persisting session IDs locally; kiro-cli has no such
+  switch, and provider-side retention is governed by each vendor rather than Flow.
   **Nor does either run the user's hooks on the call** (2026-11-23): claude by
   `--safe-mode`, codex by `exec --disable hooks`. A hook is handed the prompt, so until
   that date a plugin installed for coding sessions received every dictated rewrite and
   question that went through codex. Measured on codex-cli 0.171.0: eight `hook:` lines
   on stderr and an answer in 9.9 s without the switch, none and 5.5 s with it. It is a
   flag on one invocation; nothing in the user's codex settings is written.
+  **Explicit workspace trust gates repo hooks, MCP tools, ACP sessions, hand-off jobs, and edits.**
+  A workspace stored in `profile.trusted_workspaces` (local-only, never exported or synced)
+  must be explicitly trusted in **Settings → Agents & Models** before Flow enables native
+  repo hooks/MCP tools, warm ACP workspace sessions, background hand-off jobs, or code edits.
+  Untrusted workspaces remain isolated (`claude --safe-mode`, `kiro-cli --trust-tools=`,
+  codex `sandbox="read-only"` with `features.hooks=False`, `features.apps=False`, and
+  `project_doc_max_bytes=0`).
 - **Network, but never user content.** On a new Mac or Windows profile, automatic
   setup downloads English-only Parakeet TDT v2. Settings can download
   multilingual TDT v3 on request. Flow chooses hardware separately for each

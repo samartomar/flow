@@ -3,6 +3,8 @@ import json
 import re
 import threading
 
+OUTPUT_MAX_CHARS = 1_000_000
+
 
 def _as_dict(value) -> dict:
     return value if isinstance(value, dict) else {}
@@ -19,6 +21,8 @@ def _as_str(value) -> str:
 def planner_args(name, conversation):
     sid = conversation.native_id
     plan = not conversation.implementing
+    trusted = getattr(conversation, "trusted", False) is True
+    keep_history = getattr(conversation, "keep_history", True) is not False
     if name == "agy":
         return ("--input-format", "stream-json", "--output-format", "stream-json",
                 *(("--mode", "plan") if plan else ()),
@@ -26,9 +30,12 @@ def planner_args(name, conversation):
     if name == "kiro-cli":
         return ("chat", "--no-interactive", "--output-format", "stream-json",
                 "--agent", "kiro_planner" if plan else "kiro_default",
+                *(("--trust-tools=",) if (not trusted or plan) else ()),
                 *(("--resume-id", sid) if sid else ()))
     if name == "claude":
         return ("-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages",
+                *(("--safe-mode",) if not trusted else ()),
+                *(("--no-session-persistence",) if (not keep_history and not sid) else ()),
                 "--permission-mode", "plan" if plan else "default",
                 *(("--resume", sid) if sid else ()))
     raise ValueError(f"{name} has no Ask planner")
@@ -112,7 +119,7 @@ class AnswerStream:
             if kind == "runFinished" and data.get("status") == "success":
                 final_text = data.get("finalText")
                 if isinstance(final_text, str):
-                    self.result = final_text
+                    self.result = final_text[:OUTPUT_MAX_CHARS]
                 cid = data.get("sessionId")
                 if isinstance(cid, str) and re.fullmatch(r"[0-9a-fA-F-]{36}", cid):
                     self.session = cid
@@ -120,7 +127,7 @@ class AnswerStream:
             if kind == "item.completed" and item.get("type") == "agent_message":
                 msg_text = item.get("text")
                 if isinstance(msg_text, str):
-                    self.result = msg_text
+                    self.result = msg_text[:OUTPUT_MAX_CHARS]
                     text = msg_text
                     self.text, self.sent = "", 0
             if kind in ("turn.failed", "error"):
@@ -137,18 +144,18 @@ class AnswerStream:
                         conv.plan_ready = True
                         plan = _as_dict(block.get("input")).get("plan")
                         if isinstance(plan, str):
-                            self.result = plan
+                            self.result = plan[:OUTPUT_MAX_CHARS]
             if kind == "result" and not event.get("is_error"):
                 sid = event.get("session_id")
                 if isinstance(sid, str):
                     self.session = sid
                 res = event.get("result")
                 if isinstance(res, str) and res:
-                    self.result = res
+                    self.result = res[:OUTPUT_MAX_CHARS]
         if text and conv is not None:
             conv.progress = ""
-        if text and self.report and len(self.text) < 12000:
-            self.text += text[:12000 - len(self.text)]
+        if text and self.report and len(self.text) < OUTPUT_MAX_CHARS:
+            self.text += text[:OUTPUT_MAX_CHARS - len(self.text)]
             if (not self.sent or len(self.text) - self.sent >= 64 or self.text.endswith("\n")
                     or re.search(r"[.!?](?:\s|$)", self.text[self.sent:])):
                 self.sent = len(self.text)

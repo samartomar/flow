@@ -165,6 +165,7 @@ class Sync:
 
     def command(self, body):
         action = body.get("action")
+        pending_revoke = None
         with self.lock:
             if action == "disconnect":
                 self.cancel.set()
@@ -172,16 +173,28 @@ class Sync:
                 self.error = ""
                 if self.account:
                     self.disconnecting = True
+                    key = self.key
+                    sync_path = self.path
+                    revoke_fn = getattr(self.google, "revoke", None)
+                    refresh_token = None
+                    if callable(revoke_fn):
+                        try:
+                            refresh_token = self.vault.get(key)
+                        except Exception:
+                            refresh_token = None
                     try:
                         try:
-                            self.vault.delete(self.key)
+                            self.vault.delete(key)
                         except (KeyError, FileNotFoundError):
                             pass
                         _write(self.active, {})
+                        sync_path.unlink(missing_ok=True)
                         self.account = self.state = {}
                         self.disconnecting = False
                     except Exception:
                         self.error = "Cannot clear credentials. Unlock your account and disconnect again."
+                    if not self.disconnecting and refresh_token and callable(revoke_fn):
+                        pending_revoke = (revoke_fn, refresh_token)
             elif self.disconnecting:
                 return self._status()
             elif action == "daily" and not self.busy and self.state.get("categories"):
@@ -203,6 +216,12 @@ class Sync:
             base = self.state.get("base")
             resets = self.state.get("resets", [])
             stopped = self.stop.is_set()
+        if pending_revoke is not None:
+            revoke_fn, refresh_token = pending_revoke
+            try:
+                revoke_fn(refresh_token)
+            except Exception:
+                pass
         if result["categories"] and not result["busy"] and not stopped:
             try:
                 local = self.home.api._call(lambda: self.capture(result["categories"]))

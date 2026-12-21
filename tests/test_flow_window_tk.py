@@ -1790,3 +1790,16 @@ for _name in tuple(vars(RealTkFlowWindowTest)):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClipboardDelegationTest(unittest.TestCase):
+    def test_flow_window_copy_routes_through_ui_copy_to_clipboard(self):
+        from flow import flow_window_tk
+
+        view = flow_window_tk.TkFlowWindow.__new__(flow_window_tk.TkFlowWindow)
+        view.tk = mock.Mock()
+        view.window = mock.Mock()
+        with mock.patch.object(flow_window_tk, "_copy_to_clipboard", return_value="") as copy:
+            view._copy("copied note")
+        copy.assert_called_once_with(view.tk, "copied note")
+        self.assertEqual(view.window.notice, "Copied")

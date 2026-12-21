@@ -57,3 +57,12 @@ docs/social-preview.gif
 # Google desktop OAuth client metadata
 google-desktop.json
 client_secret_*.json
+
+# Local environment secrets and key material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

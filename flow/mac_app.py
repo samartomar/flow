@@ -41,6 +41,8 @@ import threading
 
 #: Set by Flow.app for the core it starts.
 ENV = "FLOW_APP"
+#: Optional per-launch IPC nonce set by Flow.app for authenticating stdout frames.
+NONCE_ENV = "FLOW_APP_NONCE"
 #: What marks a line on stdout as meant for Flow.app rather than for its log.
 PREFIX = "@flow-app "
 #: The permissions Flow.app reports, in the order `access` sends them.
@@ -168,9 +170,10 @@ class Link:
     switch, and the old surface's loop stops by itself when it is no longer current.
     """
 
-    def __init__(self, stdin=None, stdout=None) -> None:
+    def __init__(self, stdin=None, stdout=None, *, nonce: str | None = None) -> None:
         self.stdin = sys.stdin if stdin is None else stdin
         self.stdout = sys.__stdout__ if stdout is None else stdout
+        self._nonce = (os.environ.get(NONCE_ENV, "") if nonce is None else nonce).strip()
         self.commands: queue.Queue[str] = queue.Queue()
         self.surface = None
         self._said: dict[str, str] = {}
@@ -395,7 +398,11 @@ class Link:
 
     def emit(self, *words: str) -> None:
         try:
-            self.stdout.write(PREFIX + " ".join(words) + "\n")
+            payload = " ".join(words)
+            if self._nonce:
+                self.stdout.write(f"{PREFIX}{self._nonce} {payload}\n")
+            else:
+                self.stdout.write(PREFIX + payload + "\n")
             self.stdout.flush()
         except (OSError, ValueError, AttributeError):
             pass

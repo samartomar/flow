@@ -58,5 +58,7 @@ class FlowWindowService:
             if mutating:
                 return call_mutating(self.api, lambda: editor_action(window, body))
             return self.api._call(lambda: editor_action(window, body))
-        except (ValueError, KeyError, OSError) as exc:
+        except ValueError as exc:
             raise ApiError(str(exc)) from exc
+        except (KeyError, OSError) as exc:
+            raise ApiError("The Flow editor could not complete that request.") from exc

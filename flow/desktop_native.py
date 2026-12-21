@@ -4,6 +4,7 @@ from pathlib import Path
 import selectors
 import signal
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -74,9 +75,12 @@ def _terminate_child(child):
         pass
 
 
+_FLOW_VOICE_RE = re.compile(r"^([1-9][0-9]{3,4})/([0-9a-f]{32,64})$")
+
+
 def profile(endpoint=None, speech=None):
     port, model = endpoint or (11434, desktop_local.MODEL)
-    if type(port) is not int or not 1 <= port <= 65535:
+    if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError("Invalid local port.")
     ollama = port == 11434
     base = f"http://127.0.0.1:{port}" + ("" if ollama else "/v1")
@@ -88,11 +92,18 @@ def profile(endpoint=None, speech=None):
     ]
     if port in (18869, 18870, desktop_splash.PORT):
         routes.append('reasoning_effort = "high"')
-    if speech:
-        if type(speech) is not int or not 1 <= speech <= 65535:
+    if speech is not None and speech != "":
+        if type(speech) is int and 1024 <= speech <= 65535:
+            speech_url = f"http://127.0.0.1:{speech}/v1"
+        elif isinstance(speech, str):
+            match = _FLOW_VOICE_RE.fullmatch(speech)
+            if not match or not 1024 <= int(match.group(1)) <= 65535:
+                raise ValueError("Invalid local speech port.")
+            speech_url = f"http://127.0.0.1:{match.group(1)}/{match.group(2)}/v1"
+        else:
             raise ValueError("Invalid local speech port.")
         routes += ["", "[profiles.voice]", 'adapter = "openai-transcribe"',
-                   'model = "whisper-1"', "endpoint = " + _toml_string(f"http://127.0.0.1:{speech}/v1")]
+                   'model = "whisper-1"', "endpoint = " + _toml_string(speech_url)]
     return "\n".join(routes) + "\n"
 
 

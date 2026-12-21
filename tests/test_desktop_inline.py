@@ -89,12 +89,14 @@ class InlineSetup(unittest.TestCase):
             self.change("discover", port=11434)
 
     def test_homebrew_install_uses_only_the_splash_formula(self):
-        with patch.object(desktop_splash, "CLI") as cli, patch("subprocess.run") as run:
+        with patch.object(desktop_splash, "BREW") as brew, \
+                patch.object(desktop_splash, "CLI") as cli, patch("subprocess.run") as run:
+            brew.is_file.return_value = True
             cli.is_file.side_effect = [False, True]
             run.return_value.returncode = 0
             self.assertTrue(desktop_splash.install())
             self.assertEqual(run.call_args.args[0], [
-                str(Path("/opt/homebrew/bin/brew")), "install", "incoai/tap/splash",
+                str(brew), "install", "incoai/tap/splash",
             ])
 
     def test_start_reports_an_occupied_port_before_launching_a_download(self):
@@ -141,7 +143,9 @@ class InlineSetup(unittest.TestCase):
             child.terminate.assert_not_called()
 
     def test_only_stop_the_server_started_by_flow(self):
-        with patch("subprocess.Popen") as launch, patch("socket.socket"):
+        with patch.object(desktop_splash, "CLI") as cli, \
+                patch("subprocess.Popen") as launch, patch("socket.socket"):
+            cli.is_file.return_value = True
             child = launch.return_value
             child.poll.return_value = None
             child.wait.side_effect = [subprocess.TimeoutExpired("splash", 6), 0]
@@ -212,7 +216,9 @@ class InlineSetup(unittest.TestCase):
         import io
         import os
         with patch.dict(os.environ, {"OPENAI_API_KEY": "secret", "HOME": "/tmp/home"}, clear=False), \
+                patch.object(desktop_splash, "CLI") as cli, \
                 patch("subprocess.Popen") as launch, patch("socket.socket"):
+            cli.is_file.return_value = True
             child = launch.return_value
             child.poll.return_value = None
             child.stderr = io.BytesIO(b"warning\nfatal: port busy\n")
@@ -221,6 +227,7 @@ class InlineSetup(unittest.TestCase):
             env = launch.call_args.kwargs["env"]
             self.assertNotIn("OPENAI_API_KEY", env)
             self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost")
+            self.assertEqual(env["HF_HUB_DISABLE_TELEMETRY"], "1")
             for _ in range(50):
                 if server.last_error() == "fatal: port busy":
                     break
@@ -233,14 +240,17 @@ class InlineSetup(unittest.TestCase):
         import os
 
         with patch.dict(os.environ, {"OPENAI_API_KEY": "secret", "HOME": "/tmp/home"}, clear=False), \
+                patch.object(desktop_splash, "BREW") as brew, \
                 patch.object(desktop_splash, "CLI", Path("/nonexistent/splash")), \
                 patch("subprocess.run") as run:
+            brew.is_file.return_value = True
             run.return_value.returncode = 1
             self.assertFalse(desktop_splash.install())
         env = run.call_args.kwargs["env"]
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertEqual(env["HOMEBREW_NO_AUTO_UPDATE"], "1")
         self.assertEqual(env["NONINTERACTIVE"], "1")
+        self.assertEqual(env["HF_HUB_DISABLE_TELEMETRY"], "1")
 
         # restore_splash treats TimeoutError like LocalError and proceeds to start splash.
         self.eye.enabled = True
@@ -252,3 +262,37 @@ class InlineSetup(unittest.TestCase):
             ok = asyncio.run(self.eye.inline.restore_splash())
         self.assertTrue(ok)
         start_splash.assert_called_once_with(offline=True)
+
+    def test_verified_tool_and_offline_env_guards(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tool = root / "splash"
+            tool.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(tool, 0o700)
+            self.assertTrue(desktop_splash._verified_tool(tool))
+
+            link = root / "splash-link"
+            try:
+                link.symlink_to(tool)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            self.assertFalse(desktop_splash._verified_tool(link))
+            with patch.object(desktop_splash, "CLI", link), \
+                    patch("subprocess.Popen") as launch:
+                with self.assertRaises(RuntimeError):
+                    desktop_splash.Server().start(offline=True)
+                launch.assert_not_called()
+
+            os.chmod(tool, 0o600)
+            if os.name == "posix":
+                self.assertFalse(desktop_splash._verified_tool(tool))
+            os.chmod(tool, 0o700)
+            with patch.object(desktop_splash, "CLI", tool), \
+                    patch("subprocess.Popen") as launch, patch("socket.socket"):
+                launch.return_value.poll.return_value = None
+                launch.return_value.stderr = None
+                desktop_splash.Server().start(offline=True)
+                env = launch.call_args.kwargs["env"]
+                self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+                self.assertEqual(env["HF_HUB_DISABLE_TELEMETRY"], "1")

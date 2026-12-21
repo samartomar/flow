@@ -585,9 +585,9 @@ class Api:
             return exc.status, {"error": str(exc)}
         except (Busy, TimeoutError) as exc:
             return 503, {"error": str(exc)}
-        except Exception as exc:
+        except Exception:
             traceback.print_exc()
-            return 500, {"error": f"that did not work: {exc}"}
+            return 500, {"error": "internal server error"}
 
     # -- helpers --------------------------------------------------------------
 
@@ -660,7 +660,7 @@ class Api:
         if self.profile is None:
             raise ApiError("Flow was started with --no-profile, so nothing can be saved")
         if not self._call(self.profile.save):
-            raise ApiError(f"could not save {self.profile.path}")
+            raise ApiError("could not save settings")
 
     def _need_profile(self):
         if self.profile is None:
@@ -1061,9 +1061,12 @@ class Api:
                     raise ApiError(f"{want} is not installed here")
                 self._call_mutating(lambda: s.set_cli(cli))
         if "model" in body:
-            model = body["model"]
-            if not isinstance(model, str) or len(model) > 120:
-                raise ApiError("a model name is a short piece of text")
+            raw_model = body["model"]
+            if not isinstance(raw_model, str):
+                raise ApiError("invalid model name")
+            model = raw_model.strip()
+            if model and not agents.valid_model(model):
+                raise ApiError("invalid model name")
             self._call_mutating(lambda: s.set_cli_model(model))
         if "effort" in body:
             if body["effort"] not in EFFORTS:

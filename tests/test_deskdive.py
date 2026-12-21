@@ -151,10 +151,24 @@ class DeskDiveTests(unittest.IsolatedAsyncioTestCase):
                     await client.act(image, action)
             for intent, target in [("unknown", "x"), ("open_url", "file:///tmp/test"),
                                    ("open_url", "https://a:b@example.com"), ("launch_app", "-a"),
-                                   ("clipboard_paste", "text\r")]:
-                with self.subTest(intent=intent), self.assertRaises(DeskDiveError):
+                                   ("clipboard_paste", "text\r"),
+                                   ("open_url", "https://127.0.0.1/"),
+                                   ("open_url", "https://[::1]/"),
+                                   ("open_url", "https://[::ffff:127.0.0.1]/"),
+                                   ("open_url", "https://169.254.169.254/latest/meta-data"),
+                                   ("open_url", "https://10.0.0.1/"),
+                                   ("open_url", "https://192.168.1.1/"),
+                                   ("open_url", "https://0.0.0.0/"),
+                                   ("open_url", "https://localhost/admin"),
+                                   ("open_url", "https://myhost.local/"),
+                                   ("open_url", "https://example.com/" + "a" * 500)]:
+                with self.subTest(intent=intent, target=target), self.assertRaises(DeskDiveError):
                     await client.semantic(image, intent, target, "focus")
             self.assertEqual((await client.act(image, {"text": "valid"})).status, "verified")
+            with unittest.mock.patch.object(client, "_submit", return_value=unittest.mock.Mock(status="reviewing")) as submit:
+                res = await client.semantic(image, "open_url", "https://example.com/docs", "opened")
+            self.assertEqual(res.status, "reviewing")
+            submit.assert_awaited_once()
 
     async def test_decode_preserves_jpeg_bytes_and_ignores_notifications(self):
         import base64
@@ -201,3 +215,19 @@ class DeskDiveTests(unittest.IsolatedAsyncioTestCase):
         client._closed = True
         await client._read()
         self.assertEqual(fut.result(), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    async def test_binary_approve_rejects_symlinks_and_writable_permissions(self):
+        binary = self.peer()
+        link = binary.path.with_name("deskdive-link")
+        link.symlink_to(binary.path)
+        with self.assertRaises(DeskDiveError):
+            Binary.approve(link)
+        binary.path.chmod(0o722)
+        with self.assertRaises(DeskDiveError):
+            Binary.approve(binary.path)
+        binary.path.chmod(0o700)
+        # Tampering after approval fails DeskDive._open() ownership/hash check.
+        binary.path.write_text("#!/bin/sh\n")
+        binary.path.chmod(0o700)
+        with self.assertRaises(DeskDiveError):
+            await DeskDive(binary, Display("1", -2, 0, 2, 2))._open()

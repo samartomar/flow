@@ -10,9 +10,34 @@ import subprocess
 import sys
 import threading
 
+from . import fs_safe
+
 _REQUIREMENTS = Path(__file__).with_name("live-requirements.txt")
 _BUILD = hashlib.sha256(_REQUIREMENTS.read_bytes()).hexdigest()[:16]
+_MARKER_CONTENT = "flow-live-runtime-v1\n"
 _lock = threading.Lock()
+
+_UV_ENV_KEYS = (
+    "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+    "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME", "UV_CACHE_DIR",
+    "UV_PYTHON_INSTALL_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)
+
+
+def _uv_env() -> dict[str, str]:
+    from .refine import _PROXY_ENV_NAMES, _safe_proxy_url, _sanitize_path, search_path
+
+    env = {k: os.environ[k] for k in _UV_ENV_KEYS if k in os.environ}
+    env["PATH"] = _sanitize_path(search_path(os.environ.get("PATH", ""))) or "/usr/bin:/bin"
+    env["UV_NO_CONFIG"] = "1"
+    for key in (*_PROXY_ENV_NAMES, *(k.lower() for k in _PROXY_ENV_NAMES), "NO_PROXY", "no_proxy"):
+        val = os.environ.get(key)
+        if not val:
+            continue
+        if key.upper() == "NO_PROXY" or _safe_proxy_url(val):
+            env[key] = val.strip()
+    return env
 
 
 def _root():
@@ -20,7 +45,7 @@ def _root():
 
 
 def _linked(path: Path) -> bool:
-    return path.is_symlink() or path.is_junction()
+    return fs_safe.is_link(path)
 
 
 def runtime_python() -> Path | None:
@@ -38,7 +63,13 @@ def remove_runtime():
     with _lock:
         root = _root()
         if not _linked(root.parent) and not _linked(root) and runtime_python():
-            shutil.rmtree(root)
+            target = fs_safe.resolve_deletable(
+                root,
+                allowed_root=root.parent,
+                marker_name=".flow-runtime",
+                expected_marker=None,
+            )
+            shutil.rmtree(target)
 
 
 def ensure_runtime():
@@ -49,9 +80,24 @@ def ensure_runtime():
             raise ValueError("Live models require an Apple Silicon Mac.")
         from .refine import trusted
 
-        uv = trusted(shutil.which("uv")) or next((str(p) for p in (
-            Path("/opt/homebrew/bin/uv"), Path.home() / ".local/bin/uv",
-            Path("/usr/local/bin/uv")) if p.is_file() and not _linked(p) and trusted(str(p))), None)
+        def _trusted_uv(candidate: str | None) -> str | None:
+            path = trusted(candidate)
+            if not path:
+                return None
+            if _linked(Path(path)):
+                try:
+                    return str(fs_safe.verify_owned_executable(
+                        path, allow_symlinks=True, allow_homebrew=True))
+                except OSError:
+                    return None
+            return path
+
+        uv = _trusted_uv(shutil.which("uv")) or next((
+            res for p in (
+                Path("/opt/homebrew/bin/uv"), Path.home() / ".local/bin/uv",
+                Path("/usr/local/bin/uv"))
+            if p.is_file() and (res := _trusted_uv(str(p))) is not None
+        ), None)
         if not uv:
             raise ValueError("Install uv to add local models. Built-in Mac voices still work.")
         root = _root()
@@ -63,11 +109,17 @@ def ensure_runtime():
             if _linked(installing) or _linked(marker):
                 raise ValueError("Choose a local model folder.")
             if installing.is_file():
-                shutil.rmtree(root)
+                target = fs_safe.resolve_deletable(
+                    root,
+                    allowed_root=root.parent,
+                    marker_name=".flow-installing",
+                    expected_marker=None,
+                )
+                shutil.rmtree(target)
             elif not marker.is_file():
                 raise ValueError("The Live runtime folder already exists.")
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (root / ".flow-installing").touch()
+        fs_safe.ensure_private_dir(root)
+        fs_safe.atomic_write_private(root / ".flow-installing", _MARKER_CONTENT)
         commands = [
             [uv, "--no-config", "venv", "--python", "3.12", str(root)],
             [uv, "--no-config", "pip", "install", "--python", str(root / "bin/python"),
@@ -75,13 +127,15 @@ def ensure_runtime():
             [str(root / "bin/python"), "-I", "-c",
              "import mlx_lm, sounddevice; from mlx_audio.tts.utils import load_model"],
         ]
+        env = _uv_env()
         try:
             for cmd in commands:
-                subprocess.run(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, check=True, timeout=600)
+                subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=True, timeout=600)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("Could not install the shared Live runtime. Check connection and macOS compatibility.") from exc
-        (root / ".flow-installing").rename(root / ".flow-runtime")
+        (root / ".flow-installing").replace(root / ".flow-runtime")
 
 
 def launch(script, folder, *args):

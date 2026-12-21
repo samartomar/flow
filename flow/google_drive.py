@@ -1,12 +1,13 @@
 """Desktop authorization and immutable publications in Drive's private app data."""
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -26,8 +27,8 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _request(req):
-    with build_opener(_NoRedirect).open(req, timeout=20) as response:
+def _request(req, *, timeout=20):
+    with build_opener(_NoRedirect).open(req, timeout=timeout) as response:
         raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise ValueError("Oversized Drive response")
@@ -52,18 +53,42 @@ def _authorize(client_id, browser, cancel):
             fields = parse_qs(url.query)
             states = fields.get("state", [])
             codes = fields.get("code", [])
-            valid = url.path == "/" and len(states) == 1 and states[0] == state
+            valid = url.path == "/" and len(states) == 1 and hmac.compare_digest(states[0], state)
             has_error = "error" in fields
             accept = valid and (has_error or len(codes) == 1)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(b"Return to Flow." if accept else b"Invalid request.")
             if accept:
                 result.append(None if has_error else codes[0])
 
-    class Listener(HTTPServer):
+    class Listener(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def __init__(self, server_address, RequestHandlerClass):
+            self._slots = threading.BoundedSemaphore(8)
+            super().__init__(server_address, RequestHandlerClass)
+
+        def process_request(self, request, client_address):
+            if not self._slots.acquire(blocking=False):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except Exception:
+                self._slots.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._slots.release()
+
         def handle_error(self, *args):
             pass
 
@@ -133,6 +158,23 @@ class GoogleDrive:
     def open(self, identity, refresh):
         drive, _ = self._refresh(identity, refresh)
         return drive
+
+    def revoke(self, refresh_token):
+        if not isinstance(refresh_token, str) or not refresh_token:
+            return
+        data = urlencode({"token": refresh_token}).encode("utf-8")
+        req = Request(
+            "https://oauth2.googleapis.com/revoke",
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        try:
+            if self.request is _request:
+                _request(req, timeout=3)
+            else:
+                self.request(req)
+        except Exception:
+            pass
 
     def photo(self, identity, refresh):
         _, user = self._refresh(identity, refresh)

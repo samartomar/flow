@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
+from . import fs_safe
 from .failure import ladder
 from .home.server import HomeServer
 
@@ -14,21 +14,8 @@ def save_connection(profile, server) -> None:
     if profile is None:
         return
     path = Path(profile.path).parent / "recovery.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    payload = json.dumps({"token": server.token, "port": server.port}).encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(temporary, flags, 0o600)
-    try:
-        if os.name == "posix" and hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            fd = -1
-            handle.write(payload)
-    finally:
-        if fd >= 0:
-            os.close(fd)
-    temporary.replace(path)
+    payload = json.dumps({"token": server.token, "port": server.port})
+    fs_safe.atomic_write_private(path, payload)
 
 
 def clear_connection(profile=None, *, path: Path | None = None) -> None:
@@ -45,7 +32,7 @@ def clear_connection(profile=None, *, path: Path | None = None) -> None:
 
 def load_connection(path: Path) -> dict | None:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(fs_safe.open_read_nofollow(path).decode("utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):

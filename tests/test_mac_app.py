@@ -621,14 +621,34 @@ class Split9MacAppAndBuildFixes(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             signing = Path(tmp) / "signing"
+            calls = []
+
+            def fake_run(argv, **kw):
+                calls.append((argv, kw))
+                return mock.Mock(returncode=0)
+
             with mock.patch.object(build_mac_app, "SIGNING", signing), \
-                    mock.patch.object(build_mac_app.subprocess, "run",
-                                      return_value=mock.Mock(returncode=0)):
+                    mock.patch.object(build_mac_app.subprocess, "run", side_effect=fake_run):
                 got = build_mac_app._keychain()
             self.assertIsNotNone(got)
             secret = signing / "keychain-password"
             self.assertTrue(secret.is_file())
-            self.assertTrue(secret.read_text(encoding="utf-8").strip())
+            password = secret.read_text(encoding="utf-8").strip()
+            self.assertTrue(password)
+            # Keychain password and PKCS#12 passphrase must never appear in argv.
+            for argv, _kw in calls:
+                self.assertNotIn(password, argv)
+                self.assertNotIn("pass:x", argv)
+                self.assertNotIn("-P", argv)
+            pkcs12_calls = [c for c in calls if "pkcs12" in c[0]]
+            self.assertEqual(len(pkcs12_calls), 1)
+            self.assertIn("-passout", pkcs12_calls[0][0])
+            self.assertIn("stdin", pkcs12_calls[0][0])
+            self.assertTrue(pkcs12_calls[0][1].get("input", "").strip())
+            sec_calls = [c for c in calls if c[0] == ["/usr/bin/security", "-i"]]
+            self.assertEqual(len(sec_calls), 2)
+            self.assertIn("create-keychain", sec_calls[0][1]["input"])
+            self.assertIn("set-key-partition-list", sec_calls[1][1]["input"])
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(signing.stat().st_mode), 0o700)
                 self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
@@ -648,6 +668,29 @@ class Split9MacAppAndBuildFixes(unittest.TestCase):
             "action.targetFrame?.isMainFrame == true",
             "updateAccessTimer()",
             'let current = firstPart.isEmpty ? "Microphone" : firstPart',
+        ):
+            self.assertIn(needle, swift)
+
+    def test_link_emit_uses_flow_app_nonce_when_set_and_backward_compatible_when_unset(self):
+        plain_out = io.StringIO()
+        plain = mac_app.Link(io.StringIO(), plain_out, nonce="")
+        plain.emit("ready")
+        self.assertEqual(plain_out.getvalue(), "@flow-app ready\n")
+
+        nonce_out = io.StringIO()
+        authed = mac_app.Link(io.StringIO(), nonce_out, nonce="0123456789abcdef0123456789abcdef")
+        authed.emit("health", "ready")
+        self.assertEqual(nonce_out.getvalue(), "@flow-app 0123456789abcdef0123456789abcdef health ready\n")
+
+    def test_flow_app_swift_nonce_and_origin_lock_present(self):
+        swift = (ROOT / "native" / "flow_app.swift").read_text(encoding="utf-8")
+        for needle in (
+            "SecRandomCopyBytes",
+            "FLOW_APP_NONCE",
+            "ipcNonce",
+            "resetOrigin",
+            'scheme == "http"',
+            "expected.port == port",
         ):
             self.assertIn(needle, swift)
 

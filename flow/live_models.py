@@ -6,6 +6,8 @@ Only the text thinker is needed for reflection, not Amphion's encoder/talker.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 
-from . import parakeet
+from . import fs_safe, parakeet
 
 _MANIFEST = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
 _COPY = {
@@ -52,7 +54,10 @@ def _size(key: str) -> int:
 
 
 def _linked(path: Path) -> bool:
-    return path.is_symlink() or path.is_junction()
+    return fs_safe.is_link(path)
+
+
+_SMALL_ASSET_MAX_BYTES = 10 * 1024 * 1024
 
 
 def _stamp(folder: Path, key: str) -> dict:
@@ -97,12 +102,21 @@ def _validate_tree(folder: Path, key: str) -> None:
             raise ValueError("Unexpected files in this Live pack. Nothing was removed.")
 
 
+def _verify_small_hashes(folder: Path, key: str) -> None:
+    for name, (size, digest) in _MANIFEST[key]["files"].items():
+        if size <= _SMALL_ASSET_MAX_BYTES:
+            data = fs_safe.open_read_nofollow(folder / name, max_bytes=_SMALL_ASSET_MAX_BYTES)
+            if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), str(digest).lower()):
+                raise ValueError("Corrupt Live model metadata.")
+
+
 def _assets(pack_id: str) -> Path | None:
     folder = _target(pack_id)
     receipt = _receipt(folder, pack_id)
     try:
         if receipt and receipt == _stamp(folder, pack_id):
             _validate_tree(folder, pack_id)
+            _verify_small_hashes(folder, pack_id)
             return folder
     except (ValueError, OSError):
         pass
@@ -141,7 +155,13 @@ def _remove(folder: Path, key: str) -> None:
     if not receipt:
         raise ValueError("This folder is not a Flow-managed Live pack.")
     _validate_tree(folder, key)
-    shutil.rmtree(folder)
+    target = fs_safe.resolve_deletable(
+        folder,
+        allowed_root=_root(),
+        marker_name=_MARKER,
+        expected_marker=None,
+    )
+    shutil.rmtree(target)
 
 
 def change(pack_id: str, action: str) -> None:
@@ -219,7 +239,7 @@ def _install(key: str, folder: Path, job: _Job) -> None:
         error = "Download failed. Check the connection and available space, then retry."
         if _linked(folder.parent) or _linked(folder):
             raise ValueError("Live packs need a local folder, not a symbolic link.")
-        folder.parent.mkdir(parents=True, exist_ok=True)
+        fs_safe.ensure_private_dir(folder.parent)
         total = _size(key)
         if shutil.disk_usage(folder.parent).free < total:
             error = "Not enough disk space. Free some space and retry."
@@ -252,7 +272,7 @@ def _install(key: str, folder: Path, job: _Job) -> None:
             runtime()
             check()
             error = "Could not finish installing the Live pack. Check its folder and retry."
-            (scratch / _MARKER).write_text(json.dumps(_stamp(scratch, key)), encoding="utf-8")
+            fs_safe.atomic_write_private(scratch / _MARKER, json.dumps(_stamp(scratch, key)))
             backup_dir = None
             backup = None
             installed = False

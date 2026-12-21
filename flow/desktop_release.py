@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -12,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
+from . import fs_safe
 from .deskdive import Binary, DeskDiveError
 from .desktop_versions import DEFAULT, SUPPORTED
 
@@ -84,8 +86,17 @@ def latest():
 
 
 def _check_target():
-    current = Binary.approve(TARGET) if TARGET.exists() and not TARGET.is_symlink() else None
-    if TARGET.is_symlink() or (current and current.sha256 not in UPSTREAM):
+    if fs_safe.is_link(TARGET.parent):
+        raise DeskDiveError("Only upstream installations can be updated in place.")
+    if os.name == "posix" and TARGET.parent.exists():
+        try:
+            pst = TARGET.parent.stat()
+        except OSError:
+            raise DeskDiveError("Only upstream installations can be updated in place.") from None
+        if pst.st_uid not in (os.getuid(), 0) or (pst.st_mode & 0o022) != 0:
+            raise DeskDiveError("Only upstream installations can be updated in place.")
+    current = Binary.approve(TARGET) if TARGET.exists() and not fs_safe.is_link(TARGET) else None
+    if fs_safe.is_link(TARGET) or (current and current.sha256 not in UPSTREAM):
         raise DeskDiveError("Only upstream installations can be updated in place.")
     return current
 

@@ -2,6 +2,7 @@
 from dataclasses import asdict
 
 from .. import agents, kinds
+from .api import MAX_QUESTION_CHARS
 
 
 def _messages(w, before=None):
@@ -81,7 +82,7 @@ def editor_action(w, body):
     if action == "older" and w.library_mode == "ask":
         return _messages(w, body.get("before"))
     value = body.get("value", "")
-    if not isinstance(value, str):
+    if not isinstance(value, str) or "\x00" in value:
         raise ValueError("Expected text")
     if w.library_mode == "ask" and w.ask_live and w.ask_live.hands_free:
         if action in ("stop-hands-free", "new", "workspace", "select"):
@@ -155,6 +156,10 @@ def editor_action(w, body):
         elif action == "ask":
             question = w.view.capture_input().strip()
             if question:
+                if "\x00" in question:
+                    raise ValueError("Expected text")
+                if len(question) > MAX_QUESTION_CHARS:
+                    raise ValueError(f"Keep a question under {MAX_QUESTION_CHARS:,} characters.")
                 why = w.ask(question)
                 if why:
                     raise ValueError(why)
@@ -177,7 +182,10 @@ def editor_action(w, body):
         else:
             raise ValueError("Choose an Ask action")
     elif action == "ask-note" and w.current_note and value.strip():
-        if why := w.ask_about_note(value.strip()):
+        question = value.strip()
+        if len(question) > MAX_QUESTION_CHARS:
+            raise ValueError(f"Keep a question under {MAX_QUESTION_CHARS:,} characters.")
+        if why := w.ask_about_note(question):
             raise ValueError(why)
     elif action == "append-answer" and w.current_note and w.ask_drawer:
         w.add_drawer_answer_to_note()

@@ -554,6 +554,15 @@ class History:
         kinds = tuple(kinds)
         return self._drop(lambda e: e["kind"] in kinds)
 
+    def _doomed_paths(self) -> list[Path]:
+        paths = [self.path, self.path.with_suffix(".tmp")]
+        parent = self.path.parent
+        if parent.is_dir() and not parent.is_symlink():
+            for extra in parent.glob(f".{self.path.name}.*.tmp"):
+                if not extra.is_symlink():
+                    paths.append(extra)
+        return paths
+
     def forget(self) -> bool:
         """Everything kept, and the file. What choosing "off" means."""
 
@@ -569,7 +578,7 @@ class History:
             self.newest = None
             self.unreadable = 0
             try:
-                for doomed in (self.path, self.path.with_suffix(".tmp")):
+                for doomed in self._doomed_paths():
                     retry_sharing(lambda p=doomed: p.unlink(missing_ok=True))
             except OSError as exc:
                 self.error = f"could not delete {self.path}: {exc}"
@@ -590,7 +599,7 @@ class History:
         promise is kept here too, every launch. Inline rather than on the writer: there
         is no writer when nothing is kept, and an unlink is not a rewrite.
         """
-        for doomed in (self.path, self.path.with_suffix(".tmp")):
+        for doomed in self._doomed_paths():
             try:
                 retry_sharing(lambda p=doomed: p.unlink(missing_ok=True))
             except OSError as exc:
@@ -890,7 +899,8 @@ class History:
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with NamedTemporaryFile(
-                mode="w", encoding="utf-8", newline="\n", dir=self.path.parent, delete=False
+                mode="w", encoding="utf-8", newline="\n", dir=self.path.parent,
+                prefix=f".{self.path.name}.", suffix=".tmp", delete=False,
             ) as f:
                 tmp = Path(f.name)
                 if os.name == "posix":
@@ -913,6 +923,13 @@ class History:
                     pass
             self.error = f"could not write {self.path}: {exc}"
             return False
+        except BaseException:
+            if tmp is not None:
+                try:
+                    retry_sharing(lambda: tmp.unlink(missing_ok=True))
+                except OSError:
+                    pass
+            raise
 
 
 class NullHistory:
