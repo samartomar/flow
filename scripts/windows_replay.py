@@ -22,15 +22,27 @@ from flow.session import Session
 from flow.home import Home
 from flow.home.models import BY_VARIANT
 
-# Only the test helpers are copied here. Never add the checkout to sys.path.
 # The "agent" child runs under Flow's scrubbed agent env, which strips RUNNER_TEMP.
-if sys.argv[1] != "agent":
-    ROOT = Path(os.environ["RUNNER_TEMP"])
-    sys.path.append(str(ROOT / "helpers"))
-    from check_audio import check_edge
-    import selfdrive
-    import send_check
-    from windows_prompts import SHORT, SPANISH, TECHNICAL
+if len(sys.argv) > 1 and sys.argv[1] == "agent":
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+    assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
+    prompt = sys.stdin.read()
+    if "shorten this" in prompt and "Please revise this sentence." in prompt:
+        print("Revised.")
+    elif "Is this a test?" in prompt:
+        print("Yes.")
+    else:
+        raise ValueError("Expected test prompt")
+    raise SystemExit(0)
+
+# Only the test helpers are copied here. Never add the checkout to sys.path.
+ROOT = Path(os.environ["RUNNER_TEMP"])
+sys.path.append(str(ROOT / "helpers"))
+from check_audio import check_edge
+import selfdrive
+import send_check
+from windows_prompts import SHORT, SPANISH, TECHNICAL
 
 FRESH = sys.argv[1] == "fresh"
 
@@ -237,15 +249,6 @@ def check_assistant():
 def main():
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     assert sys.frozen and Path(app.__file__).is_relative_to(sys._MEIPASS)
-    if sys.argv[1] == "agent":
-        prompt = sys.stdin.read()
-        if "shorten this" in prompt and "Please revise this sentence." in prompt:
-            print("Revised.")
-        elif "Is this a test?" in prompt:
-            print("Yes.")
-        else:
-            raise ValueError("Expected test prompt")
-        return
     if sys.argv[1] == "editor":
         send_check.run_target_window()
         return
