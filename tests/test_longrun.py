@@ -68,7 +68,7 @@ class TestDraftHistory(unittest.TestCase):
         chunk = "x" * 50_000
         for i in range(20):
             d.set(chunk + str(i))
-        total = sum(len(h) for h in d._history)
+        total = sum(len(text) for text, _ in d._history)
         self.assertLessEqual(total, Draft.MAX_HISTORY_CHARS + len(chunk))
         self.assertGreaterEqual(len(d._history), 1, "undo must not be emptied entirely")
 

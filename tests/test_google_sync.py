@@ -750,6 +750,71 @@ device.call("POST", url, dict(action="apply", choices=["theme", "pair:semir"],
         self.call(b, "sync")
         self.assertEqual(b.profile.theme, "dark")
 
+    def test_delayed_writer_cannot_silently_restore_a_compacted_entry(self):
+        from unittest.mock import patch
+        from flow import reconcile
+
+        a, b = self.start(), self.start()
+        a.home.lexicon_path.write_text("alpha\nbeta\n")
+        for device in (a, b):
+            self.call(device, "connect")
+            self.approve(device, ["terms"])
+        self.call(a, "reset", keys=["term:alpha", "term:beta"], scope="everywhere")
+        b.home.lexicon_path.write_text("alpha\nbeta\nextra\n")
+        create = self.google.create
+
+        def delayed_create(key, document):
+            self.google.create = create
+            self.assertEqual(self.call(a, "sync")["error"], "")
+            create(key, document)
+
+        with patch.object(reconcile, "MAX_TOMBSTONES", 1):
+            self.google.create = delayed_create
+            result = self.call(b, "sync")
+            self.assertEqual(result["error"], "")
+            self.assertEqual(len(self.google.files), 2)
+            review = result["preview"]
+            self.assertEqual(review["changes"], [
+                dict(key="term:alpha", choice="term:alpha", local=None, incoming="alpha")
+            ])
+            self.assertEqual(self.call(b, "approve", preview=review["id"], choices=[])["error"], "")
+            self.assertEqual(b.home.lexicon_path.read_text().split(), ["extra"])
+            self.assertEqual(self.call(a, "sync")["error"], "")
+            self.assertEqual(a.home.lexicon_path.read_text().split(), ["extra"])
+
+    def test_legacy_compacted_copy_and_stale_copy_require_review(self):
+        from flow import portable, reconcile
+
+        old = reconcile.publication({"term:a": "a"}, {"term:a": {"d": 1}})
+        compacted = reconcile.publication({}, {}, {"d": 2})
+        for files in ({"1": old, "2": compacted}, {"1": compacted, "2": old}):
+            remote, clocks = reconcile.read(files, portable.validate)
+            self.assertEqual(remote["term:a"], [None, "a"])
+            # A deliberate re-add must still be selectable.
+            kept, _, _ = reconcile.merge({}, {}, remote, clocks, ["terms"], ["term:a"])
+            self.assertEqual(kept["settings"]["terms"], ["a"])
+
+    def test_interrupted_compaction_does_not_restore_deleted_terms(self):
+        from unittest.mock import patch
+        from flow import reconcile
+
+        a, b = self.start(), self.start()
+        a.home.lexicon_path.write_text("alpha\nbeta\nkeep\n")
+        for device in (a, b):
+            self.call(device, "connect")
+            self.approve(device, ["terms"])
+        self.call(a, "reset", keys=["term:alpha", "term:beta"], scope="everywhere")
+        with patch.object(reconcile, "MAX_TOMBSTONES", 1):
+            with patch.object(self.google, "remove", side_effect=OSError("offline")):
+                self.assertTrue(self.call(a, "sync")["error"])
+            self.assertEqual(len(self.google.files), 2)
+            self.assertEqual(self.call(b, "sync")["error"], "")
+            self.assertEqual(b.home.lexicon_path.read_text().split(), ["keep"])
+            self.assertEqual(len(self.google.files), 1)
+            self.assertEqual(len(next(iter(self.google.files.values()))["deleted"]), 1)
+            self.assertEqual(self.call(a, "sync")["error"], "")
+            self.assertEqual(a.home.lexicon_path.read_text().split(), ["keep"])
+
     def test_three_device_end_to_end_sync_after_tombstone_compaction(self):
         from unittest.mock import patch
         from flow import reconcile

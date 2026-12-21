@@ -1295,6 +1295,51 @@ class TestSplit4VoiceAndStreamHardening(unittest.TestCase):
             sp = speak.Speaker(voice="Microsoft Zira")
             self.assertIsNone(sp._backend())
 
+    def test_failed_consumer_releases_producer_waiting_for_eof(self):
+        import queue
+        import threading
+        from flow import edge, piper, speak
+
+        for backend in (edge, piper):
+            with self.subTest(engine=backend.__name__):
+                voice = Voice("Test", "NotSet", "en-GB", engine=backend.__name__.split(".")[-1],
+                              path="/test", sample_rate=22050)
+                with mock.patch.object(piper.Synth, "_load", return_value=None):
+                    synth = backend.Synth(voice)
+                q = queue.Queue(maxsize=1)
+                q.put(b"x" * 65536)
+                synth._q, synth._speaking = q, True
+                epoch = synth._epoch
+
+                waiting = threading.Event()
+
+                def active():
+                    waiting.set()
+                    return synth._active(epoch)
+
+                worker = threading.Thread(target=speak.complete_audio_queue,
+                                          args=(q, active), daemon=True)
+
+                def fail(*args, **kwargs):
+                    if q.empty():
+                        q.put_nowait(b"last")
+                    worker.start()
+                    waiting.wait(1)
+                    raise OSError("device or decoder unavailable")
+
+                try:
+                    with mock.patch.dict(sys.modules, {"av": types.SimpleNamespace(open=fail)}), \
+                            mock.patch("sounddevice.RawOutputStream", side_effect=fail):
+                        synth._play(q, epoch)
+                    self.assertTrue(waiting.is_set())
+                    self.assertFalse(synth.speaking)
+                    worker.join(1)
+                    self.assertFalse(worker.is_alive())
+                finally:
+                    synth.stop()
+                    if worker.ident is not None:
+                        worker.join(1)
+
     def test_piper_preserves_all_chunks_in_order_when_queue_fills(self):
         from flow import piper
 

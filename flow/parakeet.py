@@ -426,7 +426,7 @@ def _nvidia_smi() -> str | None:
         root = os.environ.get(variable)
         if root:
             candidate = Path(root) / relative
-            if candidate.is_file():
+            if trusted(str(candidate)) and candidate.is_file():
                 return str(candidate)
     if os.name != "nt" and Path("/usr/bin/nvidia-smi").is_file():
         return "/usr/bin/nvidia-smi"

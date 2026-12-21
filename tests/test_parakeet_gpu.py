@@ -738,6 +738,14 @@ class TestTheCudaRuntimeIsFoundInTheWheels(unittest.TestCase):
                 mock.patch.dict(os.environ, {"PATH": ""}):
             self.assertEqual(parakeet.cuda_dirs(), [local])
 
+    def test_driver_lookup_rejects_relative_windows_roots(self):
+        for name in ("SystemRoot", "ProgramFiles"):
+            with self.subTest(name=name), mock.patch.dict(
+                    os.environ, {"SystemRoot": "", "ProgramFiles": "", name: "relative"}), \
+                    mock.patch.object(Path, "is_file", lambda p: not p.is_absolute()), \
+                    mock.patch("shutil.which", return_value=None):
+                self.assertIsNone(parakeet._nvidia_smi())
+
     def test_the_driver_tool_can_live_outside_path(self):
         tool = self.tmp / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"
         tool.parent.mkdir(parents=True)
