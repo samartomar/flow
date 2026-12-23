@@ -82,9 +82,7 @@
       hold && `hold <span class="keys">${window.FlowPages.keycaps(hold, context)}</span>`,
       capture && `press <span class="keys">${window.FlowPages.keycaps(capture, context)}</span>`,
     ].filter(Boolean).join(" or ");
-    const guidance = data.hands_free
-      ? "Open a conversation and choose Hands-free. Say “" + esc(data.hands_free_enter || "go boom") + "” as a separate sentence to send."
-      : `Open a conversation to type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`;
+    const guidance = `Open a conversation to type${controls ? " or " + controls + " to dictate" : " a question"}. Click Send to ask ${esc(agent)}.`;
     const rows = [conversations.current, ...(conversations.drafts || []), ...(conversations.past || [])].filter(Boolean);
     return `<div class="page-head ask-head"><div class="grow"><h1>Ask</h1><p class="sub">${guidance}</p></div><button type="button" class="btn btn-primary" data-act="flow-window-open" data-tab="conversations">${icon("ask", context.C.primary, 16)}Open conversation</button></div>
       <div class="ask-home">

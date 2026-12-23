@@ -470,7 +470,7 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
         self.assertEqual(http_client_users, {"parakeet.py"})
         self.assertEqual(socket_conn_users, set())
         self.assertEqual(socket_users, {"parakeet.py"})
-        self.assertEqual(third_party_net, {"aiortc": {"live.py"}, "edge_tts": {"edge.py"}})
+        self.assertEqual(third_party_net, {"edge_tts": {"edge.py"}})
         self.assertEqual(shell_dl_users, set())
         self.assertEqual(installer_users, set())
 

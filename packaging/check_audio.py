@@ -4,7 +4,7 @@ import io
 import av
 import numpy as np
 
-from flow import edge, live
+from flow import edge
 
 
 def check_edge():
@@ -29,20 +29,5 @@ def check_edge():
     print("Edge MP3 decoded to PCM", len(pcm), "bytes", av.__version__)
 
 
-def check_live():
-    rtc = live.Rtc(lambda message: None, lambda audio: None)
-    try:
-        wire = live.to_wire(np.full(320, .25, dtype=np.float32))
-        rtc.send(wire)
-        track = rtc._pc.getSenders()[0].track
-        frame = rtc._wait(track.recv())
-        assert frame.sample_rate == 48000
-        np.testing.assert_array_equal(frame.to_ndarray()[0], wire)
-        print("Live microphone track", frame.samples, "samples")
-    finally:
-        rtc.close()
-
-
 if __name__ == "__main__":
     check_edge()
-    check_live()

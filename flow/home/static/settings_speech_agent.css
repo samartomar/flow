@@ -106,9 +106,6 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
 @media (max-width: 700px) {
   .settings-speech-controls { justify-content: flex-start; flex-wrap: wrap; }
 }
-.settings-live-packs .settings-value,
-.settings-live-packs .settings-name { overflow-wrap: anywhere; }
-.settings-live-packs > .settings-detail { margin: 9px 0 0; }
 
 .agent-grid {
   container-type: inline-size;

@@ -12,10 +12,10 @@
       "Dictation is unavailable until a speech model is ready.";
     return `${state}, ${amount}. ${available}`;
   };
-  const scheduleProgress = (model, packs, context) => {
+  const scheduleProgress = (model, context) => {
     clearTimeout(progressTimer);
     progressTimer = 0;
-    if (!["downloading", "waiting", "loading"].includes(model.state) && !packs.some(pack => pack.state === "downloading")) return;
+    if (!["downloading", "waiting", "loading"].includes(model.state)) return;
     progressTimer = setTimeout(() => {
       if (currentSection === "speech" && context.current?.() === "settings") {
         context.run(() => context.api("settings"));
@@ -55,39 +55,13 @@
       }).join("");
   };
 
-  const livePack = (pack) => {
-    const downloading = pack.state === "downloading";
-    const installed = pack.state === "installed";
-    const failed = pack.state === "error";
-    const action = downloading ? "cancel" : installed ? "remove" : "download";
-    const label = downloading ? "Cancel" : installed ? "Remove" : failed ? "Retry" : "Download";
-    const percent = Math.max(0, Math.min(100, Math.round(Number(pack.progress) || 0)));
-    const status = downloading ? ` · ${percent}%` : installed ? " · Installed" : "";
-    const progress = downloading ? `<progress class="settings-speech-progress" aria-label="${esc(pack.title)} download" value="${percent}" max="100"></progress>` : "";
-    const error = failed ? `<span class="settings-detail" role="alert">${esc(pack.error || "Download failed")}</span>` : "";
-    return `<div class="settings-value-row"><span class="settings-name">${esc(pack.title)}` +
-      `<span class="settings-detail" role="status">${esc(pack.size)}${status}</span></span>` +
-      `<span class="settings-value">${esc(pack.description)}${progress}${error}</span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="ask-live-model" data-pack="${esc(pack.id)}" ` +
-      `data-action="${action}" data-title="${esc(pack.title)}" aria-label="${label} ${esc(pack.title)}">${label}</button></div>`;
-  };
-  const liveOptions = (live) => {
-    if (!live) return "";
-    const toggle = window.FlowSettings.switchRow({name: "Ask Live", on: live.enabled, action: "ask-live-toggle",
-      value: "Show Live in Ask. Spoken drafts stay on this Mac until you send them with the dictation Enter command or the Send button."});
-    const models = live.packs?.length ? `<div class="settings-group settings-live-packs">` +
-      `<h4>Optional Live models</h4><div class="settings-rows">${live.packs.map(livePack).join("")}</div>` +
-      `<p class="settings-detail">Live works with built-in Mac voices. The first model needs about 520 MB of extra space for shared software.</p></div>` : "";
-    return `<div class="settings-rows">${toggle}</div>${models}`;
-  };
-
   const speech = {
     title: "Speech",
     leave() { clearTimeout(progressTimer); currentSection = ""; },
     render(data, context) {
       currentSection = "speech";
       const model = data.speech_model || {};
-      scheduleProgress(model, data.ask_live?.packs || [], context);
+      scheduleProgress(model, context);
       return `<div class="settings-rows settings-speech-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
         `<span class="settings-value">On ${context.HERE}. Your voice never leaves it.</span></div>` +
@@ -100,16 +74,7 @@
         }) +
         `<div class="settings-value-row"><span class="settings-name">Accuracy</span>` +
         `<span class="settings-value">Check how well Flow hears you</span>` +
-        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>` +
-        (data.hands_free_enter ? `<div class="settings-value-row">
-          <span class="settings-name">Hands-free Ask</span>
-          <span class="settings-value">Say “${esc(data.hands_free_enter)}” as a separate sentence. This follows your dictation send word.</span></div>
-          <div class="settings-value-row">
-          <label class="settings-name" for="hands-free-excerpts">Project excerpts</label>
-          <span class="settings-value">Let your agent read the selected workspace in place and include relevant files and skills in hands-free questions. Only enable for trusted projects.</span>
-          <input type="checkbox" id="hands-free-excerpts" data-settings-change="hands-free-excerpts"
-            ${data.hands_free_excerpts !== false ? "checked" : ""}></div>` : "") +
-        liveOptions(data.ask_live);
+        `<button type="button" class="btn btn-secondary sm" data-act="speech-open-dictate">Voice &amp; languages</button></div></div>`;
     },
     actions: {
       "speech-open-dictate": (_element, context) => {
@@ -122,23 +87,6 @@
           on: element.getAttribute("aria-checked") !== "true",
         }));
       },
-      "ask-live-toggle": (element, context) => {
-        const enabled = element.getAttribute("aria-checked") !== "true";
-        context.run(() => context.api("settings/ask-live", {enabled}));
-      },
-      "ask-live-model": (element, context) => {
-        const {pack, action, title} = element.dataset;
-        const apply = () => context.run(() => context.api("settings/ask-live", {pack, action}));
-        if (action === "remove") {
-          window.FlowSettings.confirm({
-            title: `Remove ${title}?`,
-            body: "This stops Live and removes the model from this Mac. You can download it again later.",
-            confirmLabel: "Remove", onConfirm: apply,
-          });
-        } else {
-          apply();
-        }
-      },
       "speech-choose": (element, context) =>
         context.run(() => context.api("settings/build", {build: element.dataset.build})),
       "speech-download": (element, context) => {
@@ -146,11 +94,6 @@
           action: element.dataset.action,
           build: element.dataset.build,
         }));
-      },
-    },
-    changes: {
-      "hands-free-excerpts": (element, context) => {
-        context.run(() => context.api("settings/ask-live", {hands_free_excerpts: element.checked}));
       },
     },
   };

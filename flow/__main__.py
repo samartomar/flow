@@ -572,11 +572,6 @@ def _make_surface_builder(
                 session.flow_window = flow_window
             else:
                 flow_window.landing = PillLanding(surface)
-            if sys.platform in ("darwin", "win32"):
-                from .ask_live import AskLive
-                if (previous := vars(session).get("ask_live")) is not None:
-                    previous.stop()
-                session.ask_live = AskLive(session, flow_window)
             attach_tk(flow_window, surface)
             home.flow_window = flow_window
             flow_window.native_notes = app_link is not None and sys.platform == "darwin"
