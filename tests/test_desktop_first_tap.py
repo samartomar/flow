@@ -8,9 +8,9 @@ from test_ui_compact import panel_pill
 from flow.session import DICTATE
 
 
-@patch("flow.ui_compact.sys.platform", "darwin")
 class FirstTap(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("flow.ui_compact.sys.platform", "darwin"))
         p = self.p = panel_pill(mode=DICTATE, armed=False)
         p.session.flow_window = Mock()
         p._open_notes = self.notes = Mock()

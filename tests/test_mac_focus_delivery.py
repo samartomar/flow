@@ -51,7 +51,7 @@ class FocusDelivery(TestCase):
         p = self.p
         p._split = True
         p.panel_flows = False
-        p.hotkeys = mock.Mock()
+        p.hotkeys = mock.Mock(hook=None)
         p.hotkeys.chord.describe.return_value = "ctrl+cmd"
         p.session.flow_window = object()
         p.session.target_app = "ChatGPT"
