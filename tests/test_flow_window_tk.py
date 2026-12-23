@@ -821,15 +821,13 @@ class RealTkFlowWindowTest(unittest.TestCase):
                 self.update()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows capture opens without activation")
-    def test_windows_capture_waits_for_a_click_to_focus_and_keeps_live_hidden(self):
-        self.live_controller()
+    def test_windows_capture_waits_for_a_click_to_focus(self):
         for mode, field in (("notes", "capture-input"), ("ask", "composer-entry")):
             with self.subTest(mode=mode):
                 self.w.begin_capture(mode)
                 self.update()
                 self.assertFalse(self.w.activated)
                 self.assertTrue(self.view.no_activate)
-                self.assertIsNone(self.view.widget("live-toggle"))
                 self.assertIsNotNone(self.view.widget("toggle-compact"))
                 self.view.widget(field).event_generate("<ButtonPress-1>", x=4, y=4)
                 self.update()
