@@ -1,0 +1,721 @@
+{
+  "model": "Abhigyan1805/hindi-voice-asr (Dratinia/whisper-small-hindi-lora) CT2 int8",
+  "threads": 8,
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 1.678,
+  "rss_before_mb": 29.1,
+  "rss_after_load_mb": 342.4,
+  "rss_load_delta_mb": 313.4,
+  "rss_after_warm_mb": 498.6,
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "forced_text": "नमस्थे, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "forced_lang": "hi",
+      "decode_ms": 2226.8,
+      "auto_text": "नमस्थे, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.036,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "forced_text": "कृतिया यह रिपोर्ट आज शाम तक सपको भेज दीजे.",
+      "forced_lang": "hi",
+      "decode_ms": 2515.8,
+      "auto_text": "कृतिया यह रिपोर्ट आज शाम तक सपको भेज दीजे.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.071,
+      "no_speech_prob": 0.021
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "forced_text": "आज मुझे ऑफ़िस से घर लौते वक्त थोड़ा देर हो जाएगी.",
+      "forced_lang": "hi",
+      "decode_ms": 2648.4,
+      "auto_text": "आज मुझे ऑफ़िस से घर लौते वक्त थोड़ा देर हो जाएगी.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.041,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "forced_text": "अगले हफ़्ते हम लोग दिली में नया प्रोजेक्त शुरू करेंगे.",
+      "forced_lang": "hi",
+      "decode_ms": 3092.8,
+      "auto_text": "अगले हफ़्ते हम लोग दिली में नया प्रोजेक्त शुरू करेंगे.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.017,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "forced_text": "मिरे पास 2500 रूपे हैं और तिकट की कीमत 300 रूपे हैं.",
+      "forced_lang": "hi",
+      "decode_ms": 2530.8,
+      "auto_text": "मिरे पास 2500 रूपे हैं और तिकट की कीमत 300 रूपे हैं.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.107,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "forced_text": "क्या, आपने मेरा पिछला संदेश पर लिया है? क्रिप्या जल्दी जवाब दें.",
+      "forced_lang": "hi",
+      "decode_ms": 3319.5,
+      "auto_text": "क्या, आपने मेरा पिछला संदेश पर लिया है? क्रिप्या जल्दी जवाब दें.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.041,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "forced_text": "पीआर मर्च करने से पहले दो कर कंटेनर रेस्टार कर दो.",
+      "forced_lang": "hi",
+      "decode_ms": 2574.7,
+      "auto_text": "पीआर मर्च करने से पहले दो कर कंटेनर रेस्टार कर दो.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.062,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "forced_text": "और उत्मिद्लुएर में पीकैसीए एएर्ड करना है और स्टिजिंग पर डिप्लॉयो करना है.",
+      "forced_lang": "hi",
+      "decode_ms": 3325.1,
+      "auto_text": "और उत्मिद्लुएर में पीकैसीए एएर्ड करना है और स्टिजिंग पर डिप्लॉयो करना है.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.141,
+      "no_speech_prob": 0.001
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "forced_text": "कल सुबह 10 बजे प्रिया के साथ मीटिंग शैर्ड्यूल कर दो।",
+      "forced_lang": "hi",
+      "decode_ms": 2678.9,
+      "auto_text": "कल सुबह 10 बजे प्रिया के साथ मीटिंग शैर्ड्यूल कर दो।",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.059,
+      "no_speech_prob": 0.001
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "forced_text": "क्यूबरनीट्स ऑपरेटर के लिए पोस्टगर्स हेल्म चौट अक्डेट करों।",
+      "forced_lang": "hi",
+      "decode_ms": 3705.9,
+      "auto_text": "क्यूबरनीट्स ऑपरेटर के लिए पोस्टगर्स हेल्म चौट अक्डेट करों।",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.083,
+      "no_speech_prob": 0.001
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "forced_text": "बग रीप्रद्योस नहीं हो रहा, प्रद्यक्षण लाग्स चेक करते हैं.",
+      "forced_lang": "hi",
+      "decode_ms": 2883.0,
+      "auto_text": "बग रीप्रद्योस नहीं हो रहा, प्रद्यक्षण लाग्स चेक करते हैं.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.094,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "forced_text": "एपी रेट लिमिट बढ़ादों और टेस्ट स्वीट रांक कर दों.",
+      "forced_lang": "hi",
+      "decode_ms": 2480.6,
+      "auto_text": "एपी रेट लिमिट बढ़ादों और टेस्ट स्वीट रांक कर दों.",
+      "auto_lang": "hi",
+      "segments": 1,
+      "avg_logprob": -0.114,
+      "no_speech_prob": 0.0
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "forced_text": "Please schedule a meeting with Priyaar on Friday at 10.30.",
+      "forced_lang": "en",
+      "decode_ms": 1499.3,
+      "auto_text": "Please schedule a meeting with Priyaar on Friday at 10.30.",
+      "auto_lang": "en",
+      "segments": 1,
+      "avg_logprob": -0.147,
+      "no_speech_prob": 0.002
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "forced_text": "Refact the Earth middle way to use PKCe instead of the implicit grant, then redeploy to staging.",
+      "forced_lang": "en",
+      "decode_ms": 1847.1,
+      "auto_text": "Refact the Earth middle way to use PKCe instead of the implicit grant, then redeploy to staging.",
+      "auto_lang": "en",
+      "segments": 1,
+      "avg_logprob": -0.257,
+      "no_speech_prob": 0.001
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "forced_text": "नमस्थे, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय करदो। क्रिप्या यह रिपोर्ट आज शाम तक सको भेज देज़ दिजे। आज मुझे ऑफ़िस से घर लौते वक्त थोरा देर हो जाएगी। अगले हफ़्ते हम लोग दिली में नया प्रोजेक्त शुरू करेंगे कृपिया यह रिपोर्ट आज शाम तक सब को भेज देजे. आज मुझे ऑफिस से घर लौते वक्त थोड़ा देर हो जाएगी.",
+      "forced_lang": "hi",
+      "decode_ms": 13749.7,
+      "auto_text": "नमस्थे, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय करदो। क्रिप्या यह रिपोर्ट आज शाम तक सको भेज देज़ दिजे। आज मुझे ऑफ़िस से घर लौते वक्त थोरा देर हो जाएगी। अगले हफ़्ते हम लोग दिली में नया प्रोजेक्त शुरू करेंगे कृपिया यह रिपोर्ट आज शाम तक सब को भेज देजे. आज मुझे ऑफिस से घर लौते वक्त थोड़ा देर हो जाएगी.",
+      "auto_lang": "hi",
+      "segments": 2,
+      "avg_logprob": -0.059,
+      "no_speech_prob": 0.003,
+      "wer": 57.0,
+      "cer": 43.45
+    }
+  ],
+  "fleurs_hi_forced_b1": {
+    "n": 80,
+    "language_arg": "hi",
+    "beam_size": 1,
+    "wer": 24.8,
+    "cer": 10.3,
+    "word_errors": 502,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 213.92,
+    "rtf": 0.2264,
+    "p50_ms": 1951.3,
+    "p95_ms": 6539.4,
+    "lang_counts": {
+      "hi": 80
+    },
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.142,
+      "p5": -0.087,
+      "p50": -0.045,
+      "p95": -0.022,
+      "min": -0.246,
+      "max": -0.017
+    },
+    "no_speech_pcts": {
+      "n": 80,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.0,
+      "p95": 0.003,
+      "min": 0.0,
+      "max": 0.013
+    }
+  },
+  "fleurs_hi_forced_b5": {
+    "n": 80,
+    "language_arg": "hi",
+    "beam_size": 5,
+    "wer": 23.96,
+    "cer": 9.82,
+    "word_errors": 485,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 342.79,
+    "rtf": 0.3627,
+    "p50_ms": 4064.7,
+    "p95_ms": 6671.7,
+    "lang_counts": {
+      "hi": 80
+    },
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.13,
+      "p5": -0.068,
+      "p50": -0.044,
+      "p95": -0.022,
+      "min": -0.25,
+      "max": -0.016
+    },
+    "no_speech_pcts": {
+      "n": 80,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.0,
+      "p95": 0.003,
+      "min": 0.0,
+      "max": 0.013
+    }
+  },
+  "mucs_hinglish_forced_b1": {
+    "n": 40,
+    "language_arg": "hi",
+    "beam_size": 1,
+    "wer": 73.81,
+    "cer": 69.04,
+    "word_errors": 417,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 57.11,
+    "rtf": 0.2251,
+    "p50_ms": 1388.8,
+    "p95_ms": 2121.0,
+    "lang_counts": {
+      "hi": 40
+    },
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 40,
+      "p1": -0.316,
+      "p5": -0.257,
+      "p50": -0.089,
+      "p95": -0.031,
+      "min": -0.346,
+      "max": -0.027
+    },
+    "no_speech_pcts": {
+      "n": 40,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.008,
+      "p95": 0.269,
+      "min": 0.0,
+      "max": 0.444
+    }
+  },
+  "mucs_hinglish_forced_b5": {
+    "n": 40,
+    "language_arg": "hi",
+    "beam_size": 5,
+    "wer": 69.91,
+    "cer": 65.31,
+    "word_errors": 395,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 134.03,
+    "rtf": 0.5283,
+    "p50_ms": 3099.5,
+    "p95_ms": 5995.4,
+    "lang_counts": {
+      "hi": 40
+    },
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 40,
+      "p1": -0.163,
+      "p5": -0.135,
+      "p50": -0.072,
+      "p95": -0.032,
+      "min": -0.172,
+      "max": -0.029
+    },
+    "no_speech_pcts": {
+      "n": 40,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.008,
+      "p95": 0.269,
+      "min": 0.0,
+      "max": 0.444
+    }
+  },
+  "edacc_auto_b1": {
+    "language_arg": "auto",
+    "beam_size": 1,
+    "wer_combined": 48.2,
+    "rtf": 0.3216,
+    "p50_ms": 1528.6,
+    "p95_ms": 3392.5,
+    "lang_counts": {
+      "en": 78,
+      "hi": 42
+    },
+    "logprob_pcts": {
+      "n": 120,
+      "p1": -1.203,
+      "p5": -0.594,
+      "p50": -0.309,
+      "p95": -0.117,
+      "min": -1.58,
+      "max": -0.053
+    },
+    "no_speech_pcts": {
+      "n": 120,
+      "p1": 0.001,
+      "p5": 0.001,
+      "p50": 0.017,
+      "p95": 0.157,
+      "min": 0.0,
+      "max": 0.392
+    },
+    "groups": {
+      "indian": {
+        "wer": 71.21,
+        "errors": 690,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.3413,
+        "lang_counts": {
+          "en": 18,
+          "hi": 42
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -0.617,
+          "p5": -0.572,
+          "p50": -0.3,
+          "p95": -0.101,
+          "min": -0.662,
+          "max": -0.053
+        },
+        "no_speech_pcts": {
+          "n": 60,
+          "p1": 0.0,
+          "p5": 0.001,
+          "p50": 0.015,
+          "p95": 0.079,
+          "min": 0.0,
+          "max": 0.214
+        }
+      },
+      "us-control": {
+        "wer": 28.7,
+        "errors": 328,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.2977,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -1.422,
+          "p5": -0.668,
+          "p50": -0.316,
+          "p95": -0.123,
+          "min": -1.58,
+          "max": -0.087
+        },
+        "no_speech_pcts": {
+          "n": 60,
+          "p1": 0.001,
+          "p5": 0.002,
+          "p50": 0.018,
+          "p95": 0.196,
+          "min": 0.001,
+          "max": 0.392
+        }
+      }
+    }
+  },
+  "edacc_en_b1": {
+    "language_arg": "en",
+    "beam_size": 1,
+    "wer_combined": 28.69,
+    "rtf": 0.1502,
+    "p50_ms": 802.6,
+    "p95_ms": 1081.9,
+    "lang_counts": {
+      "en": 120
+    },
+    "logprob_pcts": {
+      "n": 120,
+      "p1": -1.275,
+      "p5": -0.885,
+      "p50": -0.307,
+      "p95": -0.105,
+      "min": -1.58,
+      "max": -0.053
+    },
+    "no_speech_pcts": {
+      "n": 120,
+      "p1": 0.001,
+      "p5": 0.001,
+      "p50": 0.017,
+      "p95": 0.157,
+      "min": 0.0,
+      "max": 0.392
+    },
+    "groups": {
+      "indian": {
+        "wer": 28.69,
+        "errors": 278,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.1345,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -1.089,
+          "p5": -0.89,
+          "p50": -0.281,
+          "p95": -0.094,
+          "min": -1.119,
+          "max": -0.053
+        },
+        "no_speech_pcts": {
+          "n": 60,
+          "p1": 0.0,
+          "p5": 0.001,
+          "p50": 0.015,
+          "p95": 0.079,
+          "min": 0.0,
+          "max": 0.214
+        }
+      },
+      "us-control": {
+        "wer": 28.7,
+        "errors": 328,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.1692,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -1.422,
+          "p5": -0.668,
+          "p50": -0.316,
+          "p95": -0.123,
+          "min": -1.58,
+          "max": -0.087
+        },
+        "no_speech_pcts": {
+          "n": 60,
+          "p1": 0.001,
+          "p5": 0.002,
+          "p50": 0.018,
+          "p95": 0.196,
+          "min": 0.001,
+          "max": 0.392
+        }
+      }
+    }
+  },
+  "silence_hi_b1": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना और प्रणाँचना �",
+      "avg_logprob": -0.155,
+      "no_speech_prob": 0.88
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "प्रणाँच्छीय बादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादाव",
+      "avg_logprob": -0.167,
+      "no_speech_prob": 0.905
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "प्रणाँच्छीय ज़्यादा पर बादापर पर बादापर पर बादापर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर पर �",
+      "avg_logprob": -0.245,
+      "no_speech_prob": 0.922
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "प्रम्बवादावादावादावादादावादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादादा�",
+      "avg_logprob": -0.144,
+      "no_speech_prob": 0.852
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "“प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्बाँ प्रोपन्�",
+      "avg_logprob": -0.14,
+      "no_speech_prob": 0.719
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "प्रणाँच्छीय बादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादावापादाव",
+      "avg_logprob": -0.176,
+      "no_speech_prob": 0.907
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "प्रणाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचाँचा",
+      "avg_logprob": -0.262,
+      "no_speech_prob": 0.791
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "प्रणवाल और प्रणाँप्रणाँ और प्रणाँप्रणाँ और प्रणाँप्रणाँप्रणाँ और प्रणाँप्रणाँप्रणाँप्रणाँप्रणाँ और प्रणाँप्रणाँप्रणाँ और प्रणाँप्रणाँप्रणाँप्रणाँ और प्रणाँप्रणाँ औ",
+      "avg_logprob": -0.201,
+      "no_speech_prob": 0.827
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "प्रिफ़ैक्टर दे ओ ऑफ मिडल वेर ची युज़ पीकेसीई अज़े बाद इनपिसिट ग्रेट, दे रेडिप्लॉए चु स्टेज़ें.",
+      "avg_logprob": -0.238,
+      "no_speech_prob": 0.008
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "प्रफ़ैट्कर्वी ओ, और पमिटल प्रेर्ट यु स्वी-केसी यह इस्सेद अब द्वी अंपुसिट प्रैट, दें बी दौज विस्टेस्ट डेज़ें.",
+      "avg_logprob": -0.402,
+      "no_speech_prob": 0.116
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "प्रिपैक्टर्डी ओ, और पमिटलप्वेह टिए युस पीकेसीई इस्टेद ओ दे इंपिलिसिट प्रैड, ते रेन्प्रिडिप्प्लॉज़ स्टेज़ें.",
+      "avg_logprob": -0.328,
+      "no_speech_prob": 0.029
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "द कबनिटीज़ ऑफ़ रिटर फ़ोस्कर्स निक सनब्टेकेड हल्क चाक पिकोप्रिय रिड़। प्रिब्ज़ द फ़ुल रिकबस्ट।",
+      "avg_logprob": -0.315,
+      "no_speech_prob": 0.046
+    }
+  ],
+  "prefix_gate_hi": {
+    "beams_1": {
+      "budget_s": 1.5,
+      "rows": [
+        {
+          "secs": 2,
+          "median_ms": 928.1,
+          "max_ms": 946.1,
+          "pass_1_5s": true
+        },
+        {
+          "secs": 5,
+          "median_ms": 1445.3,
+          "max_ms": 1486.2,
+          "pass_1_5s": true
+        },
+        {
+          "secs": 10,
+          "median_ms": 2151.2,
+          "max_ms": 2237.1,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 15,
+          "median_ms": 3007.6,
+          "max_ms": 3061.5,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 20,
+          "median_ms": 2961.9,
+          "max_ms": 3125.9,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 28,
+          "median_ms": 2924.7,
+          "max_ms": 3081.7,
+          "pass_1_5s": false
+        }
+      ],
+      "longest_pass_s": 5
+    },
+    "beams_5": {
+      "budget_s": 1.5,
+      "rows": [
+        {
+          "secs": 2,
+          "median_ms": 1429.0,
+          "max_ms": 1438.3,
+          "pass_1_5s": true
+        },
+        {
+          "secs": 5,
+          "median_ms": 2860.3,
+          "max_ms": 2884.7,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 10,
+          "median_ms": 5709.3,
+          "max_ms": 5841.1,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 15,
+          "median_ms": 8481.8,
+          "max_ms": 8574.0,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 20,
+          "median_ms": 8243.8,
+          "max_ms": 8293.2,
+          "pass_1_5s": false
+        },
+        {
+          "secs": 28,
+          "median_ms": 8135.9,
+          "max_ms": 8147.1,
+          "pass_1_5s": false
+        }
+      ],
+      "longest_pass_s": 2
+    }
+  },
+  "rss_peak_mb": 677.1
+}

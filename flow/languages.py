@@ -14,4 +14,4 @@ CHOICES = (
 CODES = tuple(code for code, _name in CHOICES)
 NARROWS_DETECTION = False
 NARROWING_NOTE = "Your answer is saved, but it doesn't narrow detection yet."
-UNSUPPORTED_NOTE = "Hindi and Hinglish speech isn't supported. English with an Indian accent is."
+UNSUPPORTED_NOTE = "For Hindi speech, choose English & Hindi (Qwen3) or Hindi (Koyal) in Settings → Speech."

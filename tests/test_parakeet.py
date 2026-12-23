@@ -462,8 +462,12 @@ class TestTheShippedTables(unittest.TestCase):
     def test_the_variant_names_are_the_catalog_names_and_the_choices_include_auto(self):
         self.assertEqual(parakeet.VARIANTS["fp32"].name, "parakeet-tdt-0.6b-v3")
         self.assertEqual(parakeet.VARIANTS["int8"].name, "parakeet-tdt-0.6b-v3-int8")
-        self.assertEqual(parakeet.VARIANT_CHOICES, ("auto", "fp32", "int8", "gpu", "v2-int8", "v2-gpu"))
+        self.assertEqual(parakeet.VARIANT_CHOICES, (
+            "auto", "fp32", "int8", "gpu", "v2-int8", "v2-gpu", "koyal-hi-int8", "qwen3-0.6b",
+        ))
         self.assertEqual(parakeet.VARIANTS["gpu"].name, "parakeet-tdt-0.6b-v3-gpu")
+        self.assertEqual(parakeet.VARIANTS["koyal-hi-int8"].name, "koyal-hi-120m-1.0-int8")
+        self.assertEqual(parakeet.VARIANTS["qwen3-0.6b"].name, "qwen3-asr-0.6b-q8_0")
 
     def test_english_falls_back_to_english_cpu_without_a_qualified_gpu(self):
         for backend in ("cuda", "metal", "vulkan", ""):

@@ -23,7 +23,9 @@ PK8 = "parakeet-tdt-0.6b-v3-int8"
 PKG = "parakeet-tdt-0.6b-v3-gpu"
 PKV2 = "parakeet-tdt-0.6b-v2-int8"
 PKV2G = "parakeet-tdt-0.6b-v2-gpu"
-PARAKEET_ROWS = (PK, PK8, PKG, PKV2, PKV2G)
+KOYAL = "koyal-hi-120m-1.0-int8"
+QWEN3 = "qwen3-asr-0.6b-q8_0"
+PARAKEET_ROWS = (PK, PK8, PKG, PKV2, PKV2G, KOYAL, QWEN3)
 
 
 class _Case(unittest.TestCase):
@@ -75,8 +77,11 @@ class TestThePayload(_Case):
         self.assertEqual(engines["parakeet"]["threads"], parakeet.default_threads())
 
     def test_without_the_runtime_parakeet_is_unavailable_and_says_how_to_get_it(self):
+        from flow import transcribe_runtime
+
         self.state["runtime"] = (False, "no")
-        entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
+        with mock.patch.object(transcribe_runtime, "platform_runtime", return_value=(None, "no runtime")):
+            entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertFalse(entry["available"])
         self.assertIn("uv sync", entry["why"])
 
@@ -91,7 +96,7 @@ class TestThePayload(_Case):
         self.assertEqual(row["speed_basis"], "CPU")
         self.assertNotIn("blind", row)  # no catalog row is marked blind any more
         self.assertEqual(row["size"], parakeet.VARIANTS["fp32"].bytes)  # the download, until here
-        self.assertEqual({n for n, r in rows.items() if r["speed_basis"]}, {PK, PK8, PKV2})  # the GPU row has none
+        self.assertEqual({n for n, r in rows.items() if r["speed_basis"]}, {PK, PK8, PKV2, KOYAL, QWEN3})
 
     def test_a_row_whose_runtime_is_missing_is_not_offered_for_download(self):
         self.assertEqual({r["name"]: r for r in self.page()["models"]}[PK]["blocked"], "")
@@ -317,7 +322,9 @@ class TestTheTwoBuilds(_Case):
         self.assertEqual(entry["variant"], "v2-int8")
         self.assertEqual([(v["key"], v["label"], v["installed"]) for v in entry["variants"]],
                          [("fp32", "Accurate", True), ("int8", "Light", True), ("gpu", "GPU", False),
-                          ("v2-int8", "English v2", True), ("v2-gpu", "English v2 GPU", False)])
+                          ("v2-int8", "English v2", True), ("v2-gpu", "English v2 GPU", False),
+                          ("koyal-hi-int8", "Hindi (Koyal)", False),
+                          ("qwen3-0.6b", "English & Hindi (Qwen3)", False)])
 
     def test_a_downloaded_build_switches_and_is_remembered(self):
         status, body = self.h.call("POST", "/api/models/engine",
@@ -605,8 +612,11 @@ class TestTheGpuRow(_Case):
         self.assertTrue(entry["available"])  # so Parakeet is not greyed out
 
     def test_parakeet_is_unavailable_only_when_no_build_can_run(self):
+        from flow import transcribe_runtime
+
         self.state["runtime"] = (False, "no")
-        entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
+        with mock.patch.object(transcribe_runtime, "platform_runtime", return_value=(None, "no runtime")):
+            entry = {e["id"]: e for e in self.page()["engines"]}["parakeet"]
         self.assertFalse(entry["available"])
         self.assertIn("uv sync", entry["why"])
         variants = {v["key"]: v for v in entry["variants"]}

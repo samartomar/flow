@@ -906,8 +906,11 @@ class Api:
         def describe(key):
             variant = parakeet.VARIANTS[key]
             size = parakeet.download_size(key)
+            label = variant.label or ("English only" if variant.english_only else "Multilingual")
             return {"key": key, "language": variant.language,
-                    "label": "English only" if variant.english_only else "Multilingual",
+                    "label": label,
+                    "hint": variant.hint,
+                    "family": variant.family,
                     "english_only": variant.english_only,
                     "precision": variant.precision, "size_text": human(size),
                     "installed": parakeet.model_present(key)}

@@ -552,8 +552,11 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         session.warm.assert_not_called()
 
     def test_vulkan_uses_cpu_for_english_and_gpu_for_multilingual(self):
+        from flow import parakeet
+
+        extras = tuple(k for k in parakeet.OPT_IN_BUILDS if not parakeet.missing_runtime(k))
         _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
-        self.assertEqual(session.home.build_choices, ("v2-int8", "gpu"))
+        self.assertEqual(session.home.build_choices, ("v2-int8", "gpu", *extras))
 
     def test_offline_restart_after_cpu_recovery_keeps_both_cached_languages(self):
         from flow import parakeet
@@ -563,8 +566,9 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__):
             _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
                                         builds=("int8", "v2-int8"), backend="cuda")
+        extras = tuple(k for k in parakeet.OPT_IN_BUILDS if not parakeet.missing_runtime(k))
         self.assertEqual(session.home.default_build, "int8")
-        self.assertEqual(session.home.build_choices, ("v2-int8", "int8"))
+        self.assertEqual(session.home.build_choices, ("v2-int8", "int8", *extras))
 
     def test_restart_respects_the_saved_multilingual_build(self):
         _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
