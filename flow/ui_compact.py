@@ -160,7 +160,7 @@ SPLIT_CLOSE_SEC = 0.300
 SPLIT_W = PILL_W
 # Centres relative to the first visible capsule, shared by the icons and tooltip.
 MAC_CONTROL_X = {DICTATE: 15, "pin": 35, "draft": 35, CONVERSE: 73,
-                 f"{CONVERSE}-menu": 103, "notes": 133, "desktop": 174}
+                 f"{CONVERSE}-menu": 103, "notes": 133}
 MAC_PILL_FILL = "#080808"
 MAC_PILL_INK = "#FAFAFA"
 IDLE_W, IDLE_H = 40, 8
@@ -1151,6 +1151,7 @@ class CompactPill(tk.Tk):
     #: for `_draw`, which reads `pinned` on every frame.
     pinned = 0
     pinned_pid = 0
+    _pin_editor = None
     pinned_name = ""
     #: While pinned, the last window in front that was neither Flow's nor the
     #: taskbar — the one you are reading in, which `paste_target` stops
@@ -3636,26 +3637,16 @@ class CompactPill(tk.Tk):
         return (ox + PRIMARY_MARK_X, self._capsule_off,
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
 
-    def _desktop_surface(self):
-        return vars(self.session).get("desktop_eye") if self._mac_workspace() else None
-
     def _group_inset(self):
-        # Centre the two remaining groups when Desktop is unavailable.
-        eye = self._desktop_surface()
-        if not eye or (eye.ready and getattr(eye, "enabled", eye.available)
-                       and eye.binary and eye.native_enabled):
-            return 0
-        return (SPLIT_W - 150) // 2
+        # Centre the two Mac capsule groups inside the split pill shell.
+        return (SPLIT_W - 150) // 2 if self._mac_workspace() else 0
 
     def _split_rects(self):
-        if self._desktop_surface():
+        if self._mac_workspace():
             dx = self._group_inset()
-            groups = ((DICTATE, (dx, 0, dx + 50, PILL_H), None),
-                      (CONVERSE, (dx + 56, 0, dx + 150, PILL_H), (dx + 89, 0, dx + 117, PILL_H)))
-            if dx:
-                return groups
-            return groups + (("desktop", (156, 0, 192, PILL_H), None),)
-        return MAC_SPLIT_RECTS if self._mac_workspace() else SPLIT_RECTS
+            return ((DICTATE, (dx, 0, dx + 50, PILL_H), None),
+                    (CONVERSE, (dx + 56, 0, dx + 150, PILL_H), (dx + 89, 0, dx + 117, PILL_H)))
+        return SPLIT_RECTS
 
     def _on_hover(self, e=None) -> None:
         if e is None:
@@ -3691,11 +3682,9 @@ class CompactPill(tk.Tk):
             return ()
         app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
-        if part == "desktop":
-            return ("Open DeskDive",)
         if part == "notes":
             return ("Open Notes",)
-        if part == f"{CONVERSE}-menu" and self._desktop_surface():
+        if part == f"{CONVERSE}-menu" and self._mac_workspace():
             return ("Menu",)
         if part == "draft":
             return (f"{name} holds a draft until you send it",)
@@ -3729,10 +3718,10 @@ class CompactPill(tk.Tk):
         part = self._hover_part
         centre = (rects[0][1][0] + rects[0][1][2]) / 2
         if part == "pin" and (self._compact_meter_visible() or (
-                not self._desktop_surface() and not self.lite)):
+                not self._mac_workspace() and not self.lite)):
             mark = self._primary_mark_rect()
             centre = (mark[0] + mark[2]) / 2 - self._row_x()
-        elif self._desktop_surface():
+        elif self._mac_workspace():
             centre = rects[0][1][0] + MAC_CONTROL_X.get(part, 25)
         else:
             for mode, rect, _ in rects:
@@ -3758,7 +3747,7 @@ class CompactPill(tk.Tk):
                                   self.design(e.x), self.design(e.y)):
             if self._drafting is not None:
                 return "draft"
-            if self._desktop_surface() or self._recording() or self.pinned or self._hover_part in (DICTATE, "pin"):
+            if self._mac_workspace() or self._recording() or self.pinned or self._hover_part in (DICTATE, "pin"):
                 return "pin"
         x = self.design(e.x) - self._row_x()
         y = self.design(e.y) - self._capsule_off
@@ -3776,24 +3765,24 @@ class CompactPill(tk.Tk):
             if chevron is not None and _hit(chevron, x, y):
                 return f"{mode}-menu"
             if _hit(rect, x, y):
-                if mode == CONVERSE and self._desktop_surface() and x >= chevron[2]:
+                if mode == CONVERSE and self._mac_workspace() and x >= chevron[2]:
                     return "notes"
                 return mode
         return ""
 
     def _capsule_menu_origin(self, mode: str, menu_w: int, menu_h: int) -> tuple[int, int]:
         # The grouped Mac pill opens the style chooser from the central menu.
-        anchor = CONVERSE if mode == DICTATE and self._desktop_surface() else mode
+        anchor = CONVERSE if mode == DICTATE and self._mac_workspace() else mode
         _, rect, chevron = next(row for row in self._split_rects() if row[0] == anchor)
         left_edge, _, right_edge, _ = chevron or rect
         centre = self._row_x() + (left_edge + right_edge) / 2
         left, top, right, bottom = self.work
         dw, dh = self.dev(menu_w), self.dev(menu_h)
         x = round(self._shell_xy[0] + self.dev(centre))
-        if self._desktop_surface():
+        if self._mac_workspace():
             x -= dw // 2
         y = round(self._capsule_y - dh - self.dev(12))
-        if self._desktop_surface() and y < top:
+        if self._mac_workspace() and y < top:
             y = self._capsule_y + self.dev(PILL_H + 12)
         return (max(left, min(x, right - dw)), max(top, min(y, bottom - dh)))
 
@@ -3838,7 +3827,7 @@ class CompactPill(tk.Tk):
         # The menu takes the place of the chevron tooltip.
         self._split_open_at = None
         self._set_split(False)
-        root = mode == CONVERSE and self._desktop_surface() and not section
+        root = mode == CONVERSE and self._mac_workspace() and not section
         menu = vars(self).get("_menu") if root else None
         if menu is None:
             menu = self._pill_menu()
@@ -4062,6 +4051,38 @@ class CompactPill(tk.Tk):
         self._restore_click_mode()
         self._show_cancelled()
 
+    _pill_down = None
+    _pill_origin = None
+
+    def _track_pill_tap(self, down, pos, hit):
+        """Recover a complete Mac tap lost by Tk during a hover resize.
+
+        Require a prior button-up, a single target and two verified edges.
+        A real Tk press always wins, even when queued behind this frame.
+        """
+        was, self._pill_down = self._pill_down, down
+        if down is None or not hit or self._press_at is not None:
+            self._pill_origin = None
+            return
+        if was is False and down:
+            self._pill_origin = (hit, pos, time.perf_counter())
+        origin = self._pill_origin
+        if origin is None:
+            return
+        target, start, pressed = origin
+        if (hit != target or time.perf_counter() - pressed >= PILL_HOLD_SEC
+                or max(abs(x - y) for x, y in zip(start, pos)) > PILL_DRAG_SLOP * self.k):
+            self._pill_origin = None
+        elif was and not down:
+            def recover():
+                if self._pill_origin is not origin:
+                    return
+                self._pill_origin = None
+                if self._press_at is None and not vars(self).get("_active_pill_menu"):
+                    self._mac_trace_press("recovered")
+                    self._dispatch_split_tap(target)
+            self.after_idle(recover)
+
     def _pump_split(self) -> None:
         # Tk can miss both Enter and Leave when a nonactivating panel
         # resizes. Check the actual bar before expanding, never its hidden row.
@@ -4090,6 +4111,19 @@ class CompactPill(tk.Tk):
                     self._on_enter(event)
             elif self._hovering and not inside:
                 self._on_leave()
+            if self._mac_workspace():
+                # Hover may have resized the window. Use the current geometry
+                # and the same hit test as a normal press, including Stop.
+                down, hit = None, ""
+                if inside and not self._idle_bar() and not vars(self).get("_active_pill_menu"):
+                    event.x, event.y = px - self.winfo_rootx(), py - self.winfo_rooty()
+                    hit = self._split_hit(event)
+                    if hit:
+                        from .ui import mac_pill_button
+                        down = mac_pill_button(self)
+                        if down != self._pill_down and down is not None:
+                            down = mac_pill_button(self, verify_window=True)
+                self._track_pill_tap(down, (px, py), hit)
         now = time.perf_counter()
         if self._split_open_at is not None and now >= self._split_open_at:
             self._split_open_at = None
@@ -4493,6 +4527,7 @@ class CompactPill(tk.Tk):
         old constant fell inside the band, so a press on the footer chips was
         read as a press on a capsule and started a hold instead of copying.
         """
+        self._pill_origin = None
         previous, self._focus_before_click = self._focus_before_click, None
         self._split_press = ""
         self._press_at = None
@@ -4611,6 +4646,25 @@ class CompactPill(tk.Tk):
         # `FocusOut`, so the press that starts this drag has already
         # dismissed it.
 
+    def _dispatch_split_tap(self, hit):
+        if hit == "recording":
+            if self._handsfree:
+                self._handsfree_off()
+            elif self._click_utterance:
+                self._talk_end(send=True)
+        elif hit.endswith("-menu"):
+            self._open_capsule_menu(hit[:-5])
+        elif hit == CONVERSE and self._mac_workspace():
+            self._open_library("conversation")
+        elif hit == "notes":
+            self._open_notes()
+        elif hit == "pin":
+            self._toggle_pin()
+        elif hit == "draft":
+            self._show_draft()
+        else:
+            self._activate_capsule(hit)
+
     def _on_release(self, e=None) -> None:
         """The button coming up: a hold ends the talk, anything else is a tap.
 
@@ -4628,27 +4682,7 @@ class CompactPill(tk.Tk):
             self._press_moved = False
             if moved:
                 return
-            if hit == "recording":
-                if self._handsfree:
-                    self._handsfree_off()
-                elif self._click_utterance:
-                    self._talk_end(send=True)
-            elif hit.endswith("-menu"):
-                self._open_capsule_menu(hit[:-5])
-            elif hit == "desktop":
-                eye = self._desktop_surface()
-                if eye:
-                    eye.open_desktop(self._say)
-            elif hit == CONVERSE and self._desktop_surface():
-                self._open_library("conversation")
-            elif hit == "notes":
-                self._open_notes()
-            elif hit == "pin":
-                self._toggle_pin()
-            elif hit == "draft":
-                self._show_draft()
-            else:
-                self._activate_capsule(hit)
+            self._dispatch_split_tap(hit)
             return
         if self._press_at is None:
             return
@@ -4668,7 +4702,7 @@ class CompactPill(tk.Tk):
         It cycled Type, Refine, Ask - so a click that missed the pin, or was meant to
         start a drag, left the next dictation going to a cloud CLI instead of onto the
         page, with a change of hue as the only sign. With keys to hold there is nothing
-        a tap needs to do, so it says what the keys are. Without them - Lite, or
+        a tap needs to do in the Mac workspace. Without them - Lite, or
         `--no-hotkeys` - the pill is the only way to choose, and a tap still cycles.
         The mode key and the menu choose a mode on purpose and are unchanged.
         """
@@ -4682,7 +4716,9 @@ class CompactPill(tk.Tk):
             self._show_job(waiting[0])
         elif self.panel_flows or not self._keys_line():
             self._cycle_mode()
-        else:
+        elif not self._mac_workspace():
+            # A miss between the Mac capsules also reaches _tap. Only the
+            # explicit menu choice may change how future dictations land.
             self._toggle_landing()
 
     def _keys_line(self) -> str:
@@ -4724,6 +4760,11 @@ class CompactPill(tk.Tk):
             self._say("click the window to pin first, then the pin")
             return
         app = getattr(self.session, "target_app", "") or ""
+        if sys.platform == "darwin":
+            from .windows_mac import pin_editor
+            hwnd = self._pin_document(hwnd)
+            self._pin_editor = pin_editor(hwnd)
+            self.paste_target = hwnd
         self.pinned, self.pinned_pid = hwnd, window_pid(hwnd)
         self._pin_lost_during_capture = False
         self._last_front = hwnd  # the window you were in, not one from an older pin
@@ -4739,15 +4780,23 @@ class CompactPill(tk.Tk):
         """Let the pin go, and say why when there is something to say."""
         self._pin_lost_during_capture = closed and (
             self._handsfree or self._press_talking or self._send_pending)
+        self._pin_editor = None
         self.pinned, self.pinned_pid, self.pinned_name = 0, 0, ""
         if why:
             self._say(why)
+
+    @staticmethod
+    def _pin_document(hwnd):
+        if sys.platform == "darwin" and hwnd:
+            from .windows_mac import document_id
+            return document_id(hwnd)
+        return hwnd
 
     def _pinned_away(self, window) -> bool:
         """Whether `window` is the pinned one and you are somewhere else, so
         that what you type and click cannot have reached it."""
         return (bool(self.pinned) and window == self.pinned
-                and foreground_hwnd() != self.pinned)
+                and self._pin_document(foreground_hwnd()) != self.pinned)
 
     def _hand(self, text: str, window, **extra) -> str:
         """`on_send`, by way of the pinned window when the paste is aimed at it.
@@ -4774,7 +4823,12 @@ class CompactPill(tk.Tk):
             name = self.pinned_name
             self._unpin(closed=True)
             return f"{verb}: {name} closed - the pin let it go"
-        back = foreground_hwnd()
+        if self._pin_editor and not extra:
+            from .windows_mac import on_current_space
+
+            if not on_current_space(pinned) and self._pin_editor.insert(landing.strip_unsafe_controls(text)):
+                return ""
+        back = self._pin_document(foreground_hwnd())
         home = False
         if sys.platform == "darwin" and not self.lite:
             from .windows_mac import front_surface
@@ -4787,10 +4841,19 @@ class CompactPill(tk.Tk):
                 return f"{verb}: {_OS} would not switch to {self.pinned_name}"
             return (f"{verb}: {_OS} would not switch to {self.pinned_name}"
                     " - click it, then Paste last")
+        if sys.platform == "darwin":
+            # AXFrontmost can report success before the Space has changed.
+            deadline = time.monotonic() + 1.2
+            window = foreground_hwnd()
+            while self._pin_document(window) != pinned:
+                if time.monotonic() >= deadline:
+                    return f"{verb}: macOS would not switch to {self.pinned_name}"
+                time.sleep(0.025)
+                window = foreground_hwnd()
         keys_sent = False
         try:
             if not self.lite and not extra.get("remove"):
-                refusal = landing.check(self._target_landing_probe(), pinned)
+                refusal = landing.check(self._target_landing_probe(), window)
                 if refusal:
                     _copy_to_clipboard(self, text)
                     self._hand_copied = True
@@ -4817,7 +4880,7 @@ class CompactPill(tk.Tk):
     def _finish_pin_restore(self, back, pinned) -> None:
         # Only while the pinned window still has it: one you picked
         # while the keys were landing is newer than where you were.
-        if foreground_hwnd() == pinned:
+        if self._pin_document(foreground_hwnd()) == pinned:
             bring_forward(back)
 
     @staticmethod
@@ -4847,7 +4910,7 @@ class CompactPill(tk.Tk):
         m.add_command(label="Paste last", accelerator=self._shortcut_hint("paste_last"),
                       command=lambda: self.after(60, self._paste_last),
                       state="normal" if isinstance(last, str) and last else "disabled")
-        if self._desktop_surface():
+        if self._mac_workspace():
             from . import pill_menu
             m.add_command(label=pill_menu.NEXT_STYLE, command=lambda: self._open_capsule_menu(DICTATE))
             m.add_command(label="Transforms…", command=self._open_transforms)
@@ -4856,7 +4919,6 @@ class CompactPill(tk.Tk):
             m.add_command(label=pill_menu.PILL_OPTIONS, command=lambda: self._open_capsule_menu(CONVERSE, section="pill"))
             m.add_separator()
             m.add_command(label="Open Flow", command=self._open_home)
-            m.add_command(label=pill_menu.DESKDIVE_SETUP, command=lambda: self._open_home("settings/agent"))
             m.add_command(label="Settings…", command=lambda: self._open_home("settings"))
             m.add_command(label="Quit Flow", accelerator=self._shortcut_hint("quit"),
                           command=lambda: self.after_idle(self.quit_app))
@@ -5048,7 +5110,7 @@ class CompactPill(tk.Tk):
         """
         if self._menu is None or e is None:
             return
-        if self._desktop_surface():
+        if self._mac_workspace():
             self._open_capsule_menu(CONVERSE)
             return
         # Rebuilt rather than refreshed: the mode check and the workspace
@@ -7104,7 +7166,7 @@ class CompactPill(tk.Tk):
         colour = tint if self.pinned else TEXT if hovered else MUTED
         glyphs.pin(c, x + 26, y + 9, colour, slash=not self.pinned, size=16)
 
-    def _draw_desktop_groups(self, c, x, y):
+    def _draw_mac_groups(self, c, x, y):
         part = self._hover_part
         groups = self._split_rects()
         origin = x + groups[0][1][0]
@@ -7113,8 +7175,7 @@ class CompactPill(tk.Tk):
             _capsule(c, x + left, y, x + right, y + bottom, fill=MAC_PILL_FILL, outline="")
             _capsule_ring(c, x + left, y, x + right, y + bottom, ring or "#444444")
 
-        desktop = groups[-1][0] == "desktop"
-        if part in MAC_CONTROL_X and (part != "desktop" or desktop):
+        if part in MAC_CONTROL_X:
             centre = origin + MAC_CONTROL_X[part]
             radius = 11 if part in ("pin", "draft") else 14
             _capsule(c, centre - radius, y + 17 - radius, centre + radius, y + 17 + radius,
@@ -7132,15 +7193,12 @@ class CompactPill(tk.Tk):
         mid = origin + MAC_CONTROL_X[f"{CONVERSE}-menu"]
         c.create_line(mid - 4, y + 19, mid, y + 15, mid + 4, y + 19, width=1.5, fill=ink)
         glyphs.draft(c, origin + MAC_CONTROL_X["notes"] - 9, y + 8, ink, size=18)
-        if desktop:
-            from .pill_menu import deskdive_mark
-            deskdive_mark(c, origin + MAC_CONTROL_X["desktop"], y + 17)
 
     def _draw_split(self, c, *, sync_shell: bool = True) -> None:
         if sync_shell:
             self._sync_shell()
         if self._idle_bar():
-            grouped = bool(self._desktop_surface())
+            grouped = bool(self._mac_workspace())
             _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2,
                         fill=MAC_PILL_FILL if grouped else "#292932", outline="#555560")
             # Four strokes echo the app icon while keeping the idle hit area tiny.
@@ -7154,7 +7212,7 @@ class CompactPill(tk.Tk):
         if lines:
             tip_w, tip_h = self._split_tooltip_size()
             tx = self._tooltip_left(tip_w)
-            if self._desktop_surface():
+            if self._mac_workspace():
                 _capsule(c, tx, 0, tx + tip_w, tip_h, fill=MAC_PILL_FILL, outline="")
             else:
                 _round_rect(c, tx, 0, tx + tip_w, tip_h, tip_h / 2,
@@ -7168,8 +7226,8 @@ class CompactPill(tk.Tk):
         if self._recording():
             self._draw_recording(c, ox, oy)
             return
-        if self._desktop_surface():
-            self._draw_desktop_groups(c, ox, oy)
+        if self._mac_workspace():
+            self._draw_mac_groups(c, ox, oy)
             return
         for mode, rect, chevron in self._split_rects():
             x1, y1, x2, y2 = rect
@@ -8038,11 +8096,6 @@ class CompactPill(tk.Tk):
         if mode not in ("click", "always") or not callable(
                 getattr(session, "want_screen", None)):
             return None
-        desktop = vars(session).get("desktop_eye")
-        if desktop and desktop.installed:
-            if not desktop.available:
-                return None
-            return ("on" if desktop.pending or desktop.active else "off"), desktop.label
         shot = getattr(session, "screen_shot", None)
         if getattr(session, "screen_taking", False) is True:
             return "taking", "picturing..."
@@ -8085,10 +8138,6 @@ class CompactPill(tk.Tk):
         """The eye's click: picture the window you were in for the next question, or
         leave it out. "saw" is a past fact, and clicking it asks for a new picture."""
         session = self.session
-        desktop = vars(session).get("desktop_eye")
-        if desktop and desktop.installed:
-            desktop.open()
-            return
         on = (isinstance(getattr(session, "screen_shot", None), screen_mod.Shot)
               or getattr(session, "screen_taking", False) is True)
         want = getattr(session, "want_screen", None)

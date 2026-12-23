@@ -1569,13 +1569,6 @@ class ParakeetTranscriber:
         self._decode = {"heard": raw, "corrected": corrected, "word_scores": scores}
         return corrected
 
-    def desktop_text(self, audio: np.ndarray) -> str:
-        """Decode a native DeskDive clip without writing draft or correction data."""
-        with self._lock:
-            self.load()
-            raw, _, _ = self._recognise(audio)
-        return raw.strip()
-
     def _quiet_replay_empty(self, block: np.ndarray) -> bool:
         """Confirm silence at -20 dBFS peak, under the same model lock as the first pass."""
         peak = float(np.max(np.abs(block)))

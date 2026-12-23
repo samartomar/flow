@@ -162,7 +162,6 @@ class SettingsService:
                 "workspace": getattr(s, "workspace", None),
                 "agent": getattr(s, "provider", "") or "",
                 "preferences": _api.agents.preferences(s),
-                "desktop": s.desktop_eye.inline.snapshot() if vars(s).get("desktop_eye") else None,
                 "read_answers": not bool(getattr(s, "muted", True)),
             }
 
@@ -289,7 +288,6 @@ class SettingsService:
                          "device_name": getattr(hotkeys, "recorder_device_name", "")},
             "speech_model": self.api._speech_card(),
             **live_settings(self.api),
-            "desktop": live["desktop"],
             "agent": {"current": live["agent"], "preferences": live["preferences"],
                       "label": AGENT_NAMES.get(live["agent"], live["agent"] or "None"),
                       "choices": ["auto"] + [c.name for c in _api.available()]},

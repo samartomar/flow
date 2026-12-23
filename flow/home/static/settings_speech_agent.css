@@ -198,22 +198,3 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
   .agent-editor { padding-left: 0; flex-wrap: wrap; }
   .agent-editor input { flex-basis: 130px; }
 }
-
-.desktop-line {
-  display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
-  gap: 14px;
-  align-items: center;
-  padding: 12px;
-  border-top: 1px solid var(--line);
-  font: var(--text-body);
-}
-.desktop-line strong { font-weight: 500; }
-.desktop-line > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
-.desktop-line select, .desktop-line input { min-width: 0; max-width: 100%; font: inherit; color: var(--ink); background: var(--sheet); border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
-.desktop-line input { width: 84px; }
-.desktop-hint { padding: 0 12px 12px; color: var(--ink-2); font: var(--text-caption); }
-.desktop-hint[role=status] { color: var(--ink); }
-@media (max-width: 760px) {
-  .desktop-line { grid-template-columns: 1fr; gap: 6px; }
-}

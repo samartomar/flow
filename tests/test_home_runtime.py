@@ -329,9 +329,7 @@ const context = {
         self.assertNotIn('body.flow-text-size-200', mac_css)
 
         agent_js = (STATIC / "settings_speech_agent.js").read_text(encoding="utf-8")
-        self.assertIn('rel="noopener noreferrer"', agent_js)
         self.assertIn('statuses.unknown', agent_js)
-        self.assertIn('Number(d.speech_port)', agent_js)
 
         shortcuts_js = (STATIC / "settings_shortcuts.js").read_text(encoding="utf-8")
         self.assertIn('setInterval(poll, 250)', shortcuts_js)

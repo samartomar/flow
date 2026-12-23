@@ -366,5 +366,20 @@ class Group2SecureInputAndPasswordFields(unittest.TestCase):
             self.assertTrue(wm.focused_editable(77))
 
 
+class TitleBarWindows(unittest.TestCase):
+    def test_pin_keeps_the_helper_id_but_raises_the_document_under_its_controls(self):
+        windows = [win(4, 50, frame=(133, 93, 66, 20)), win(3, 50, frame=(127, 87, 586, 488)),
+                   win(2, 50, frame=(104, 64, 66, 20)), win(1, 50, frame=(98, 58, 586, 488))]
+        self.assertEqual(wm.front_window(windows, 50), 4)
+        with mock.patch.object(wm, "_windows", return_value=windows):
+            self.assertEqual(wm._document_frame(windows[2]), windows[3]["frame"])
+            self.assertEqual(wm._document_frame(windows[0]), windows[1]["frame"])
+            windows[3]["pid"] = 51
+            self.assertEqual(wm._document_frame(windows[2]), windows[2]["frame"])
+            windows[3]["pid"] = 50
+            windows[3]["frame"] = (300, 300, 586, 488)
+            self.assertEqual(wm._document_frame(windows[2]), windows[2]["frame"])
+
+
 if __name__ == "__main__":
     unittest.main()

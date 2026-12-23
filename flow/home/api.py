@@ -500,7 +500,6 @@ class Api:
             ("POST", "/api/start/done"): self.start_done,
             ("POST", "/api/start/access"): self.start_access,
             ("GET", "/api/settings"): self.settings,
-            ("POST", "/api/settings/deskdive"): self.desktop_settings,
             ("POST", "/api/settings/mic"): self.set_mic,
             ("POST", "/api/settings/mic-order"): self.set_mic_order,
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
@@ -797,7 +796,6 @@ class Api:
                 "model": agents.config(s)["model"],
                 "models": list(getattr(profile, "cli_models", ()) or ()),
                 "effort": getattr(s, "cli_effort", "") or "",
-                "desktop": bool(vars(s).get("desktop_eye") and s.desktop_eye.installed),
                 "screen": getattr(s, "screen_mode", "") or SCREEN_DEFAULT,
                 "timeout": float(getattr(s, "cli_timeout", 0) or 0),
                 "ask_timeout": float(getattr(s, "ask_timeout", 0) or 0),
@@ -837,7 +835,6 @@ class Api:
                 "models": live["models"],
                 "effort": live["effort"],
                 "efforts": list(EFFORTS),
-                "desktop": live["desktop"],
                 "screen": live["screen"],
                 "screens": list(SCREEN_MODES),
                 "ask_timeout": live["ask_timeout"],
@@ -1037,17 +1034,6 @@ class Api:
             return self._call_mutating(lambda: agents.update(self.session, body))
         except ValueError as exc:
             raise ApiError(str(exc)) from exc
-
-    def desktop_settings(self, body):
-        def change():
-            eye = vars(self.session).get("desktop_eye")
-            if not eye:
-                raise ApiError("DeskDive is unavailable on this device.")
-            try:
-                return eye.inline.change(body)
-            except ValueError as exc:
-                raise ApiError(str(exc)) from exc
-        return self._call_mutating(change)
 
     def agent(self, body: dict) -> dict:
         s = self.session

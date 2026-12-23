@@ -151,12 +151,16 @@ class WindowRouting(unittest.TestCase):
         p.on_send = mock.Mock(return_value="")
         calls = []
         p.landing_probe = lambda target: calls.append(("probe", target))
+        fg = {"hwnd": 11}
+        def activate(target):
+            calls.append(("activate", target))
+            fg["hwnd"] = target
+            return True
         with mock.patch("flow.windows_mac.front_surface", return_value="core"), \
-                mock.patch("flow.ui_compact.foreground_hwnd", return_value=11), \
+                mock.patch("flow.ui_compact.foreground_hwnd", side_effect=lambda: fg["hwnd"]), \
                 mock.patch("flow.ui_compact.owned_by_flow", return_value=True), \
                 mock.patch("flow.ui_compact.window_alive", return_value=True), \
-                mock.patch("flow.ui_compact.bring_forward",
-                           side_effect=lambda target: calls.append(("activate", target)) or True):
+                mock.patch("flow.ui_compact.bring_forward", side_effect=activate):
             p.deliver_to("edited", 10)
         self.assertEqual(calls, [("activate", 10), ("probe", 10)])
         p.on_send.assert_called_once_with("edited", 10)

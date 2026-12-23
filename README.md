@@ -123,9 +123,6 @@ the terminal rather than Flow.
 There's no Mac download yet: Flow.app is built on your Mac from this checkout. Run from
 a terminal, there is no menu-bar icon: right-click the pill for Open Flow and Quit Flow.
 
-For optional screen sharing in Ask and desktop control with local AI, see the
-[DeskDive setup guide](docs/deskdive.md).
-
 ### Linux
 
 Flow Lite on Linux is still in progress: the same recognition, corrections and agent

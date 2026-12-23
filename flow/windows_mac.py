@@ -90,6 +90,10 @@ def _load():
         (ax.AXUIElementGetPid, c_int, [c_void_p, POINTER(c_int)]),
         (ax.AXUIElementSetMessagingTimeout, c_int, [c_void_p, ctypes.c_float]),
     ]
+    # Optional on macOS. Two full-screen windows can have identical frames.
+    number = getattr(ax, "_AXUIElementGetWindow", None)
+    if number is not None:
+        sig.append((number, c_int, [c_void_p, POINTER(c_uint32)]))
     for fn, res, args in sig:
         fn.restype, fn.argtypes = res, args
     return cf, cg, ax
@@ -451,6 +455,49 @@ def _ax_frame(win) -> tuple[float, float, float, float] | None:
                 _lib()[0].CFRelease(v)
 
 
+def _document(window):
+    """Resolve temporary traffic lights and full-screen toolbar to the document."""
+    x, y, width, height = window["frame"]
+    controls = 48 <= width <= 100 and 14 <= height <= 32
+    if window.get("layer") != 0 or not (controls or (width > 100 and 0 < height <= 40)):
+        return window
+    rows = iter(_windows(_ON_SCREEN | _NO_DESKTOP))
+    for row in rows:
+        if row["number"] == window["number"]:
+            if row != window:
+                return window
+            break
+    for row in rows:
+        if not _ordinary(row):
+            continue
+        left, top, w, h = row["frame"]
+        if row["pid"] != window["pid"]:
+            break
+        if controls:
+            if not (0 <= x - left <= 16 and -40 <= y - top <= 16 and w >= width + x - left):
+                break
+            if w > 100 and h <= 40:
+                controls = False
+                x, y, width, height = row["frame"]
+                continue
+        elif (x, y, width) != (left, top, w):
+            break
+        if h > 2 * height:
+            return row
+        break
+    return window
+
+
+def document_id(wid):
+    """Keep this number for the pin. The paste helper still expects the raw front ID."""
+    window = _info(wid) if wid else None
+    return _document(window)["number"] if window else wid
+
+
+def _document_frame(window):
+    return _document(window)["frame"]
+
+
 def _ax_window(wid):
     """`(app element, window element)` for window number `wid`, matched by frame; the
     caller releases both. None without Accessibility or a match."""
@@ -460,6 +507,8 @@ def _ax_window(wid):
     w = _info(wid)
     if w is None:
         return None
+    document = _document(w)
+    frame = document["frame"]
     cf, _cg, ax = lib
     app = ax.AXUIElementCreateApplication(w["pid"])
     if not app:
@@ -473,8 +522,15 @@ def _ax_window(wid):
                 for i in range(cf.CFArrayGetCount(windows)):
                     win = cf.CFArrayGetValueAtIndex(windows, i)
                     ax.AXUIElementSetMessagingTimeout(win, AX_TIMEOUT_SEC)
+                    number = getattr(ax, "_AXUIElementGetWindow", None)
+                    wid_out = c_uint32()
+                    if number and number(win, byref(wid_out)) == 0 and wid_out.value:
+                        if wid_out.value == document["number"]:
+                            found = cf.CFRetain(win)
+                            break
+                        continue
                     f = _ax_frame(win)
-                    if f and all(abs(a - b) <= _FRAME_SLACK for a, b in zip(f, w["frame"])):
+                    if f and all(abs(a - b) <= _FRAME_SLACK for a, b in zip(f, frame)):
                         found = cf.CFRetain(win)
                         break
             finally:
@@ -846,3 +902,63 @@ def selected_text(*, allow_field=False, recent=""):
     finally:
         for ref in refs:
             cf.CFRelease(ref)
+
+
+class PinnedEditor:
+    """Retain the editor itself while its Space is hidden. Never save its contents."""
+
+    def __init__(self, cf, element, window):
+        self.cf, self.element, self.window = cf, element, window
+
+    def __del__(self):
+        self.cf.CFRelease(self.element)
+        self.cf.CFRelease(self.window)
+
+    def insert(self, text):
+        cf, el = self.cf, self.element
+        if not text or is_secure_input() or _ax_str(cf, el, "AXRole") not in {
+                "AXTextArea", "AXTextField"} or _ax_str(cf, el, "AXSubrole") == "AXSecureTextField":
+            return False
+        window = _ax_copy(el, "AXWindow")
+        span = _ax_copy(el, "AXSelectedTextRange")
+        replacement = cf.CFStringCreateWithCString(None, text.encode(), _UTF8)
+        try:
+            if not (window and cf.CFEqual(window, self.window) and _range(span) and replacement):
+                return False
+            return _lib()[2].AXUIElementSetAttributeValue(
+                el, _key("AXSelectedText"), replacement) == 0
+        finally:
+            for ref in (window, span, replacement):
+                if ref:
+                    cf.CFRelease(ref)
+
+
+def pin_editor(wid):
+    lib = _lib()
+    if not lib or not lib[2].AXIsProcessTrusted():
+        return None
+    cf, _, ax = lib
+    system = ax.AXUIElementCreateSystemWide()
+    if not system:
+        return None
+    try:
+        ax.AXUIElementSetMessagingTimeout(system, AX_TIMEOUT_SEC)
+        element = _ax_copy(system, "AXFocusedUIElement")
+    finally:
+        cf.CFRelease(system)
+    if not element:
+        return None
+    ax.AXUIElementSetMessagingTimeout(element, AX_TIMEOUT_SEC)
+    window = _ax_copy(element, "AXWindow")
+    number = getattr(ax, "_AXUIElementGetWindow", None)
+    actual = c_uint32()
+    if window and number and number(window, byref(actual)) == 0 and actual.value == wid:
+        return PinnedEditor(cf, element, window)
+    if window:
+        cf.CFRelease(window)
+    cf.CFRelease(element)
+    return None
+
+
+def on_current_space(wid):
+    return any(row["number"] == wid for row in _windows(_ON_SCREEN | _NO_DESKTOP))

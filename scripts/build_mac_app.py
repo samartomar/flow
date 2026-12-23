@@ -53,8 +53,7 @@ CONFIG = Path.home() / ".flow" / "flow-app.json"
 BUNDLE_ID = "dev.samartomar.flow"
 #: Shown by macOS in the Microphone dialog, under "“Flow” would like to access the
 #: microphone." Says when, and that the words stay on this Mac.
-MIC_REASON = ("Flow transcribes speech on this Mac while you dictate. When enabled, "
-              "DeskDive also listens during its desktop session.")
+MIC_REASON = "Flow transcribes speech on this Mac while you dictate."
 
 
 def info_plist(version: str) -> dict:

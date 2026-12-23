@@ -86,9 +86,6 @@ packages = ["flow"]
 # this is in it, and that `flow/` still is.
 [tool.hatch.build.targets.sdist]
 exclude = [
-    # The companion executable is built and installed independently.
-    "native/deskdive/",
-    "docs/testing/freefall-splash.md",
     ".bench/",
     ".claude/",
     # A code index, and the largest single thing in the artifact by an order of
@@ -140,7 +137,6 @@ exclude = [
     "GLOSSARY.md",
     "docs/agents/",
     "docs/testing/",
-    "docs/deskdive.md",
     "docs/development.md",
     "docs/english-qualification.md",
     "docs/gpu-pascal.md",

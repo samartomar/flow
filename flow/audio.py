@@ -715,13 +715,15 @@ class SpeechGate:
         #: not the first thing the model gets to hear.
         self._preroll: deque[np.ndarray] = deque(maxlen=max(0, preroll_blocks))
 
-    def push(self, block: np.ndarray, *, hang_blocks: int | None = None) -> tuple[bool, bool]:
+    def push(self, block: np.ndarray, *, hang_blocks: int | None = None, manual: bool = False) -> tuple[bool, bool]:
         """Feed one block. A temporary pause threshold leaves the gate default intact."""
         level = rms_db(block)
         if not math.isfinite(level):
             return False, False
         self.last_level_db = level
         self.last_threshold_db = self.floor_db + self.margin_db
+        if manual:
+            self.last_threshold_db = min(self.last_threshold_db, -58.0)
         loud = level > self.last_threshold_db
 
         if not self.speaking:

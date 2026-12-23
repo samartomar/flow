@@ -265,104 +265,9 @@
   let projectPicker = false;
   let projectQuery = "";
 
-  let desktopTimer, desktopData, desktopRequest = 0, expanded = false;
-  async function desktopAction(context, action, options = {}) {
-    clearTimeout(desktopTimer);
-    if (!inSettings(context)) return;
-    const request = ++desktopRequest;
-    const result = await context.run(() => context.api("settings/deskdive", {action, ...options}), null, false);
-    if (!result || request !== desktopRequest || !desktopData || !inSettings(context) || currentSection !== "agent") return;
-    desktopData.desktop = result;
-    context.redraw();
-  }
-
-  function desktopCard(data, context) {
-    desktopData = data;
-    const d = data.desktop;
-    clearTimeout(desktopTimer);
-    if ((d.busy || d.probing || d.running) && inSettings(context))
-      desktopTimer = setTimeout(() => desktopAction(context, "status"), d.running ? 3000 : 700);
-    const disabled = d.busy || d.running;
-    const button = (label, action, primary = false, attrs = "") =>
-      `<button type="button" class="btn ${primary ? "btn-primary" : "btn-secondary"} sm" ` +
-      `data-act="desktop-command" data-command="${action}" ${attrs}${disabled ? " disabled" : ""}>${esc(label)}</button>`;
-    const toggle = (name, value, key) => window.FlowSettings.switchRow({
-      name, value, on: d[key], action: "desktop-" + key, disabled: d.busy || (key !== "enabled" && disabled),
-    });
-    const status = !d.enabled ? "Off · Your setup is saved" : !d.version ?
-      (d.found ? "Installed · Connect to continue" : "Not installed · A separate app for desktop control") :
-      `${d.version}${d.patched ? " · Enhanced" : ""} · ${d.ready ? "Ready" : d.probing ? "Checking" : "Setup needed"}`;
-    let html = '<div class="settings-group"><div class="settings-rows desktop-setup">' +
-      toggle("DeskDive", status, "enabled");
-    if (!d.enabled) return html + "</div></div>";
-    const row = (name, content) =>
-      `<div class="desktop-line"><strong>${esc(name)}</strong><div>${content}</div></div>`;
-    const update = !d.patched && d.latest && d.version && d.version !== d.release;
-    const install = !d.patched && (!d.found || update) ? button("Install DeskDive " + d.release, "install", true) : "";
-    const alternatives = (d.supported || []).filter(v => v !== d.version && (!install || v !== d.release));
-    const versions = d.managed && !d.patched && (!d.found || d.version) && alternatives.length ?
-      '<details><summary>Other supported versions</summary>' +
-      alternatives.map(v => button("Install DeskDive " + v, "install", false, `data-version="${esc(v)}"`)).join("") +
-      '</details>' : "";
-    if (d.patched && d.latest && d.version !== d.latest) {
-      html += row("Update", "<span>Upstream " + esc(d.latest) +
-        " is available. Your custom DeskDive build will stay installed until a compatible enhanced update is ready.</span>");
-    }
-    if (!d.version || expanded || update) {
-      html += row("Installation", (d.managed ? install : "") +
-        (d.found ? button(d.version ? "Check connection" : "Connect DeskDive", "connect") : "") + versions +
-        button("Locate…", "locate") + button("Check for updates", "updates") + (d.version ? button("Disconnect", "disconnect") : "") +
-        (d.latest && d.latest !== d.release && d.latest !== d.version ?
-          '<a href="https://github.com/lymvista/deskdive/releases/latest" target="_blank" rel="noopener noreferrer">View release</a>' : ""));
-    }
-    if (d.version) {
-      const model = d.endpoint?.[1];
-      const provider = d.provider;
-      html += row("Local AI", (d.native ? `<span>${esc(model ? provider + " · " + model : d.destination)}</span>` :
-        "<span>Connect a vision model to show the Desktop pill.</span>") +
-        button(expanded ? "Hide options" : d.ready ? "Configure" : "More options", "expand"));
-      if (expanded || !d.ready) {
-        html += row("Find models", button("Find Splash models", "splash", true) +
-          button("Find Ollama models", "discover", false, 'data-port="11434"') +
-          '<input aria-label="Local API port" type="number" min="1024" max="65535" placeholder="Port" id="desktop-port">' +
-          button("Find by port", "discover"));
-        if (d.missing) {
-          const setup = d.splash ? button("Download and start Swift-Qwen4", "start-splash") +
-            "<span>Large download from Hugging Face. Runs locally on port 8000 and restarts with Flow when selected and enabled.</span>" :
-            d.brew ? button("Install Splash with Homebrew", "install-splash") +
-            "<span>Apple silicon · macOS 26.4 or later</span>" :
-            "<span>Install Homebrew to set up Splash, or connect an existing server.</span>";
-          html += row("Splash", setup);
-        }
-        if (d.models.length) {
-          html += row("Model", '<select id="desktop-model" aria-label="Vision model">' +
-            d.models.map(m => `<option${m === model ? " selected" : ""}>${esc(m)}</option>`).join("") +
-            '</select>' + button("Test and use model", "test", true));
-        }
-        html += '<div class="desktop-hint">Use a trusted local server. Testing sends a sample image. A proxy may forward images.</div>';
-      }
-    }
-    const message = d.installing ? "Downloading and verifying DeskDive…" : d.running ? "Stop the current session to change setup." :
-      d.busy && !d.notice ? "Checking DeskDive…" : d.notice;
-    if (message) html += `<div class="desktop-hint" role="status">${esc(message)}</div>`;
-    if (d.version && (expanded || !d.ready)) {
-      html += toggle("Voice input", "Use Flow Parakeet while DeskDive is open", "voice") +
-        toggle("Talkback", "Read DeskDive replies aloud", "talkback") +
-        (d.native ? toggle("Ask uses local AI", "Turn off to use Codex for Ask display sharing. The Desktop pill stays local.", "local") : "") +
-        toggle("Ask preview", "Preview the display before sharing in Ask only", "preview");
-    }
-    if (d.version && expanded) {
-      html += row("Whisper server", `<input id="desktop-speech" aria-label="Local transcription port" type="number" min="0" max="65535" value="${Number(d.speech_port) || 0}">` +
-        button("Set voice port", "speech") + "<span>Use a local transcription server instead of Parakeet. 0 turns it off.</span>");
-    }
-    return html + "</div></div>";
-  }
-
-  const desktopToggle = key => (el,c) => desktopAction(c, key, {on: el.getAttribute("aria-checked") !== "true"});
-
   const agent = {
     title: "Agents & Models",
-    leave() { currentSection = ""; clearTimeout(desktopTimer); desktopRequest++; desktopData = null; expanded = false; clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
+    leave() { currentSection = ""; clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -404,8 +309,7 @@
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
         `<input id="settings-project-search" type="search" data-project-search aria-label="Search projects" ` +
         `placeholder="Search projects" autocomplete="off" value="${esc(projectQuery)}"></label>` : "";
-      const desktop = context.MAC && data.desktop ? desktopCard(data, context) : "";
-      return desktop + cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
+      return cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
         `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +
@@ -413,37 +317,6 @@
         `${context.icon("plus", context.C.text, 14)} Add a folder…</button></div>`;
     },
     actions: {
-      "desktop-enabled": desktopToggle("enabled"),
-      "desktop-voice": desktopToggle("voice"),
-      "desktop-talkback": desktopToggle("talkback"),
-      "desktop-local": desktopToggle("ask_local"),
-      "desktop-preview": desktopToggle("preview"),
-      "desktop-command": (el,c) => {
-        const action = el.dataset.command;
-        if (action === "expand") { expanded = !expanded; c.redraw(); return; }
-        if (action === "install" && el.dataset.version) return desktopAction(c, action, {version: el.dataset.version});
-        if (action === "speech") {
-          const raw = document.getElementById("desktop-speech")?.value?.trim() || "";
-          if (!raw) return c.toast?.("Enter a port number (0 to turn off).", true);
-          const port = Number(raw);
-          if (!Number.isInteger(port) || port < 0 || port > 65535) return c.toast?.("Enter a port between 0 and 65535.", true);
-          return desktopAction(c, action, {port});
-        }
-        if (action === "discover") {
-          const raw = (el.dataset.port || document.getElementById("desktop-port")?.value || "").trim();
-          if (!raw) return c.toast?.("Enter a port number.", true);
-          const port = Number(raw);
-          if (!Number.isInteger(port) || port < 1024 || port > 65535) return c.toast?.("Enter a port between 1024 and 65535.", true);
-          return desktopAction(c, action, {port});
-        }
-        if (action === "test") {
-          const port = desktopData?.desktop?.port;
-          const model = document.getElementById("desktop-model")?.value;
-          if (!port || !model) return;
-          return desktopAction(c, action, {port, model});
-        }
-        return desktopAction(c, action);
-      },
       "agent-pin": (el,c)=>saveAgent(c,{cli:el.dataset.name}),
       "agent-info": (el)=>{
         const hint=el.closest(".agent-card").querySelector(".agent-hint");
