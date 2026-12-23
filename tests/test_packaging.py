@@ -1005,5 +1005,5 @@ class TestPackagingProvenanceAndParity(unittest.TestCase):
                 self.assertIn("pip-audit", job_runs)
                 self.assertIn("--disable-pip --strict", job_runs)
                 self.assertIn("locked-all.txt", job_runs)
-                for req in ("flow/live-requirements.txt", "flow/voice-requirements.txt", "flow/edge-requirements.txt"):
+                for req in ("flow/voice-requirements.txt", "flow/edge-requirements.txt"):
                     self.assertIn(req, job_runs)

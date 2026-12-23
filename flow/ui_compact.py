@@ -2093,11 +2093,6 @@ class CompactPill(tk.Tk):
                 elif self._to_side(ask=True):
                     self._talk_start()
                     self._ask_hold = self._press_talking
-            elif name == "ask-toggle":
-                # A tap of the Ask keys: talking freely with the live voice
-                # (decisions.md 2026-12-04). The session refuses it silently
-                # without the voice, so a brushed key changes nothing.
-                self._toggle_free_talk()
             elif name == "send":
                 self._send()
             elif name == "cancel_transform":
@@ -3855,8 +3850,7 @@ class CompactPill(tk.Tk):
             else:
                 self._add_style_rows(menu, landing=True)
         else:
-            if vars(self.session).get("ask_live") is not None:
-                menu.add_command(label="Open Ask", command=lambda: self._open_library("conversation"))
+            menu.add_command(label="Open Ask", command=lambda: self._open_library("conversation"))
             self._add_answer_style_rows(menu, edit=False)
             self._add_perspective_rows(menu, edit=False)
             workspace = getattr(self.session, "workspace", "")
@@ -3938,13 +3932,6 @@ class CompactPill(tk.Tk):
 
     def _toggle_capture(self, mode: str, *, compact: bool = False, hold: bool = False) -> None:
         """One start/stop path for a shortcut, the pill and the conversation mic."""
-        live = vars(self.session).get("ask_live")
-        if live is not None and live.enabled:
-            if mode == CONVERSE:
-                self.session.flow_window.stop_live()
-            else:
-                self._say("Turn off Live in Ask first")
-            return
         if self._send_pending or self._ask_pending:
             return
         local = self._capture_workspace()
@@ -4412,34 +4399,10 @@ class CompactPill(tk.Tk):
             self._hold_words = ""
             self._handsfree_heard_at = time.monotonic()
 
-    def _free_talking(self) -> bool:
-        """The session has the microphone open for the live voice (`toggle_free_talk`)."""
-        return getattr(self.session, "free_talk", False) is True
-
-    def _toggle_free_talk(self) -> None:
-        """Talking freely on or off. The pill stays armed while it is on, so the frame
-        keeps reading the microphone; the quick press's own release, read a moment
-        later, is not taken for the end of it (`_capture_wanted`)."""
-        toggle = getattr(self.session, "toggle_free_talk", None)
-        if not callable(toggle):
-            return
-        try:
-            on = toggle()
-        except Exception:
-            self._flash = FLASH_FRAMES
-            self._mic_gone = True
-            return
-        if on is True:
-            self._mic_gone = False
-            self.armed = True
-            self._hold_words = ""
-        elif not self._capture_wanted():
-            self.armed = False
-
     def _capture_wanted(self) -> bool:
-        """A hold is down, hands-free is on, or the live voice is being talked to
-        freely: what a capture that should keep running looks like."""
-        return bool(self._press_talking or self._handsfree or self._free_talking())
+        """A hold is down or hands-free is on: what a capture that should keep running
+        looks like."""
+        return bool(self._press_talking or self._handsfree)
 
     def _handsfree_off(self, why: str = "") -> None:
         """Hands-free ends: the microphone closes, and the strip says so when it was not
@@ -5702,8 +5665,6 @@ class CompactPill(tk.Tk):
             if self._dictation_target is not None:
                 return f"{kinds.dictate_label(self.session.dictate_style)} · Rewrite on stop"
             return "Hands-free"
-        if self._free_talking() and not self._press_talking:
-            return self._free_talk_text()
         if not self._capture_wanted() or self.panel_flows:
             return ""
         if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
@@ -5748,22 +5709,6 @@ class CompactPill(tk.Tk):
             return f"listening - let go and it is written {kinds.written(key)}"
         return ("listening - let go to copy" if self.lite or not self.on_send
                 else "listening - let go to paste")
-
-    def _free_talk_text(self) -> str:
-        """The line while talking freely with the live voice: that the microphone is
-        open and how to stop, or, while the voice talks, that it cannot hear you and
-        how to cut in. Shown with the rising panel too: with the microphone open and
-        no keys down, this line is the only sign that it is. "" while a question is
-        out, whose own waiting line is what is true then."""
-        if getattr(self.session, "state", None) in (State.REFINING, State.ASKING):
-            return ""
-        ask = getattr(self.hotkeys, "ask_chord", None) if self.hotkeys else None
-        keys = ask.describe() if ask is not None else ""
-        keys = keys if isinstance(keys, str) and keys else "the Ask keys"
-        voice = getattr(self.session, "live", None)
-        if getattr(voice, "talking", False) is True:
-            return f"the voice is talking - hold {keys} to cut in"
-        return f"talking freely - tap {keys} to stop"
 
     def _pump_listening(self) -> None:
         """Keep the listening line above the pill while a hold is down. Three frames

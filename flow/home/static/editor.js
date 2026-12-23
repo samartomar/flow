@@ -20,10 +20,6 @@ window.FlowEditor = (() => {
       <div class="tools"></div><button data-cmd="compact">Compact</button></header>
       <div class="recording" hidden></div><div class="messages"></div>
       <button data-cmd="latest" hidden>↓ Jump to latest</button>
-      <div class="voice-activity" hidden>
-        <span class="voice-meter" aria-hidden="true">${"<i></i>".repeat(8)}</span>
-        <strong role="status"></strong><span class="voice-hint"></span>
-      </div>
       <div class="compose"><textarea aria-label="Draft" rows="1"></textarea><div class="send"></div></div>
       <form class="note-question" hidden>
         <div><input aria-label="Ask about this note" placeholder="Ask about this note…" required><button>Ask</button></div>
@@ -365,17 +361,6 @@ window.FlowEditor = (() => {
       find("article b").textContent = ask && state.title !== "New conversation" ? state.title : "";
       filter.placeholder = ask ? "Search conversations" : "Search notes";
       list();
-      const activity = find(".voice-activity");
-      activity.hidden = !state.handsFree;
-      if (state.handsFree) {
-        const label = activity.querySelector("strong");
-        const status = state.voiceStatus || "Starting microphone…";
-        if (label.textContent !== status) label.textContent = status;
-        activity.dataset.working = String(state.busy || state.speaking);
-        activity.querySelectorAll("i").forEach((bar, i) => bar.classList.toggle("on", i < state.micLevel));
-        activity.querySelector(".voice-hint").textContent = state.busy || state.speaking ||
-          status.includes(state.sendPhrase) ? "" : "Say “" + state.sendPhrase + "” to send";
-      }
       const notice = find(".recording");
       notice.hidden = !recording;
       if (recording) html(notice, state.finishing ? "Finishing…" : "● Listening" + button("stop","Stop"));
@@ -427,24 +412,18 @@ window.FlowEditor = (() => {
       if (ask && updated) field.scrollTop = field.scrollHeight;
       formatter.refresh();
       if (started || (changed && !field.disabled)) field.focus({preventScroll:true});
-      const handsFree = state.handsFreeAvailable && !state.busy ?
-        button("start-hands-free","Hands-free",!state.canAsk) : "";
-      html(find(".send"), !ask || recording ? "" : state.handsFree ?
-        button("stop-hands-free","End hands-free") +
-        (state.recovery ? button(state.recovery,state.recovery) : "") +
-        (state.speaking ? button("stop-voice","Stop voice") : "") +
-        (state.busy ? button("stop-answer","Stop answer") : button("ask","Send",!state.canAsk)) :
+      html(find(".send"), !ask || recording ? "" :
         state.busy ? button("stop-answer","Stop") :
         `<button data-cmd="transforms" title="Transform draft or selection">${icon("spark","currentColor",15)} Transform</button>` +
-        handsFree + button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
+        button("mic","Mic",!state.canAsk) + button("ask","Send",!state.canAsk));
       updateSend();
       if (state.planReady && state.plan !== reviewedPlan && !state.busy) confirmPlan();
       const preview = find(".preview");
       preview.hidden = state.preview == null;
       if (!preview.hidden) html(preview, `<p>${esc(state.preview || "Rewriting…")}</p>` +
         button("discard","Discard") + button("accept","Use version",!state.preview));
-      find("footer").hidden = !!state.handsFree && !dirty && !state.notice && !state.checkStatus;
-      find("footer").textContent = dirty ? "Saving…" : state.handsFree ? state.notice || state.checkStatus || "" : state.voiceStatus || state.notice ||
+      find("footer").hidden = false;
+      find("footer").textContent = dirty ? "Saving…" : state.voiceStatus || state.notice ||
         (recording ? "Words appear as you speak and may change as you continue" : ask ? "Return adds a new line · Click Send to ask" :
         state.id ? "Saved · " + wordCount(field.value) + " words" : "");
       // Measure after the composer, actions and footer have taken their space.
@@ -455,7 +434,6 @@ window.FlowEditor = (() => {
     }
     const request = (action, value, base) => api("flow-window/editor", {
       action, value, base, id:state?.id, mode:state?.mode, capture:state?.capture,
-      listening: !left && !document.hidden && !!state?.handsFree,
       version: state?.version,
       selection: state?.mode === "notes" && !dirty && !field.readOnly && !field.disabled
         ? [field.selectionStart, field.selectionEnd] : null,
@@ -513,7 +491,7 @@ window.FlowEditor = (() => {
         if (action === "copy-session") toast("Session ID copied");
       }).catch(err => { if (!left) toast(err.message,true); }).finally(() => {
         clearTimeout(timer);
-        if (!left) timer = setTimeout(()=>run("read"), state?.handsFree || state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
+        if (!left) timer = setTimeout(()=>run("read"), state?.capture || state?.busy || state?.preview==="" ? 220 : 1100);
       });
     }
     // Refresh on focus edges as well as the normal editor poll. A read
@@ -661,8 +639,7 @@ window.FlowEditor = (() => {
       window.removeEventListener("blur", focusChanged);
       if (dirty) queue = queue.then(save).catch(err=>toast(err.message,true));
       if (state) {
-        const stopAction = state.handsFree ? "stop-hands-free" : "read";
-        queue = queue.then(() => request(stopAction)).catch(() => {});
+        queue = queue.then(() => request("read")).catch(() => {});
       }
     };
     run("read");

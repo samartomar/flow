@@ -5174,7 +5174,6 @@ class Pill(tk.Tk):
             self.__dict__.get("_ptt_since") is not None
             or self.__dict__.get("_press_talking")
             or self.__dict__.get("_handsfree")
-            or getattr(self.session, "free_talk", False) is True
         )
 
     def _fast_tick(self) -> None:

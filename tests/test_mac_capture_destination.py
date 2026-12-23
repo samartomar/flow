@@ -274,15 +274,12 @@ class TestCaptureDestination(unittest.TestCase):
                 self.window.end_capture.assert_called_once_with()
                 self.assertFalse(p._handsfree)
 
-    def test_refused_start_and_live_do_not_switch_windows(self):
+    def test_refused_start_does_not_switch_windows(self):
         p = self.p
         p.session.start.side_effect = RuntimeError("mic unavailable")
         p.session.talk_start.return_value = False
         p._activate_capsule(CONVERSE)
         p._activate_capsule(REFINE)
-        p.session.ask_live = SimpleNamespace(enabled=True)
-        p._activate_capsule(CONVERSE)
-        self.window.stop_live.assert_called_once_with()
         self.window.begin_capture.assert_not_called()
         self.window.end_capture.assert_not_called()
         self.assertEqual(p.session.mode, DICTATE)

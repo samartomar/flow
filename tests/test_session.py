@@ -518,16 +518,12 @@ class TestSplit2SessionRegressions(unittest.TestCase):
         s.close()
         asr.unload.assert_called_once_with()
 
-        # X2 / #10: set_microphone checks opening_mic, ends linger, wraps use in _resetting_audio.
+        # X2 / #10: set_microphone checks opening_mic and ends linger before use.
         order = []
         mic = FakeMic()
         mic.use = mock.Mock(side_effect=lambda name: (order.append(f"use:{name}"), "")[1])
         s2 = Session(asr=FakeTranscriber([]), mic=mic)
         self.addCleanup(s2.close)
-        s2.live = mock.Mock(
-            release_speaker=lambda: order.append("release"),
-            reopen_speaker=lambda: order.append("reopen"),
-        )
         s2._mic_started = True
         s2._mic_open_until = time.perf_counter() + 5.0
         self.assertFalse(s2.set_microphone("USB Mic"))
@@ -538,7 +534,7 @@ class TestSplit2SessionRegressions(unittest.TestCase):
         s2._mic_lingering = True
         self.assertTrue(s2.set_microphone("USB Mic"))
         self.assertFalse(s2._mic_lingering)
-        self.assertEqual(order, ["release", "use:USB Mic", "reopen"])
+        self.assertEqual(order, ["use:USB Mic"])
 
     def test_append_dictation_early_return_and_draft_attaching_punctuation(self):
         s = Session(asr=FakeTranscriber([]), mic=FakeMic())
@@ -634,8 +630,8 @@ class TestSplit2SessionRegressions(unittest.TestCase):
             s._screen_taking = True
             with mock.patch.object(s, "_provider", return_value="claude"):
                 s._start_ask("implement it", implement=True)
-            self.assertEqual(len(s._ask_held), 5)
-            self.assertTrue(s._ask_held[4])
+            self.assertEqual(len(s._ask_held), 4)
+            self.assertTrue(s._ask_held[3])
             self.assertIn("waiting", s.ask("second"))
             s.draft.set("queued")
             self.assertEqual(s.send(), "")

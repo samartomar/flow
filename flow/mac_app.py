@@ -111,9 +111,6 @@ def state_of(session) -> str:
     mic is deaf while Flow talks (`Session.hearing`). Only a real True counts."""
     if getattr(session, "talking", False) is True:
         return "speaking"
-    live = getattr(session, "ask_live", None)
-    if getattr(live, "enabled", False) is True:
-        return "speaking" if live.speaking else "listening"
     if getattr(session, "capturing", False) is True:
         return "listening"
     return "idle"
@@ -353,7 +350,6 @@ class Link:
     def _snapshot_key(self, session) -> tuple:
         asr = getattr(session, "asr", None)
         mic = getattr(session, "mic", None)
-        live = getattr(session, "ask_live", None)
         hotkeys = getattr(self.surface, "hotkeys", None)
         helper = getattr(hotkeys, "helper", None)
         active = getattr(session, "failures", ())
@@ -369,8 +365,6 @@ class Link:
             getattr(session, "asking", False) is True,
             getattr(session, "activity", None) is not None,
             getattr(session, "stopped", False) is True,
-            getattr(live, "enabled", False) is True,
-            bool(getattr(live, "speaking", False)),
             bool(getattr(asr, "loading", False)),
             bool(getattr(asr, "loaded", False)),
             getattr(mic, "device_name", None),

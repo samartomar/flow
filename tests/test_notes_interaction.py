@@ -251,38 +251,6 @@ class NotesInteraction(unittest.TestCase):
         self.assertIsNone(s.workspace)
         expect(draft).to_have_value("Keep this draft")
 
-    def test_hands_free_in_expanded_ask_preserves_the_draft_on_stop(self):
-        from flow.ask_live import AskLive
-        from test_ask_live import Capture
-        s = self.h.session
-        s.busy = s.agent_busy = s.free_talk = s._holding = False
-        s.opening_mic = s.capturing = False
-        s.live = s.mic = s.asr = None
-        s.diag = Mock()
-        s.lend_mic = Mock(return_value="")
-        s.return_mic = Mock()
-        s.ask_live = AskLive(s, self.w, capture_factory=Mock(return_value=Capture()),
-                            speech_factory=Mock(return_value=Mock(busy=False)))
-        self.w.view.capture_input.return_value = ""
-        self.w.view.set_capture_input.side_effect = lambda v: setattr(self.w.view.capture_input, "return_value", v)
-        self.w.open("conversations")
-        self.visit("ask&section=editor")
-        self.p.set_viewport_size({"width": 650, "height": 600})
-        field = self.p.locator(".flow-editor textarea")
-        expect(field).to_be_editable()
-        field.fill("Help me explore")
-        self.p.get_by_role("button", name="Hands-free", exact=True).click()
-        expect(self.p.locator(".voice-activity")).to_be_visible()
-        s.ask_live.status = "Waiting for reply · 7s"
-        expect(self.p.locator(".voice-activity")).to_contain_text("Waiting for reply · 7s")
-        expect(self.p.get_by_label("Workspace access", exact=True)).to_have_count(0)
-        expect(field).to_have_value("Help me explore")
-        self.p.get_by_role("button", name="End hands-free").click()
-        expect(self.p.locator(".voice-activity")).to_be_hidden()
-        expect(field).to_have_value("Help me explore")
-        expect(self.p.get_by_role("button", name="Mic", exact=True)).to_be_visible()
-        self.assertFalse(s.ask_live.enabled)
-
     def test_send_keeps_primary_contrast_on_hover(self):
         self.w.view.capture_input.return_value = ""
         self.w.view.set_capture_input.side_effect = lambda v: setattr(self.w.view.capture_input, "return_value", v)

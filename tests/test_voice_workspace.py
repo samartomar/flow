@@ -170,7 +170,7 @@ class WorkspaceTrustAndRetention(unittest.TestCase):
             self.assertNotIn("ephemeral", start_trusted)
             self.assertEqual(conv_trusted.native_id, "tid-1")
 
-    def test_session_gates_implement_acp_prewarm_and_live_task_screen_capture(self):
+    def test_session_gates_implement_and_acp_prewarm(self):
         from flow.profile import Profile
         from flow.session import CONVERSE, Session
         from test_ask_stream import FakeAsr, FakeMic, pump
@@ -195,13 +195,6 @@ class WorkspaceTrustAndRetention(unittest.TestCase):
             with patch("flow.acp.POOL.prewarm") as prewarm:
                 s._prewarm()
                 prewarm.assert_not_called()
-
-            with patch.object(s, "_picture_if_asked") as pic, \
-                    patch("flow.session.ask", return_value=("ok", "claude")) as ask_mock:
-                s._start_ask("describe error", typed=False, live_task=True)
-                pump(s, lambda _: not s.asking)
-                pic.assert_not_called()
-                self.assertFalse(ask_mock.call_args.kwargs["use_acp"])
 
             profile.history = "keep"
             self.assertTrue(s.set_workspace_trusted(str(ws), True))

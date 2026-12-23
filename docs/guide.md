@@ -581,8 +581,7 @@ minute. It is remembered in `profile.json` as `"gesture": "toggle"`.
 `ctrl+win`** to dictate and let go to send, **tap `ctrl+win`** (under 400 ms) to turn
 hands-free on, and tap it again to turn it off. That is the whole of the shortcut. A
 double tap is not a gesture of its own: it is two taps, so it turns hands-free on and
-straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing, unless the live
-voice is on: then it starts talking freely with it (see [The live voice](#the-live-voice-opt-in)).
+straight off again. A tap of the Ask keys (`ctrl+alt+win`) does nothing.
 
 It was two taps until the trace said otherwise: of 74 deliberate presses the median hold
 was 626 ms against a 400 ms tap window, so "two taps inside 500 ms" was a gesture the
@@ -1619,8 +1618,7 @@ the thing that should stop working.
 
 **Say it.** Hold `ctrl+alt+win` and ask about your screen in so many words — *"what's on
 my screen?"*, *"look at this error"*, *"what do you see?"*, *"what's in this window?"* — and
-the window you were in goes with that question. With the live voice on it works the same
-way: Flow hears the words too, and the task the voice hands over carries the picture.
+the window you were in goes with that question.
 Words that only mention seeing (*"do you see a problem with that?"*) picture nothing.
 
 **Or click the eye.** The Ask panel's top strip has an eye in it, naming the window you
@@ -1728,8 +1726,7 @@ your disk exactly as it found it. Flow's own settings folder is never where note
 
 ### Which sessions Ask can reach
 
-Workspace Ask resumes its own saved session. A separate live voice handoff
-can use a copy of a terminal session. With ACP on, that handoff looks in the project
+Workspace Ask resumes its own saved session. With ACP on, Ask looks in the project
 folder for an open session. The copy
 changes nothing in your session: nothing is added to its history, and its mode and
 permissions are left alone.
@@ -1745,7 +1742,7 @@ profile, so that opencode never mistakes one of Flow's side chats for yours.
 
 ### When your agent session is busy
 
-If the live voice handoff finds a busy terminal session, it does not interrupt
+If Ask finds a busy terminal session, it does not interrupt
 it: the question waits until the session is idle, and goes to a side chat if it is still
 working when the wait runs out. The card says which session it is waiting for and offers
 the other two answers:
@@ -1782,121 +1779,20 @@ read-only or plan mode, looks at the project, and stops with a plan:
 A job needs a project folder (the workspace) and an agent reachable over ACP; without
 either, Flow says so and starts nothing. Quitting Flow stops every job.
 
-### The live voice (opt-in)
-
-Ask can be a spoken conversation instead of a question and an answer read out. With the
-live voice on, codex's realtime voice talks with you and your agent does the work: ask
-about the project and the voice says "on it", Flow asks your agent (your open session's
-copy, or a side chat, as above), and the voice tells you the answer. Small talk it
-answers itself. The card shows the agent's own answer in full.
-
-**What it costs you.** What you say in Ask goes to OpenAI as audio, through codex's
-realtime voice on your ChatGPT sign-in; Flow says so each time it connects. Flow's own
-voice never sends anything anywhere. The voice never sees your project: the agent does
-the work, as it does without the live voice.
-
-**Turning it on.** It needs codex installed and signed in, and the live extra:
-
-```powershell
-uv pip install -e ".[live]"
-```
-
-Then tick **Live voice in Ask (codex)** in the pill's menu; the row is there only once
-both are in place. It is remembered in `profile.json` as `live_voice`.
-
-**Using it.** Two ways to talk to it:
-
-- **Tap the Ask keys (`ctrl+alt+win`) to talk freely.** The microphone stays open in Ask,
-  so you just talk: no keys for each sentence. The strip under the pill says
-  **talking freely - tap ctrl+alt+win to stop**. Tap again to stop. Leaving Ask, turning
-  the live voice off, or two minutes with nothing said either way also stops it.
-- **Or hold the Ask keys and talk**, as always.
-
-The first time it takes about seven seconds to connect; what you say meanwhile is kept
-and heard when it is ready. It stays connected for two minutes after you leave Ask, so
-moving between dictating and asking does not wait each time.
-
-- **Hold the keys to cut in.** While it talks the strip says **the voice is talking - hold
-  ctrl+alt+win to cut in**: it stops at once, and answers what you say next. Talking over
-  it does not work yet. Flow has no echo cancellation, so through your speakers it would
-  hear itself.
-- **It hears you while you hold the keys, or while it is quiet**, never itself. With no
-  keys down, a pause is how it knows you have finished, so a pause mid-sentence may
-  start it answering and miss the rest. To ask something long or in parts, hold the
-  keys: while they are down a pause does not end your turn, and everything you say
-  goes over as one question.
-- **Flow's own commands still work**: "go do it", "note that", "take it", "wrap up". The
-  voice stays quiet about them.
-- If the voice hangs up (codex's limits, a lost connection), Flow says why, Ask answers on
-  the card as it does without the live voice, and the next hold of the Ask keys connects
-  again.
-
 ### Discuss an idea in Ask
 
 Select a trusted workspace. Type or say “I have an idea I want to discuss.
 How should settings move between computers?” You can also ask “Grill me
-about syncing settings.” In hands-free mode, leave **Project excerpts** on
-for workspace guidance and use your usual send command.
+about syncing settings.”
 
 If the workspace has a `grill-me` or `grilling` skill, the agent uses its
 own skill discovery. Otherwise Flow includes a short Grill Me fallback
 when you ask to be grilled or discuss an idea. Follow-ups stay with the
 agent. You can ask for grouped questions or revisit earlier decisions.
 
-### Hands-free Ask on Mac and Windows
-
-Open Ask, check the workspace and choose **Hands-free** beside **Mic**.
-This starts listening and enables spoken replies for this session. It leaves
-your usual **Read answers aloud** preference unchanged. Use **Mic** for
-ordinary dictation when you want to send manually.
-
-The microphone meter follows input while Flow listens. **Transcribing**
-means Flow is turning audio into a draft. **Waiting for reply** shows
-elapsed seconds from Send. **Answering** means reply text has started to
-arrive. During playback the indicator switches to **Speaking**. The timer
-measures the wait and does not predict how long the agent will take.
-
-1. Say “I’m exploring a new onboarding flow. Grill me about it.”
-2. Pause briefly, then say **“Go boom”** on its own. Thinking pauses keep
-   your words in the draft. Only the explicit command or Send submits it.
-3. Wait for **Listening** after the reply. The microphone pauses during
-   playback except for local interruption detection. Say **“Stop speaking”**
-   or use **Stop voice** to cut a reply short. A short correction such as
-   “Wait, actually I meant Windows” can appear as a draft. Check it before
-   sending. For a longer correction, wait for **Listening** first.
-4. Answer the question, pause, and say **“Go boom”**. Continue in
-   the same conversation. Say **“Repeat that”** to hear a reply again.
-5. Say **“Stop listening”** or select **End hands-free** to finish.
-   The remaining draft stays in the composer.
-
-The command follows the dictation send word. For example, choosing Tango
-changes it to **“Go tango”** in both places. Say it separately or as the final
-sentence, for example “Inspect the scroll handler. Go Tango.” A clear pause
-helps Flow recognize the sentence boundary.
-“Boom” alone and references to “go boom” in sentences do not submit.
-If Flow hears “Good angle” after your question with Tango selected, it holds the
-draft. Repeat “Go Tango” to send or select **Keep words** to restore the phrase.
-A spoken “Don't send it” blocks voice submission. Review the draft and click
-**Send** if you decide to submit it. “Let's stop here” and “End hands-free”
-close the microphone locally and leave the rest of the draft in place.
-
-Hands-free Ask uses the Dictate cleanup level for recognized speech. Typed
-text stays as entered.
-If you click **Send** during speech, Flow finishes decoding the audio captured
-before your click. Audio after that belongs to your next draft. If the agent is
-busy, wait for the reply and send again.
-
-Long speech is transcribed in sections. A section break never sends your
-draft. After a lost input, Flow retries twice and asks for confirmation
-before a voice send. Check the draft for missing words.
-If playback fails to start, Flow retries with the system voice. Select or say
-**Replay** to hear the reply again. If the agent fails, select or say **Retry**
-while the restored question is unchanged. Long answers are
-shortened for speech while the full text stays in Ask.
-
 ### Workspace sessions and Plan Mode
 
-In a selected workspace, typed and hands-free Ask start with the agent's
+In a selected workspace, typed Ask starts with the agent's
 planner. Codex uses Plan Mode, Claude uses plan permissions, Antigravity
 uses plan mode and Kiro uses its built-in planner. Your CLI loads its
 workspace instructions, tools and configuration. Choose a trusted folder.
@@ -1919,9 +1815,6 @@ change?** If it only returns text, open **Make code change…** in the answer
 options. **Yes** sends the implementation request to the same session.
 **No** closes the question without contacting the agent. Further questions
 start in planning mode. The CLI's own permissions still apply.
-
-Turn off **Speech → Project excerpts** to leave the selected workspace out
-of hands-free requests. Switching conversations ends listening.
 
 ### Conversations in Flow Home
 

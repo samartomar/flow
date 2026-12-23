@@ -227,7 +227,7 @@ Undo and retry require an unchanged, readable field. For editors that expose
 only a selection, use the app’s own Undo. Transforms accept up to 3,000 words
 and 48,000 characters within the request size limit.
 
-**Choose how Ask answers.** Workspace and hands-free sessions use the CLI’s own
+**Choose how Ask answers.** Workspace sessions use the CLI’s own
 instructions and skip Flow’s Answer style and Perspective. For other Ask sessions,
 select an **Answer style** in **Flow Home → Ask**
 for the format and a **Perspective** for the viewpoint. Try **Bullet points**
@@ -238,41 +238,6 @@ aloud**, which is off by default.
 
 Point writing tools and Ask at a project folder (Flow Home ▸ Settings ▸ Workspaces, or `--cwd`)
 and the answers are about your code.
-
-### Ask Live on Mac (prototype)
-
-Enable **Settings → Speech → Ask Live**. This preference starts off and only
-shows the Live switch. It does not open the microphone or download anything.
-Choose **Open Ask** from the Ask pill’s arrow and turn on **Live**. The mic
-stays active in the open conversation, even in the background.
-
-Speak freely while **Listening**. Flow transcribes on your Mac. Pauses add
-to a local draft. Short greetings and status questions get local replies.
-Review the draft, then click **Ask Flow** or say **“Ask Flow”** on its own
-to send that text to your usual Ask agent. As with typed Ask, sent text may
-leave the Mac. You can start another draft while the agent works. Send it
-when ready after the previous answer arrives. Typed Ask is independent.
-
-Use **Clear** to discard the draft. Switching tabs, minimizing, closing,
-turning off Live or saying “stop live” releases the microphone and discards
-unsent text. A request already sent can finish silently. During playback,
-the mic pauses to prevent feedback. **Stop voice** resumes listening early.
-
-Live works with installed Mac voices. **Voice → Preview voice** lets you
-try a voice without changing regular Ask. Two independent downloads in
-Speech settings are available on supported Apple Silicon Macs with uv.
-The first installs a shared, isolated Python 3.12 MLX environment.
-
-- **Qwen voices** adds Ryan, Aiden, Serena and Vivian with Mac speech fallback.
-- **AmphionLive 1.7B** adds **Reflect**. The local text model suggests one
-  question about the latest part of your draft. Its suggestion stays separate
-  from what you send. It cannot submit work. Live reads that question aloud
-  and can suggest one automatically after a pause. To use only the button,
-  uncheck **Voice → Reflect after a pause**. Say “Can you hear me?” for a
-  quick voice check that stays out of the draft.
-
-Remove packs in the same settings. Removing the last pack also removes the
-shared runtime. The base install includes neither model.
 
 ## Flow Home
 

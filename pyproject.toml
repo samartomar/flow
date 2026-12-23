@@ -28,9 +28,6 @@ cuda = [
 voice = [
     "piper-tts>=1.6",
 ]
-live = [
-    "aiortc>=1.14",
-]
 # 7.3 is a floor the service set, not a preference: since about 2026-10-10 it refuses the
 # handshake of anything older with HTTP 403 (measured 2026-11-23: 7.2.8 refused, 7.3.1
 # spoke). `voicepacks.ENGINES` reads this floor to offer an older copy an update.

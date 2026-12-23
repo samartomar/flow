@@ -656,7 +656,6 @@ class TkFlowWindow:
         self._tick_after = None
         self._placed = False
         self._refreshing = False
-        self._live_available = False
         self._entry_placeholder = ""
         self._last_placeholder = ""
         self.width = WINDOW_W
@@ -757,13 +756,11 @@ class TkFlowWindow:
         return True
 
     def _unmapped(self, event):
-        if event.widget is self.tk:
-            self.window.stop_live()
+        pass
 
     def _destroyed(self, event):
         if event.widget is not self.tk:
             return
-        self.window.stop_live()
         for name in ("_tick_after", "_save_after", "_focus_after", "_restore_focus_after", "_plan_after"):
             callback = getattr(self, name, None)
             if callback is not None:
@@ -794,36 +791,12 @@ class TkFlowWindow:
             return
         try:
             self._poll_window()
-        except Exception:
-            # A failed UI poll must never strand a running microphone.
-            self.window.stop_live()
-            raise
         finally:
             if self.tk.winfo_exists():
                 self._tick_after = self.tk.after(50, self._tick)
 
     def _poll_window(self):
         self.window.pump_events()
-        live = self.window.ask_live
-        if live is not None:
-            available = self.window.live_available
-            if live.enabled and not available:
-                self.window.stop_live()
-            if available and self._cached_voices is None and not self._voices_loading:
-                self._warm_voices()
-            was_hands_free = getattr(live, "hands_free", False)
-            live.tick()
-            if was_hands_free and not live.enabled:
-                self.refresh()
-            if self.window.visible and not self.window.minimised and available != self._live_available:
-                self.refresh()
-            elif self.window.visible and (self.widget("live-toggle") is not None or getattr(live, "hands_free", False)):
-                has_status = self.widget("live-status") is not None
-                showing_live = self.widget("composer-mic") is None
-                if showing_live != live.enabled or has_status != bool(live.enabled or live.status):
-                    self.refresh()
-                elif has_status:
-                    self._sync_live_status(live)
         mic = self.widget("composer-mic")
         if mic is not None:
             mic.sync()
@@ -838,7 +811,6 @@ class TkFlowWindow:
                 reserve(bounds)
 
     def hide(self):
-        self.window.stop_live()
         self._flush_editor()
         self.window.visible = False
         self.window.activated = False
@@ -1122,7 +1094,6 @@ class TkFlowWindow:
             if rail is not None:
                 rail.destroy()
             self.widgets.clear()
-            self._live_available = self.window.live_available
             self._editor = None
             self._entry = None
             self._rendered_stream_state = None
@@ -1938,184 +1909,6 @@ class TkFlowWindow:
 
         threading.Thread(target=load, daemon=True).start()
 
-    def _live_voice_menu(self):
-        from . import speak
-
-        live = self.window.ask_live
-        button = self.widget("live-voice")
-        if not live or not live.enabled or button is None or not button.winfo_exists():
-            return
-        previous = getattr(button, "voice_menu", None)
-        if previous:
-            previous.destroy()
-        menu = button.voice_menu = tk.Menu(button, tearoff=False)
-        selected = menu.selection = tk.StringVar(master=button, value=live.voice_choice or "")
-
-        def option(parent, label, key):
-            parent.add_radiobutton(label=label, variable=selected, value=key,
-                                   command=lambda: live.choose_voice(key or None))
-
-        option(menu, "Automatic", "")
-        if live.has_qwen:
-            for name in ("Ryan", "Aiden", "Serena", "Vivian"):
-                option(menu, f"{name} · Qwen", "qwen:" + name.lower())
-        native = tk.Menu(menu, tearoff=False)
-        voices = self._cached_voices
-        if voices is None and speak._CACHE is not None:
-            voices = self._cached_voices = list(speak._CACHE)
-        if voices is None:
-            self._warm_voices()
-            native.add_command(label="Loading voices…", state="disabled")
-        else:
-            for voice in voices:
-                if voice.engine == "say":
-                    option(native, voice.name, "say:" + voice.name)
-        menu.add_cascade(label="Mac voices", menu=native)
-        menu.add_separator()
-        if live.has_amphion:
-            auto = menu.auto = tk.BooleanVar(master=button, value=live.auto_reflect)
-            menu.add_checkbutton(label="Reflect after a pause", variable=auto,
-                                 command=lambda: live.set_auto_reflect(auto.get()))
-        menu.add_command(label="Preview voice", command=live.preview_voice,
-                         state="disabled" if self.session.asking or live.speaking else "normal")
-        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-
-    def _make_live_draft(self, parent):
-        # The local transcript is distinct from both the conversation history
-        # and the editable composer. It never goes through composer key bindings.
-        panel = _panel(parent, self.palette["sheet-sunken"], self.palette["line"],
-                       inset=10, fill="x", pady=(0, 6))
-        title = tk.Frame(panel, bg=panel["bg"])
-        title.pack(fill="x")
-        heading = "Local draft" if self.text_scale <= 1.5 else "Local"
-        self._label(title, heading, size=12, bold=True, role="ask-mark").pack(side="left")
-        self._register("live-actions", tk.Frame(title, bg=panel["bg"])).pack(side="right")
-        self._live_field(panel, "live-draft")
-        self._live_field(panel, "live-reflection")
-        self._draft_text = self._reflection = self._live_actions = None
-
-    def _live_field(self, panel, key):
-        row = tk.Frame(panel, bg=panel["bg"])
-        text = self._register(key, self._text(row, disabled=True))
-        text.configure(bg=row["bg"], height=1,
-                       spacing2=0, spacing3=0, takefocus=False, cursor="arrow", exportselection=False)
-        text.pack(side="left", fill="x", expand=True)
-        bar = tk.Scrollbar(row, command=text.yview, takefocus=False)
-
-        def scroll(first, last):
-            if float(last) - float(first) < 1:
-                if not bar.winfo_manager():
-                    bar.pack(side="right", fill="y", before=text)
-                bar.set(first, last)
-            else:
-                bar.pack_forget()
-
-        text.configure(yscrollcommand=scroll)
-        text.bind("<Configure>", lambda _: self._fit_live_field(text))
-
-    def _fit_live_field(self, text):
-        if text.winfo_width() <= 1:
-            return
-        lines = text.count("1.0", "end-1c", "displaylines")
-        height = min(2 if self.text_scale > 1 else 3, (lines[0] if lines else 0) + 1)
-        if text.cget("height") != height:
-            text.configure(height=height)
-        text.see("end-1c" if text is self.widget("live-draft") else "1.0")
-
-    def _set_live_text(self, key, value, role):
-        text = self.widget(key)
-        text.configure(state="normal", fg=self.palette[role])
-        text.delete("1.0", "end")
-        if value:
-            text.insert("end", value)
-            text.master.pack(fill="x", pady=(6, 0))
-            self._fit_live_field(text)
-        else:
-            text.master.pack_forget()
-        text.configure(state="disabled")
-
-    def _sync_live_draft(self, live):
-        # Only touch a changed field. A 50 ms refresh must not reset a
-        # selection, the scroll position or an unfinished typed question.
-        if live.draft != self._draft_text:
-            self._draft_text = live.draft
-            from .voice_turn import trigger_words
-            hint = f"Say “{trigger_words(self.session)[1]}” on its own to send this draft."
-            self._set_live_text("live-draft", live.draft or hint, "ink" if live.draft else "ink-2")
-        if live.reflection != self._reflection:
-            self._reflection = live.reflection
-            self._set_live_text("live-reflection", live.reflection, "ask-mark")
-        actions = (bool(live.draft), live.has_amphion, live.can_reflect, live.can_handoff)
-        if actions == self._live_actions:
-            return
-        self._live_actions = actions
-        can_clear, show_reflect, can_reflect, can_send = actions
-        group = self.widget("live-actions")
-        for key in ("live-clear", "live-reflect", "live-handoff"):
-            previous = self.widgets.pop(key, None)
-            if previous is not None:
-                previous.destroy()
-        self._register("live-clear", self._button(
-            group, "Clear", live.clear_draft, enabled=can_clear, quiet=True,
-        )).pack(side="left")
-        if show_reflect:
-            self._register("live-reflect", self._button(
-                group, "Reflect", live.reflect, enabled=can_reflect, quiet=True,
-            )).pack(side="left")
-        self._register("live-handoff", self._button(
-            group, "Send", live.handoff, enabled=can_send, primary=can_send,
-        )).pack(side="left", padx=(4, 0))
-
-    def _sync_live_status(self, live):
-        if live.enabled and not getattr(live, "hands_free", False):
-            self._sync_live_draft(live)
-        label = self.widget("live-status")
-        meter = self.widget("live-meter")
-        if meter is not None:
-            level = getattr(live, "level_db", -180)
-            for i in range(8):
-                active = level > -84 + 8 * i
-                meter.itemconfigure(str(i + 1), fill=self.palette["ask-mark" if active else "control-edge"])
-        text = live.status or "Listening…"
-        recover = self.widget("recover-answer")
-        if recover is not None:
-            action = live.recovery
-            if action:
-                recover.text = action
-                recover.itemconfigure(recover.caption, text=action)
-                if not recover.winfo_manager():
-                    recover.pack(side="right", before=label)
-            elif recover.winfo_manager():
-                recover.pack_forget()
-        stop = self.widget("stop-voice")
-        if label.cget("text") != text:
-            label.configure(text=text)
-        choice = self.widget("live-voice")
-        if live.speaking and not stop.winfo_manager():
-            if choice is not None:
-                choice.pack_forget()
-            label.configure(wraplength=self._pane_width - 86 - stop.winfo_reqwidth())
-            stop.pack(side="right", before=label)
-        elif not live.speaking and stop.winfo_manager():
-            stop.pack_forget()
-            if choice is not None:
-                choice.pack(side="right", before=label)
-        if choice is not None and not live.speaking:
-            width = self._pane_width - 86 - choice.winfo_reqwidth()
-            if int(label.cget("wraplength")) != width:
-                label.configure(wraplength=width)
-
-    def _live_switch(self, box, live):
-        def switch(canvas, x, y, colour, *, size):
-            track = self.palette["ask-mark" if live.enabled else "control-edge"]
-            _rounded(canvas, x - 2, y + 1, x + 18, y + 13, 6, fill=track)
-            left = x + 8 if live.enabled else x
-            canvas.create_oval(left, y + 3, left + 8, y + 11, fill=self.palette["sheet"], outline="")
-
-        self._register("live-toggle", self._button(
-            box, "Live", self.window.toggle_live, chip=True, icon=switch,
-        )).pack(side="left", padx=4)
-
     def _answer_menu(self, parent):
         overflow = tk.Frame(parent, bg=self.palette["raised"], padx=5, pady=5,
                             highlightthickness=1, highlightbackground=self.palette["line"])
@@ -2180,36 +1973,7 @@ class TkFlowWindow:
         suggestions = self.window.suggestions() if not drawer and self.window.current is not None \
             and self.window.current.kind == "conversation" else []
         is_ask = not drawer and (self.window.current is None or self.window.current.kind == "conversation")
-        live = self.window.ask_live if is_ask and enabled and self.window.can_ask and self._live_available else None
-        controller = self.window.ask_live if is_ask and enabled and self.window.can_ask and not self.window.capture_mode else None
-        hands_free = bool(controller and getattr(controller, "hands_free", False))
-        if controller and controller.status and not live:
-            self._label(parent, controller.status, role="wrong-mark", wrap=self._pane_width - 44).pack()
-        if live is not None and (live.enabled or live.status):
-            if live.enabled and not hands_free:
-                self._make_live_draft(parent)
-            row = tk.Frame(parent, bg=self.palette["sheet"])
-            row.pack(fill="x", pady=(0, 7))
-            if live.enabled and not hands_free:
-                self._register("live-voice", self._button(
-                    row, "Voice ▾", self._live_voice_menu, quiet=True,
-                )).pack(side="right")
-            if live.enabled:
-                meter = self._register("live-meter", tk.Canvas(
-                    row, width=32, height=14, bg=self.palette["sheet"], highlightthickness=0))
-                meter.pack(side="left", padx=(5, 1))
-                for i in range(8):
-                    meter.create_rectangle(i * 4, 2, i * 4 + 2, 12, outline="")
-            if hands_free:
-                self._register("recover-answer", self._button(
-                    row, "Replay", lambda: live.recover_answer(self.widget("recover-answer").text),
-                    quiet=True))
-            self._register("stop-voice", self._button(row, "Stop voice", live.interrupt, activate=False))
-            self._register("live-status", self._label(
-                row, "", role="ask-mark" if live.enabled else "wrong-mark", wrap=self._pane_width - 44,
-            )).pack(side="left", fill="x", expand=True, padx=5)
-            self._sync_live_status(live)
-        elif suggestions and enabled and not self.window.perspectives_open and not self.window.job_rows:
+        if suggestions and enabled and not self.window.perspectives_open and not self.window.job_rows:
             row = self._register("suggestions", tk.Frame(parent, bg=self.palette["sheet"]))
             row.pack(fill="x", pady=(0, 7))
             for question in suggestions:
@@ -2260,15 +2024,7 @@ class TkFlowWindow:
         else:
             controls = box
         if is_ask:
-            if controller and (hands_free or not controller.enabled):
-                self._register("hands-free", self._button(
-                    controls, "End hands-free" if hands_free else "Hands-free",
-                    self.window.toggle_hands_free, chip=True,
-                )).pack(side="left", padx=2)
-            if live is not None and not hands_free:
-                self._live_switch(controls, live)
-            if live is None or not live.enabled:
-                self._register("composer-mic", AskMic(controls, self, enabled and not (self.uses_library and self.window.capture_finishing))).pack(side="left", padx=2)
+            self._register("composer-mic", AskMic(controls, self, enabled and not (self.uses_library and self.window.capture_finishing))).pack(side="left", padx=2)
         else:
             mic = self._button(box, "", lambda: None, quiet=True, enabled=enabled, icon=glyphs.mic)
             if enabled:
@@ -2447,8 +2203,6 @@ class TkFlowWindow:
             return self._capture_warning()
         if self.window.current is None:
             self.window.open_conversation()
-        if getattr(self.window.ask_live, "hands_free", False):
-            return "" if self.window.ask_live.send_now() else "Wait for Flow"
         if self.window.current.kind == "note":
             why = self.window.ask_about_note(question)
         else:

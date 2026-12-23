@@ -643,53 +643,6 @@ class TestATapOfTheAskKeys(unittest.TestCase):
             VK_LCONTROL, VK_LMENU, VK_LWIN).up(VK_LWIN, VK_LMENU, VK_LCONTROL)
         self.assertEqual(_fired(presses), ["warm", "ask", "ask-end"])
 
-    def test_the_pill_hands_the_tap_to_the_session_and_stays_armed(self):
-        p = panel_pill(mode=CONVERSE)
-        p.session.free_talk = False
-
-        def toggle():
-            p.session.free_talk = not p.session.free_talk
-            return p.session.free_talk
-        p.session.toggle_free_talk.side_effect = toggle
-        p.hotkeys = mock.Mock()
-        p.hotkeys.drain.return_value = ["ask-toggle"]
-        p._drain_hotkeys()
-        self.assertTrue(p.armed)
-        # The quick press's own release, queued before the tap, is read afterwards.
-        p.session.events.return_value = [mock.Mock(kind="disarm", text="push-to-talk")]
-        p._pump_events()
-        self.assertTrue(p.armed, "the release of the tap is not the end of talking")
-        p._drain_hotkeys()
-        self.assertFalse(p.armed)
-
-    def test_the_strip_says_it_is_open_and_how_to_stop(self):
-        p = panel_pill(mode=CONVERSE, panel_flows=False)
-        p.session.free_talk = True
-        p.session.live = mock.Mock(talking=False)
-        p.hotkeys = mock.Mock()
-        p.hotkeys.ask_chord.describe.return_value = "ctrl+alt+win"
-        self.assertEqual(p._listening_text(),
-                         "talking freely - tap ctrl+alt+win to stop")
-        p.session.live.talking = True
-        self.assertEqual(p._listening_text(),
-                         "the voice is talking - hold ctrl+alt+win to cut in")
-
-    def test_the_line_shows_with_the_rising_panel_too(self):
-        # Found driving the real app: the owner's profile has the panel rising, and
-        # the line was suppressed with it - an open microphone with no sign of it.
-        p = panel_pill(mode=CONVERSE, panel_flows=True)
-        p.session.free_talk = True
-        p.session.live = mock.Mock(talking=False)
-        p.hotkeys = mock.Mock()
-        p.hotkeys.ask_chord.describe.return_value = "ctrl+alt+win"
-        self.assertEqual(p._listening_text(), "talking freely - tap ctrl+alt+win to stop")
-
-    def test_a_question_out_has_its_own_line(self):
-        p = panel_pill(mode=CONVERSE, panel_flows=False)
-        p.session.free_talk = True
-        p.session.state = State.ASKING
-        self.assertEqual(p._listening_text(), "")
-
     def test_the_talk_chords_tap_still_toggles(self):
         from flow import hold
         from test_chord import _fired

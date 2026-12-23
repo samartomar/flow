@@ -220,21 +220,6 @@ class PreviewRouting(unittest.TestCase):
         self.assertEqual(s.thread.tail(), [])
         self.assertEqual(s.draft.text, "")
 
-    def test_live_small_talk_finishes_in_the_conversation(self):
-        s = session()
-        s.flow_window = mock.Mock(visible=False)
-        s.live = voice = mock.Mock()
-        s._live_event(voice, "heard", "Hi")
-        s._live_event(voice, "saying", "Hel")
-        s._live_event(voice, "said", "Hello")
-        s.flow_window.open.assert_called_with("conversation")
-        self.assertEqual([(e.kind, e.text) for e in s.events()],
-                         [("window_partial", "Hel"), ("answer", "Hello")])
-        self.assertEqual([e["text"] for e in s.exchanges], ["Hi", "Hello"])
-        s._live_retelling = True
-        s._live_event(voice, "said", "Reworded result")
-        self.assertEqual(s.exchanges[-1]["text"], "Hello")
-
     def test_callback_consumes_reply_without_routing_to_pill(self):
         s = session()
         done = mock.Mock()

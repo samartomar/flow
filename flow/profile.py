@@ -698,14 +698,6 @@ class Profile:
         #: 4.9 s), and what ACP does buy - first words in 1.5-2.6 s, an instant stop,
         #: sessions - is only seen once the answer is shown as it arrives.
         self.acp: bool = False
-        #: The live voice in Ask (`flow.live`): codex's realtime voice talks and the
-        #: agent works. Off unless chosen - it sends speech to OpenAI as audio.
-        self.live_voice: bool = False
-        # Independent of the realtime provider and regular read-aloud voice.
-        self.ask_live_voice: str | None = None
-        self.hands_free_excerpts = True
-        self.ask_live_enabled = False
-        self.ask_live_auto_reflect = True
         #: Where words land, per app (decisions.md 2026-12-04, "Companions"): the app's
         #: executable, lower case, to "draft" (they wait as a draft you talk to and then
         #: send) or "paste" (at once). An app not named pastes at once, as Flow always has.
@@ -968,11 +960,6 @@ class Profile:
                 self.cli_model = ""
             self.cli_effort = take("cli_effort", _text, EFFORT_DEFAULT)
             self.acp = take("acp", _flag, False)
-            self.live_voice = take("live_voice", _flag, False)
-            self.ask_live_voice = take("ask_live_voice", _text)
-            self.hands_free_excerpts = take("hands_free_excerpts", _flag, True)
-            self.ask_live_enabled = take("ask_live_enabled", _flag, False)
-            self.ask_live_auto_reflect = take("ask_live_auto_reflect", _flag, True)
             landing = take("landing", lambda v, _d=None: v if isinstance(v, dict) else {}, {})
             self.landing = {k.lower(): v for k, v in landing.items()
                             if isinstance(k, str) and v in ("draft", "paste")}
@@ -1155,11 +1142,6 @@ class Profile:
             "cli_model": self.cli_model,
             "cli_effort": self.cli_effort,
             "acp": self.acp,
-            "live_voice": self.live_voice,
-            "ask_live_voice": self.ask_live_voice,
-            "hands_free_excerpts": self.hands_free_excerpts,
-            "ask_live_enabled": self.ask_live_enabled,
-            "ask_live_auto_reflect": self.ask_live_auto_reflect,
             "landing": dict(self.landing),
             "screen": self.screen,
             "cli_models": list(self.cli_models),

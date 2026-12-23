@@ -99,8 +99,8 @@ jobs:
       - name: the entry point starts
         run: uv run flow --help
 
-      - name: Check Live and Edge audio with the optional engines installed
-        run: uv run --locked --extra live --extra edge python packaging/check_audio.py
+      - name: Check Edge audio with the optional engine installed
+        run: uv run --locked --extra edge python packaging/check_audio.py
 
   linux-lite:
     name: suite (ubuntu-latest, headless lite)
@@ -267,6 +267,5 @@ jobs:
         run: |
           set -euo pipefail
           uvx pip-audit --disable-pip --strict -r "$RUNNER_TEMP/locked-all.txt"
-          uvx pip-audit --disable-pip --strict -r flow/live-requirements.txt
           uvx pip-audit --disable-pip --strict -r flow/voice-requirements.txt
           uvx pip-audit --disable-pip --strict -r flow/edge-requirements.txt

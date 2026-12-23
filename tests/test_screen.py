@@ -847,57 +847,6 @@ class TestSayingIt(unittest.TestCase):
         cap.assert_not_called()
 
 
-class TestSayingItToTheLiveVoice(unittest.TestCase):
-    """With the live voice on, Flow hears the words too, and the task the voice hands over
-    a moment later carries the picture."""
-
-    def setUp(self):
-        self.s = session()
-        self.s.toggle_mode(to=CONVERSE)
-        self.s.live = mock.Mock(talking=False)
-        self.addCleanup(self.s.close)
-
-    def test_the_words_picture_the_window_before_the_task_arrives(self):
-        made = shot("Code.exe")
-        got = {}
-
-        def answer(question, **kw):
-            got.update(kw)
-            return "A failing test.", "claude"
-
-        with mock.patch.object(screen, "capture", return_value=(made, "")) as cap, \
-                mock.patch("flow.session.ask", side_effect=answer):
-            self.s._route("what do you see now")
-            settle(self.s, lambda: self.s.screen_armed)
-            cap.assert_called_once()
-            # The voice's hand-off, in its own words.
-            self.s._start_ask("Describe the error in the window", live_task=True)
-            settle(self.s, lambda: "image" in got)
-        self.assertEqual(got["image"], made.path)
-
-    def test_model_delegation_text_alone_does_not_capture_the_screen(self):
-        # SEC-34: model-authored delegation text must not authorize a screenshot
-        # unless the user's own speech or screen_mode/eye click already requested it.
-        made = shot("Code.exe")
-        got = {}
-
-        def answer(question, **kw):
-            got.update(kw)
-            return "No image was sent.", "claude"
-
-        with mock.patch.object(screen, "capture", return_value=(made, "")) as cap, \
-                mock.patch("flow.session.ask", side_effect=answer):
-            self.s._start_ask("What is on the user's screen?", live_task=True)
-            settle(self.s, lambda: "image" in got)
-        cap.assert_not_called()
-        self.assertIsNone(got["image"])
-
-    def test_other_words_picture_nothing(self):
-        with mock.patch.object(screen, "capture") as cap:
-            self.s._route("how many files are in this folder")
-        cap.assert_not_called()
-
-
 class TestStaleCleanup(unittest.TestCase):
     def test_cleanup_stale_removes_old_dirs_and_keeps_active_ones(self):
         import tempfile

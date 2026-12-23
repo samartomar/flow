@@ -21,8 +21,6 @@ def snapshot(w):
     preview = tab.refinement if note else None
     field = w.view.capture_input() if w.capture_mode or mode == "ask" else ""
     workspace, folders = w.ask_workspaces() if mode == "ask" else ("", [])
-    live = w.ask_live if mode == "ask" else None
-    hands_free = bool(live and live.enabled and live.hands_free)
     plan = w.plan_answer if mode == "ask" else ""
     return {
         "compactNotes": bool(w.native_notes and w.compact and mode == "notes"),
@@ -30,15 +28,7 @@ def snapshot(w):
         "plan": plan,
         "canCopySession": bool(mode == "ask" and w.native_session_id and not w.session.asking),
         "planReady": bool(plan and w.current_exchanges and w.current_exchanges[-1].get("plan_ready")),
-        "handsFreeAvailable": bool(live and (not live.enabled or hands_free)),
-        "handsFree": hands_free,
-        "micLevel": max(0, min(8, round((live.level_db + 84) / 8))) if hands_free else 0,
-        "sendPhrase": live.enter_phrase if hands_free else "",
-        "recovery": live.recovery if hands_free else "",
-        "voiceStatus": (live.status if hands_free else
-                        w.ask_progress or (live.status if live and not live.enabled else "")
-                        if mode == "ask" else ""),
-        "speaking": bool(hands_free and live.speaking),
+        "voiceStatus": w.ask_progress if mode == "ask" else "",
         "agent": getattr(agents.conversation_cli(w.session), "name", "") if mode == "ask" else "",
         "workspace": workspace, "workspaces": folders,
         "mode": mode, "id": tab.id if tab else "", "title": tab.title if tab else "",
@@ -70,9 +60,6 @@ def editor_action(w, body):
                               body.get("selection") if body["focused"] is True else None)
         if body.get("mode") == "ask" and "focused" in body:
             w.home_ask_focus(body.get("id"), body["focused"] is True)
-            if (w.current and w.current.id == body.get("id") and w.ask_live
-                    and w.ask_live.hands_free and body.get("listening") is True):
-                w.ask_live.touch_home()
         return snapshot(w)
     item = w.current.id if w.current else ""
     if (body.get("id"), body.get("mode"), body.get("capture")) != (item, w.library_mode, w.capture_mode):
@@ -82,22 +69,6 @@ def editor_action(w, body):
     value = body.get("value", "")
     if not isinstance(value, str) or "\x00" in value:
         raise ValueError("Expected text")
-    if w.library_mode == "ask" and w.ask_live and w.ask_live.hands_free:
-        if action in ("stop-hands-free", "new", "workspace", "select"):
-            w.stop_live()
-            if action == "stop-hands-free":
-                return snapshot(w)
-        elif action in ("Replay", "Retry", "Keep words"):
-            if not w.ask_live.recover_answer(action):
-                raise ValueError("The response changed. Check the conversation.")
-            return snapshot(w)
-        elif action == "stop-voice":
-            w.ask_live.interrupt()
-            return snapshot(w)
-        elif action == "ask":
-            if not w.ask_live.send_now():
-                raise ValueError("Check the draft and wait for Flow to finish.")
-            return snapshot(w)
     if action == "edit":
         text = body.get("base")
         if not isinstance(text, str):
@@ -155,11 +126,6 @@ def editor_action(w, body):
                 if why:
                     raise ValueError(why)
                 w.view.set_capture_input("")
-        elif action == "start-hands-free":
-            if w.ask_live and not w.ask_live.enabled:
-                w.toggle_hands_free()
-        elif action in ("stop-hands-free", "stop-voice"):
-            pass  # A spoken stop may already have released the microphone.
         elif action == "mic":
             w.start_conversation_dictation()
         elif action == "answer-style":
