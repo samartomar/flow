@@ -557,6 +557,29 @@ def _mac_screens() -> list[tuple[tuple, tuple]]:
     return [(flip(f), flip(v)) for f, v in frames if f.w > 0 and f.h > 0]
 
 
+def mac_pill_button(win, verify_window=False) -> bool | None:
+    """Current left button state, or None for a covered pill or modified click."""
+    number = _objc_send(ctypes.c_long)
+    if number is None:
+        return None
+    send, cls, sel = number
+    event = cls(b"NSEvent")
+    buttons = send(event, sel(b"pressedMouseButtons"))
+    if buttons & ~1 or send(event, sel(b"modifierFlags")) & (0xf << 17):
+        return None
+    if verify_window:
+        point = _objc_send(_CGPoint)
+        top = _objc_send(ctypes.c_long, _CGPoint, ctypes.c_long)
+        ns = _ns_window_of(win)
+        if not ns or not point or not top:
+            return None
+        pos = point[0](event, sel(b"mouseLocation"))
+        front = top[0](cls(b"NSWindow"), sel(b"windowNumberAtPoint:belowWindowWithWindowNumber:"), pos, 0)
+        if front != send(ns, sel(b"windowNumber")):
+            return None
+    return bool(buttons)
+
+
 def _mac_pointer() -> tuple[int, int] | None:
     """The mouse on a Mac (`NSEvent.mouseLocation`), in Tk's coordinates."""
     got = _objc_send(ctypes.c_void_p)

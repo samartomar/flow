@@ -838,10 +838,8 @@
           <a class="btn sm" href="#/settings/agent">Agents &amp; Models</a>
           ${ag.available.length ? `
           ${(ag.down || []).map((c) => `<p class="note warn"><b>${esc(c.name)} did not answer</b>${(ag.down || []).length < ag.available.length ? ", so Flow is trying it last for now" : ""}: ${esc(c.why)}. ${(ag.down || []).length < ag.available.length ? "Fix it or pick another above - Flow tries it first again as soon as it answers." : "It is still asked each time."}</p>`).join("")}
-          ${ag.desktop ? `<div class="row"><span class="note">DeskDive display</span>${seg([["click","Ask each time"],["never","Never"]],ag.screen==="never"?"never":"click","screen","Share display with Local AI or Codex")}</div>
-          <p class="fine">Use the eye in Ask to preview a display or start desktop control for one question. Stop ends control immediately.</p>` : `
           <div class="row"><span class="note">Show your window</span>${seg([["click", "When I click the eye"], ["always", "Every question"], ["never", "Never"]], ag.screen, "screen", "When a question carries a picture of your window")}</div>
-          <p class="fine">In Ask, say "what's on my screen" or "look at this", or click the eye in the Ask panel's top strip. The window it pictures gets a violet outline until the question goes, and the picture is deleted once the answer is back.</p>`}
+          <p class="fine">In Ask, say "what's on my screen" or "look at this", or click the eye in the Ask panel's top strip. The window it pictures gets a violet outline until the question goes, and the picture is deleted once the answer is back.</p>
           <div class="row"><label class="note" for="cli-timeout">Wait up to</label><input id="cli-timeout" class="input" type="number" min="1" max="600" step="1" value="${Math.round(ag.timeout)}"><span class="note grow">seconds${ag.ask_timeout > ag.timeout ? `; a question gets ${Math.round(ag.ask_timeout)}, because reading a project takes longer than a rewrite` : ""}</span><button type="button" class="btn sm" data-act="cli-timeout">Save</button></div>`
           : '<p class="note">None found. Install <span class="mono">claude</span> or <span class="mono">codex</span> and sign in to it - Flow finds it on your PATH.</p>'}
         </section>

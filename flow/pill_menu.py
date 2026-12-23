@@ -14,7 +14,6 @@ from .ui import (CHIP, FONT_BODY, FONT_CHIP, MUTED, RING_OUTER, SHELL, TEXT,
 ASK_OPTIONS = "Ask options"
 PILL_OPTIONS = "Pill options"
 NEXT_STYLE = "Style for next dictation…"
-DESKDIVE_SETUP = "DeskDive and local AI…"
 
 
 def key_hint(shortcut):
@@ -23,23 +22,9 @@ def key_hint(shortcut):
     return "".join(modifiers.get(part.lower(), part.upper()) for part in shortcut.split("+"))
 
 
-def deskdive_mark(canvas, x, y, *, small=False):
-    """Show just the symbol from DeskDive's official dark wordmark."""
-    # Cache each size on its canvas. Tk drops an image when its last Python reference dies.
-    size = 16 if small else 20
-    images = vars(canvas).setdefault("_deskdive_marks", {})
-    if size not in images:
-        path = Path(__file__).parent / "assets" / "deskdive" / f"mark-{size}.png"
-        images[size] = tk.PhotoImage(master=canvas, file=str(path))
-    canvas.create_image(x, y, image=images[size])
-
-
 def _mark(canvas, label, y, selected):
     if selected:
         canvas.create_line(17, y, 21, y + 4, 29, y - 5, width=1.5, fill=TEXT)
-        return
-    if label == DESKDIVE_SETUP:
-        deskdive_mark(canvas, 23, y, small=True)
         return
     if label == ASK_OPTIONS:
         glyphs.mode(canvas, 15, y - 8, MUTED, "converse", size=16)

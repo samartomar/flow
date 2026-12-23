@@ -35,27 +35,35 @@ class DictateStyles(unittest.TestCase):
         p._shell_w = 192
         p._hovering = True
         p._open_capsule_menu = mock.Mock()
+        p._open_library = mock.Mock()
+        p._open_notes = mock.Mock()
         p._activate_capsule = mock.Mock()
-        for x, action in [(12, DICTATE), (56, DICTATE + "-menu"), (94, REFINE),
-                          (106, REFINE), (142, CONVERSE), (180, CONVERSE + "-menu")]:
+        dx = p._group_inset()
+        for x, action in [(dx + 12, DICTATE), (dx + 73, CONVERSE),
+                          (dx + 103, CONVERSE + "-menu"), (dx + 133, "notes")]:
             event = SimpleNamespace(x=x, y=17, x_root=x, y_root=17)
             p._on_hover(event)
             self.assertEqual(p._hover_part, action)
             self.assertEqual(p._split_hit(event), action)
-            if action == REFINE:
-                self.assertTrue(p._split_tooltip()[0].startswith("Notes"))
+            if action == "notes":
+                self.assertEqual(p._split_tooltip(), ("Open Notes",))
             p._on_press(event)
             p._on_release()
             if action.endswith("-menu"):
                 p._open_capsule_menu.assert_called_once_with(action[:-5])
                 p._open_capsule_menu.reset_mock()
+            elif action == "notes":
+                p._open_notes.assert_called_once_with()
+                p._open_notes.reset_mock()
+            elif action == CONVERSE:
+                p._open_library.assert_called_once_with("conversation")
+                p._open_library.reset_mock()
             else:
                 p._activate_capsule.assert_called_once_with(action)
                 p._activate_capsule.reset_mock()
 
-    def test_real_mac_groups_offer_one_time_styles_without_replacing_desktop_setup(self):
+    def test_real_mac_groups_offer_one_time_styles(self):
         p = self.p
-        p.session.desktop_eye = mock.Mock(ready=True, available=True, binary=True, native_enabled=True)
         p._pill_menu = mock.Mock(side_effect=[mock.Mock(), mock.Mock()])
         p._open_home = mock.Mock()
         p._set_split = mock.Mock()
@@ -67,8 +75,7 @@ class DictateStyles(unittest.TestCase):
         p._open_capsule_menu(CONVERSE)
         commands = {c.kwargs["label"]: c.kwargs.get("command")
                     for c in p._capsule_menu.add_command.call_args_list}
-        commands["DeskDive and local AI…"]()
-        p._open_home.assert_called_once_with("settings/agent")
+        self.assertNotIn("Desktop control…", commands)
         commands["Style for next dictation…"]()
         choices = {c.kwargs["label"]: c.kwargs.get("command")
                    for c in p._capsule_menu.add_command.call_args_list}
@@ -78,7 +85,6 @@ class DictateStyles(unittest.TestCase):
 
     def test_right_click_and_chevron_share_a_short_menu(self):
         p = self.p
-        p.session.desktop_eye = mock.Mock(ready=True, available=True, binary=True, native_enabled=True)
         p._menu = mock.Mock()
         p._set_split = mock.Mock()
         p._pill_menu = mock.Mock(side_effect=lambda: mock.Mock())

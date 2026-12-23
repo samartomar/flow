@@ -47,6 +47,35 @@ class FocusDelivery(TestCase):
         self.assertIn("Paste last", self.p._notice_text)
         self.assertFalse(self.p._notice_action)
 
+    def test_gap_beside_capsule_never_switches_dictation_to_draft(self):
+        p = self.p
+        p._split = True
+        p.panel_flows = False
+        p.hotkeys = mock.Mock(hook=None)
+        p.hotkeys.chord.describe.return_value = "ctrl+cmd"
+        p.session.flow_window = object()
+        p.session.target_app = "ChatGPT"
+        p.session.profile = mock.Mock(landing={})
+        self.front.return_value = 444
+        gap = mock.Mock(x=p.dev(p._row_x() + p._group_inset() + 53), y=p.dev(p._capsule_off + 16))
+        for pin in (0, 88):
+            with self.subTest(pin=pin):
+                p.pinned = pin
+                p.session.profile.landing.clear()
+                p._on_press(gap)
+                p._on_release(gap)
+                self.assertEqual(p.session.profile.landing, {})
+                p.session.profile.save.assert_not_called()
+                p.session.draft.text = p.session.send.return_value = "next phrase"
+                p._send_pending = True
+                with mock.patch.object(uc, "window_alive", return_value=True), \
+                        mock.patch.object(uc, "foreground_hwnd", return_value=88):
+                    p._pump_send()
+                self.send.assert_called_once_with("next phrase", 88)
+                self.send.reset_mock()
+        p._toggle_landing()
+        self.assertEqual(p.session.profile.landing, {"chatgpt": "draft"})
+
     def test_next_external_phrase_goes_to_the_editor(self):
         self.front.return_value = 444
         self.p._deliver("external", typed=True)
@@ -224,7 +253,7 @@ class FocusDelivery(TestCase):
         self.p.pinned = 88
         with mock.patch.object(uc, "window_alive", return_value=True), \
                 mock.patch.object(uc, "owned_by_flow", return_value=True), \
-                mock.patch.object(uc, "foreground_hwnd", side_effect=[12, 88]), \
+                mock.patch.object(uc, "foreground_hwnd", side_effect=[12, 88, 88]), \
                 mock.patch.object(uc, "bring_forward", return_value=True) as activate, \
                 mock.patch.object(uc.time, "sleep"):
             self.probe.side_effect = lambda _: self.assertEqual(activate.call_args, mock.call(88))
@@ -265,7 +294,7 @@ class FocusDelivery(TestCase):
         self.probe.return_value = False
         with mock.patch.object(uc, "window_alive", return_value=True), \
                 mock.patch.object(uc, "owned_by_flow", return_value=True), \
-                mock.patch.object(uc, "foreground_hwnd", side_effect=[12, 88]), \
+                mock.patch.object(uc, "foreground_hwnd", side_effect=[12, 88, 88]), \
                 mock.patch.object(uc, "bring_forward", return_value=True) as activate, \
                 mock.patch.object(uc.time, "sleep"):
             self.p._deliver("in the pin", typed=True)

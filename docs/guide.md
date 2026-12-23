@@ -31,8 +31,7 @@ send the text to your selected agent after you finish speaking.
 
 **Control+1** starts or stops dictation into Notes. **Control+2** does the same
 in Ask, where you can review the question before sending. Select existing
-text and press **Option+Shift+X** for Transforms. The optional
-[Desktop pill](deskdive.md) opens DeskDive directly.
+text and press **Option+Shift+X** for Transforms.
 
 ### Windows controls and shared features
 
@@ -1617,15 +1616,6 @@ setting would be worse than an ungrounded question — the project moved, and Fl
 the thing that should stop working.
 
 ### Showing it your screen
-
-#### Mac with DeskDive
-
-Open **Flow Home → Settings → Agents & Models** to install or connect DeskDive
-and select a local vision model. Click the **Desktop** pill to start
-DeskDive’s native session, or choose **Display** in Ask to preview a screenshot
-or start a control turn. [Set up and use DeskDive](deskdive.md).
-
-#### Without DeskDive
 
 **Say it.** Hold `ctrl+alt+win` and ask about your screen in so many words — *"what's on
 my screen?"*, *"look at this error"*, *"what do you see?"*, *"what's in this window?"* — and

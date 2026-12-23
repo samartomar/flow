@@ -4169,8 +4169,6 @@ class TestCompactPillAuditRegressions(unittest.TestCase):
         p = pill(state=State.LISTENING, mode=DICTATE, capturing=True,
                  _hover_part="pin", _press_talking=True)
         p._capture_workspace = mock.Mock(return_value=True)
-        eye = SimpleNamespace(ready=True, enabled=True, available=True, binary=True, native_enabled=True)
-        p._desktop_surface = mock.Mock(return_value=eye)
         p._row_offset = 10
         mark = p._primary_mark_rect()
         left = p._tooltip_left(40)

@@ -41,7 +41,7 @@ MANIFESTS = ("fetch_accent_data.py", "ingest_recordings.py", "reference_shots.py
 CONFIGS = ("build_mac_app.py",)
 
 # These checks serialize loopback HTTP requests and print their results to stdout.
-HTTP_PROBES = ("check_desktop_cross_app.py", "check_desktop_voice.py")
+HTTP_PROBES = ()
 
 
 class TestEveryBenchResultNamesWhatProducedIt(unittest.TestCase):

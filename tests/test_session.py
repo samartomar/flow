@@ -540,12 +540,6 @@ class TestSplit2SessionRegressions(unittest.TestCase):
         self.assertFalse(s2._mic_lingering)
         self.assertEqual(order, ["release", "use:USB Mic", "reopen"])
 
-        # X3: set_screen_mode("never") stops desktop_eye.native.stop().
-        s2.desktop_eye = mock.Mock()
-        s2.set_screen_mode("never")
-        s2.desktop_eye.stop.assert_called_once_with()
-        s2.desktop_eye.native.stop.assert_called_once_with()
-
     def test_append_dictation_early_return_and_draft_attaching_punctuation(self):
         s = Session(asr=FakeTranscriber([]), mic=FakeMic())
         self.addCleanup(s.close)

@@ -96,11 +96,11 @@ class TestPrimaryPill(unittest.TestCase):
             p._draw()
             self.assertEqual(p._mac_pieces(), [(0, 0, 40, 8, 4, "all")])
             self.assertEqual(p._shell_xy, (576, 813))
-            self.assertEqual([line[1] for line in p.paint.lines[-4:]], ["#efeff4"] * 3 + ["#bb94ff"])
+            self.assertEqual([line[1] for line in p.paint.lines[-4:]], ["#efeff4"] * 4)
             p._on_enter(SimpleNamespace(x=8, y=4))
             p._draw()
             self.assertEqual(p._shell_xy, (500, 800))
-            self.assertEqual(len(p._mac_pieces()), 3)
+            self.assertEqual(len(p._mac_pieces()), 2)
             p._on_leave()
             self.assertFalse(p._idle_bar())
             with mock.patch.object(uc.time, "perf_counter", return_value=p._split_close_at + .01):
@@ -144,7 +144,7 @@ class TestPrimaryPill(unittest.TestCase):
         p._mac_reshape.reset_mock()
         p.winfo_pointerxy = lambda: (644, 817)
         p._pump_split()
-        self.assertEqual(p._hover_part, CONVERSE)
+        self.assertEqual(p._hover_part, "notes")
         p._mac_reshape.assert_called_once()
 
     @mock.patch("flow.ui_compact.sys.platform", "darwin")
@@ -160,21 +160,21 @@ class TestPrimaryPill(unittest.TestCase):
         p.winfo_pointerxy = lambda: (581, 817)
         p._pump_split()
         p._set_split(True)
-        self.assertEqual(p._hover_part, REFINE)
+        self.assertEqual(p._hover_part, CONVERSE)
         height = p._shell_h
-        for x, part in [(571, REFINE), (522, DICTATE), (571, DICTATE),
-                        (581, REFINE), (621, REFINE), (644, CONVERSE)]:
+        for x, part in [(574, CONVERSE), (533, DICTATE), (574, DICTATE),
+                        (581, CONVERSE), (620, f"{CONVERSE}-menu"), (654, "notes")]:
             p.winfo_pointerxy = lambda: (x, 817)
             p._pump_split()
             self.assertEqual(p._shell_h, height)
             self.assertEqual(p._hover_part, part)
-            if x in (571, 621):
+            if x == 574:
                 gap = SimpleNamespace(x=x-500, y=p._capsule_off+17)
                 self.assertFalse(p._split_hit(gap))
         p._canvas_hover(SimpleNamespace(type=uc.tk.EventType.Motion, x=144, y=17))
         p._canvas_hover(SimpleNamespace(type=uc.tk.EventType.Leave))
         self.assertEqual(p._shell_h, height)
-        self.assertEqual(p._hover_part, CONVERSE)
+        self.assertEqual(p._hover_part, "notes")
         p.winfo_pointerxy = lambda: (720, 817)
         p._pump_split()
         self.assertFalse(p._hovering)

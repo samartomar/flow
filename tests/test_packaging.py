@@ -341,9 +341,9 @@ if __name__ == "__main__":
     unittest.main()
 
 
-#: What the sdist may weigh, compressed. The product is 19 files and 536 KB; the bound is
-#: generous against that and still an order of magnitude under what was shipping.
-SDIST_MAX_BYTES = 2_000_000
+#: What the sdist may weigh, compressed. Includes the bundled 1.29 MB
+#: `flow/assets/silero/silero_vad_16k_op15.onnx` model used by `flow/speech_edges.py`.
+SDIST_MAX_BYTES = 3_500_000
 
 
 class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
@@ -412,9 +412,6 @@ class TestTheSdistCarriesOnlyWhatAnInstallNeeds(unittest.TestCase):
         for name in ("LOOP_PLAN.md", "NEEDS_YOU.md"):
             with self.subTest(name=name):
                 self.assertEqual(self.carried(f"/{name}"), [])
-
-    def test_separate_deskdive_sources_stay_out_of_the_python_package(self):
-        self.assertEqual(self.carried("/native/deskdive/"), [])
 
     def test_nor_are_the_design_sources(self):
         self.assertEqual(self.carried("/design/"), [])
