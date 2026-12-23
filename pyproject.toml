@@ -136,6 +136,7 @@ exclude = [
     "docs/testing/",
     "docs/development.md",
     "docs/english-qualification.md",
+    "docs/hindi-qualification.md",
     "docs/gpu-pascal.md",
     "docs/mac-desk-check.md",
     "docs/mac-parity.md",

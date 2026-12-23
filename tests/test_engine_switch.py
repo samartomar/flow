@@ -278,7 +278,8 @@ class TestManagedBuild(_Case):
                 mock.patch.object(parakeet, "model_present", return_value=True):
             self.session.home.stage_build("gpu")
             self.assertTrue(pump(self.session, lambda: self.session.engine_variant == "int8"))
-        self.assertEqual(self.session.home.build_choices, ("v2-int8", "int8"))
+        extras = tuple(k for k in parakeet.OPT_IN_BUILDS if not parakeet.missing_runtime(k))
+        self.assertEqual(self.session.home.build_choices, ("v2-int8", "int8", *extras))
         self.assertEqual(reloaded(self.profile.path).speech_build, "int8")
 
     def test_interrupted_english_setup_retries_offline_then_loads_and_restarts_cached(self):

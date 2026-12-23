@@ -1,0 +1,150 @@
+{
+  "model": "handy-computer/Qwen3-ASR-0.6B-gguf (Q8_0, transcribe.cpp v0.6.0, cpu)",
+  "backend": "cpu",
+  "native_version": "0.6.0",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.067,
+  "rss_before_mb": 124.2,
+  "rss_after_load_mb": 372.7,
+  "rss_load_delta_mb": 248.4,
+  "rss_after_warm_mb": 1253.9,
+  "warm_output": {
+    "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो",
+    "lang": "hi",
+    "mean_logprob": null,
+    "meta": {
+      "has_tokens": false,
+      "has_segments": true,
+      "sample_seg_fields": [
+        "text",
+        "t0_ms",
+        "t1_ms",
+        "first_word",
+        "n_words",
+        "first_token",
+        "n_tokens",
+        "speaker_id"
+      ],
+      "sample_tok_fields": []
+    }
+  },
+  "fleurs_hi_10": {
+    "n": 10,
+    "wer": 16.48,
+    "cer": 9.93,
+    "word_errors": 44,
+    "ref_words": 267,
+    "audio_s": 113.64,
+    "decode_s": 13.56,
+    "rtf": 0.1193,
+    "p50_ms": 1238.8,
+    "p95_ms": 2059.2,
+    "lang_counts": {
+      "hi": 10
+    },
+    "lat_char_pct": 4.6,
+    "logprob_pcts": {
+      "n": 0,
+      "p1": null,
+      "p5": null,
+      "p50": null,
+      "p95": null,
+      "min": null,
+      "max": null
+    }
+  },
+  "edacc_10": {
+    "wer_combined": 13.11,
+    "rtf": 0.0752,
+    "p50_ms": 419.4,
+    "p95_ms": 990.4,
+    "lang_counts": {
+      "en": 10
+    },
+    "groups": {
+      "indian": {
+        "wer": 12.04,
+        "errors": 13,
+        "words": 108,
+        "clips": 5,
+        "empty": 0,
+        "rtf": 0.0699,
+        "lang_counts": {
+          "en": 5
+        },
+        "logprob_pcts": {
+          "n": 0,
+          "p1": null,
+          "p5": null,
+          "p50": null,
+          "p95": null,
+          "min": null,
+          "max": null
+        }
+      },
+      "us-control": {
+        "wer": 14.67,
+        "errors": 11,
+        "words": 75,
+        "clips": 5,
+        "empty": 0,
+        "rtf": 0.0859,
+        "lang_counts": {
+          "en": 5
+        },
+        "logprob_pcts": {
+          "n": 0,
+          "p1": null,
+          "p5": null,
+          "p50": null,
+          "p95": null,
+          "min": null,
+          "max": null
+        }
+      }
+    }
+  },
+  "prefix_gate_hi": {
+    "budget_s": 1.5,
+    "rows": [
+      {
+        "secs": 2,
+        "median_ms": 229.4,
+        "max_ms": 232.7,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 5,
+        "median_ms": 591.7,
+        "max_ms": 595.3,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 10,
+        "median_ms": 1231.3,
+        "max_ms": 1241.6,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 15,
+        "median_ms": 1976.7,
+        "max_ms": 2003.3,
+        "pass_1_5s": false
+      },
+      {
+        "secs": 20,
+        "median_ms": 2778.5,
+        "max_ms": 2809.1,
+        "pass_1_5s": false
+      },
+      {
+        "secs": 28,
+        "median_ms": 3833.8,
+        "max_ms": 3848.0,
+        "pass_1_5s": false
+      }
+    ],
+    "longest_pass_s": 10
+  },
+  "rss_peak_mb": 1489.5
+}

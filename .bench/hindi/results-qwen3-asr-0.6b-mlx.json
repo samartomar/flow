@@ -1,0 +1,339 @@
+{
+  "model": "mlx-community/Qwen3-ASR-0.6B-8bit (Metal/MLX)",
+  "revision": "89e96d92ba34aca20b3e29fb10cc284097d1219f",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.593,
+  "rss_before_mb": 61.5,
+  "rss_after_load_mb": 1104.4,
+  "rss_load_delta_mb": 1042.9,
+  "rss_after_warm_mb": 1113.4,
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो",
+      "lang": "['Hindi']",
+      "decode_ms": 186.3
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "text": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए.",
+      "lang": "['Hindi']",
+      "decode_ms": 182.8
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "आज मुझे ऑफिस से घर लौटते बाद थोड़ा देर हो जाएगी",
+      "lang": "['Hindi']",
+      "decode_ms": 196.3
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "text": "अगली हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे.",
+      "lang": "['Hindi']",
+      "decode_ms": 208.2
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "text": "मेरे पास ढाई सौ रुपए हैं और टिकट की कीमत तीन सौ रुपए है",
+      "lang": "['Hindi']",
+      "decode_ms": 214.3
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "text": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपिया जल्दी जवाब दें.",
+      "lang": "['Hindi']",
+      "decode_ms": 236.8
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "text": "P R merge करने से पहले दो कर container restart कर दो",
+      "lang": "['Hindi']",
+      "decode_ms": 130.1
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "text": "ऑल्ट मिडलुर में P K C E add करना है और staging पर deploy करना है",
+      "lang": "['Hindi']",
+      "decode_ms": 175.5
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "text": "कल सुबह दस बजे प्रिया के साथ मीटिंग शेडूल कर दो",
+      "lang": "['Hindi']",
+      "decode_ms": 180.5
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "text": "Cuber needs operator के लिए post gas helm chart mark date करो",
+      "lang": "['Hindi']",
+      "decode_ms": 111.7
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "text": "बग रिप्रेड्यूस नहीं हो रहा प्रदक्षन लाग चेक करते हैं",
+      "lang": "['Hindi']",
+      "decode_ms": 202.3
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "text": "अपी रेट लिमिट बढ़ा दो और टेस्ट स्वीट राउंड कर दो.",
+      "lang": "['Hindi']",
+      "decode_ms": 203.0
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "text": "Please schedule a meeting with Priya on Friday at 10:30.",
+      "lang": "['English']",
+      "decode_ms": 106.4
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "text": "Refactor the oath midway to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "['English']",
+      "decode_ms": 135.5
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिये। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगली हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और तिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें। नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिये। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी.",
+      "lang": "['Hindi']",
+      "decode_ms": 1864.9,
+      "wer": 5.0,
+      "cer": 2.23
+    }
+  ],
+  "fleurs_hi_auto": {
+    "n": 80,
+    "language_arg": "auto",
+    "wer": 19.12,
+    "cer": 10.7,
+    "word_errors": 387,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 36.88,
+    "rtf": 0.039,
+    "p50_ms": 420.7,
+    "p95_ms": 765.0,
+    "lang_counts": {
+      "['Hindi']": 78,
+      "['Malay']": 2
+    },
+    "lat_char_pct": 3.9
+  },
+  "mucs_hinglish_auto": {
+    "n": 40,
+    "language_arg": "auto",
+    "wer": 50.8,
+    "cer": 48.87,
+    "word_errors": 287,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 10.11,
+    "rtf": 0.0398,
+    "p50_ms": 233.2,
+    "p95_ms": 420.6,
+    "lang_counts": {
+      "['Hindi']": 40
+    },
+    "lat_char_pct": 24.3
+  },
+  "edacc_auto": {
+    "language_arg": "auto",
+    "wer_combined": 15.81,
+    "rtf": 0.024,
+    "p50_ms": 116.7,
+    "p95_ms": 250.0,
+    "lang_counts": {
+      "['English']": 115,
+      "['Hindi']": 3,
+      "['Malay']": 2
+    },
+    "groups": {
+      "indian": {
+        "wer": 16.0,
+        "errors": 155,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.022,
+        "lang_counts": {
+          "['English']": 55,
+          "['Hindi']": 3,
+          "['Malay']": 2
+        }
+      },
+      "us-control": {
+        "wer": 15.66,
+        "errors": 179,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0265,
+        "lang_counts": {
+          "['English']": 60
+        }
+      }
+    }
+  },
+  "silence": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "[None]"
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "Refactor the O Auth middleware to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "['English']"
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "Refactor the O off middleware to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "['English']"
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "Refactor the O Auth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "lang": "['English']"
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "The Kubernetes operator for Postgres needs an updated Helm chart before Maria reviews the pull request.",
+      "lang": "['English']"
+    }
+  ],
+  "prefix_gate_hi": {
+    "budget_s": 1.5,
+    "rows": [
+      {
+        "secs": 2,
+        "median_ms": 110.0,
+        "max_ms": 110.2,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 5,
+        "median_ms": 227.2,
+        "max_ms": 227.4,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 10,
+        "median_ms": 442.8,
+        "max_ms": 442.9,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 15,
+        "median_ms": 680.7,
+        "max_ms": 689.6,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 20,
+        "median_ms": 929.2,
+        "max_ms": 932.0,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 28,
+        "median_ms": 1258.3,
+        "max_ms": 1263.3,
+        "pass_1_5s": true
+      }
+    ],
+    "longest_pass_s": 28
+  },
+  "rss_peak_mb": 1164.7
+}

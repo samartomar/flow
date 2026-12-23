@@ -1,0 +1,375 @@
+{
+  "model": "adalat-ai/koyal-hi-120m-1.0-onnx (int8)",
+  "disk_mb": 200.9,
+  "threads": 8,
+  "ort_version": "1.28.0",
+  "onnx_asr_version": "0.12.0",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.309,
+  "rss_before_mb": 46.3,
+  "rss_after_load_mb": 344.2,
+  "rss_load_delta_mb": 297.9,
+  "rss_after_warm_mb": 394.4,
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "text": "नमस्ते, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "decode_ms": 51.6,
+      "mean_logprob": -0.004
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "text": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "decode_ms": 44.4,
+      "mean_logprob": -0.006
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "आज मुझे ऑफ़िस से घर लौटते वक़्त थोड़ी देर हो जाएगी।",
+      "decode_ms": 43.0,
+      "mean_logprob": -0.057
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "text": "अगले हफ़्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "decode_ms": 41.7,
+      "mean_logprob": -0.034
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "text": "मेरे पास 250 रुपये हैं, और टिकट की क़ीमत 300 रुपये है।",
+      "decode_ms": 50.0,
+      "mean_logprob": -0.039
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "text": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "decode_ms": 53.1,
+      "mean_logprob": -0.029
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "text": "पीआर मर्ज करने से पहले 2 कर कंटेनर रिस्टार्ट कर दो।",
+      "decode_ms": 46.9,
+      "mean_logprob": -0.06
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "text": "औरत मिडलूर में पीकेसीई ऐक्ट करना है और स्टेजिंग पर डिप्लॉय करना है।",
+      "decode_ms": 59.8,
+      "mean_logprob": -0.145
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "text": "कल सुबह 10 बजे प्रिया के साथ मीटिंग शेड्यूल कर दो।",
+      "decode_ms": 45.5,
+      "mean_logprob": -0.002
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "text": "क्यूबरनीट्स ऑपरेटर के लिए पोस्ट गर्ल्स हेल्प चोट अपडेट करो।",
+      "decode_ms": 50.6,
+      "mean_logprob": -0.039
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "text": "बग रिप्रोड्यूस नहीं हो रहा, प्रोडक्शन लागू चेक करते हैं।",
+      "decode_ms": 49.0,
+      "mean_logprob": -0.109
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "text": "ऐप्पी रेट लिमिट बढ़ा दो और टेस्ट फ़ीड रैंक कर दो।",
+      "decode_ms": 43.6,
+      "mean_logprob": -0.149
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "text": "प्लीज शेड्यूल अ मीटिंग विद प्री आर ऑन फ्राइडे एट 103",
+      "decode_ms": 47.0,
+      "mean_logprob": -0.08
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "text": "रिफैक्ट टू द अर्थ मिडिलवे टू यूज़ बीकेसी इंस्टेंट ऑफ द इम्प्लिसिट ग्रांट, देन रीडिप्लाईड टू स्टेजिंग।",
+      "decode_ms": 79.2,
+      "mean_logprob": -0.152
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "नमस्ते, कल सुबह 10:00 बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफ़िस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ़्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास 250 रुपये हैं और टिकट की कीमत 300 रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह 10 बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफ़िस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "decode_ms": 567.3,
+      "mean_logprob": -0.034,
+      "wer": 10.0,
+      "cer": 5.29
+    }
+  ],
+  "fleurs_hi": {
+    "n": 80,
+    "wer": 9.63,
+    "cer": 3.65,
+    "word_errors": 195,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 10.19,
+    "rtf": 0.0108,
+    "p50_ms": 112.0,
+    "p95_ms": 237.3,
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.14,
+      "p5": -0.077,
+      "p50": -0.032,
+      "p95": -0.007,
+      "min": -0.147,
+      "max": -0.002
+    }
+  },
+  "mucs_hinglish": {
+    "n": 40,
+    "wer": 56.46,
+    "cer": 57.03,
+    "word_errors": 319,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 2.85,
+    "rtf": 0.0112,
+    "p50_ms": 64.8,
+    "p95_ms": 107.3,
+    "lat_char_pct": 0.0,
+    "logprob_pcts": {
+      "n": 40,
+      "p1": -0.287,
+      "p5": -0.203,
+      "p50": -0.072,
+      "p95": -0.023,
+      "min": -0.314,
+      "max": -0.007
+    }
+  },
+  "edacc_indian_sample10": [
+    {
+      "wav": "edacc/indian/00440.wav",
+      "ref": "UH YEAH SO THE TOPIC THAT WE'VE CHOSEN WAS BASICALLY WHAT WAS THE FIRST UH MOVIE THAT WE WATCHED THAT WAS BASED ON A BOOK SO FOR ME IT'S ALICE IN WONDERLAND WHAT WAS IT FOR YOU",
+      "hyp": "या सो द टॉपिक दैट वी चोजन वॉज बेसिकली व्हाट वॉज द फर्स्ट, मूवी दैट वी वॉश दैट वॉज बेस्ड ऑन अ बुक, सो फॉर मी इट्स एलिस इन वांडरलैंड, व्हाट ऑज़ इट फॉर यू?",
+      "mean_logprob": -0.146
+    },
+    {
+      "wav": "edacc/indian/00441.wav",
+      "ref": "UH FOR ME I THINK IT'S HARRY POTTER LIKE",
+      "hyp": "फॉर मी, आई थिंक इट्स हैरी पॉट।",
+      "mean_logprob": -0.196
+    },
+    {
+      "wav": "edacc/indian/00443.wav",
+      "ref": "YEAH THE FIRST ONE I MEAN I REMEMBER READING UH PHILOSOPHER'S OH <LAUGH> SORCERER'S STONE AND THEN I WATCHED THE MOVIE LIKE MY SISTER TOLD ME THAT THERE ARE MOVIES ON THESE BOOKS",
+      "hyp": "याद द फर्स्ट ऑन, आई मीन आई रिमेंबर रीडिंग सोसियर स्टोर्ड एंड देन आई वॉच द मूवी लाइक माय सिस्टर टोल्ड मी दैट देयर आर मूवीज ऑन दीज बुक्स।",
+      "mean_logprob": -0.13
+    },
+    {
+      "wav": "edacc/indian/00445.wav",
+      "ref": "AND THEN I WATCHED IT AND IT WAS AMUSING THE FIRST ONE WAS A REALLY NICE ONE",
+      "hyp": "",
+      "mean_logprob": null
+    },
+    {
+      "wav": "edacc/indian/00446.wav",
+      "ref": "MM HMM TRUE WHAT WAS YOUR FAVORITE UH HAVE YOU SEEN ALL THE SEVEN HARRY POTTER MOVIES OR OH WAIT",
+      "hyp": "प्रो व्हाट वॉज़ योर फेवरेट, हैव यू सीन ऑल द 7 हेरी पॉटो मूवीज़ और ओके।",
+      "mean_logprob": -0.18
+    },
+    {
+      "wav": "edacc/indian/00447.wav",
+      "ref": "YES YES YES UM I'M A PUREBLOOD <LAUGH>",
+      "hyp": "यस यस सर, आई एम प्योर ब्लड।",
+      "mean_logprob": -0.174
+    },
+    {
+      "wav": "edacc/indian/00448.wav",
+      "ref": "SURE YOU ARE UH WHAT IS WHAT WHAT'S YOUR FAVORITE ONE OUT OF ALL OF THOSE",
+      "hyp": "स्टोरी व्हाट इज़ व्हाट्स योर फेवरेट वन आउट ऑफ ऑल ऑफ़िस?",
+      "mean_logprob": -0.144
+    },
+    {
+      "wav": "edacc/indian/00449.wav",
+      "ref": "I THINK THE FIRST ONE BECAUSE SO THE FIRST ONE WAS LIKE THE EXACT LIKE THE MOST APPROPRIATE REPRESENTATION OF WHAT I HAD THOUGHT",
+      "hyp": "आई थिंक द फर्स्ट वन बिक द फर्स्ट वन वॉज दैट द एग्जैक्ट लाइक द मोस्ट अप्रोप्रियेट रिप्रेजेंटेशन ऑफ वर्ड आई हैड हॉर्ट।",
+      "mean_logprob": -0.155
+    },
+    {
+      "wav": "edacc/indian/00451.wav",
+      "ref": "WHAT I HAD IMAGINED FROM THE BOOK",
+      "hyp": "व्हाट आई हैड अमेजेंट फ्रॉम द बुक?",
+      "mean_logprob": -0.11
+    },
+    {
+      "wav": "edacc/indian/00453.wav",
+      "ref": "UM SO THE FIRST ONE WAS THE MOST APPROPRIATE ONE FOR ME",
+      "hyp": "द फर्स्ट वन वॉज़ द मोस्ट अप्रोप्रियेट वन फॉर मीटिंग।",
+      "mean_logprob": -0.188
+    }
+  ],
+  "silence": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "सी इन स्टेन ऑफ द एंप्लोसी ग्रैड, देन वी डिपॉइल चूसते।",
+      "mean_logprob": -0.527
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "दीपो आपने गोपाल जी यूज़ की थी इसे किस्केन और रियल से पढ़े, एनवीडी को एक स्टेज है।",
+      "mean_logprob": -0.653
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "विल बैक टू डीओ ऑफ मेरो बुलेट्री यूज की कैसी डेन ऑफ डियम्पो से गुड़हल, देन विल यू पॉल स्टेज है।",
+      "mean_logprob": -0.504
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "द कैब्यूनिटीज ऑपरेटर फॉर पोस्टल नींसन अपडेटेड हेल्थ चार्ट रेपो प्रिया, रिव्यूज द बोल रिक्वेस्ट।",
+      "mean_logprob": -0.182
+    }
+  ],
+  "prefix_gate_hi": {
+    "budget_s": 1.5,
+    "rows": [
+      {
+        "secs": 2,
+        "median_ms": 27.5,
+        "max_ms": 41.1,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 5,
+        "median_ms": 65.1,
+        "max_ms": 71.1,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 10,
+        "median_ms": 118.7,
+        "max_ms": 122.3,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 15,
+        "median_ms": 178.0,
+        "max_ms": 182.3,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 20,
+        "median_ms": 249.9,
+        "max_ms": 256.6,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 28,
+        "median_ms": 393.4,
+        "max_ms": 396.6,
+        "pass_1_5s": true
+      }
+    ],
+    "longest_pass_s": 28
+  },
+  "rss_peak_mb": 1390.3
+}

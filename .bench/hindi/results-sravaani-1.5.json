@@ -1,0 +1,383 @@
+{
+  "model": "ARTPARK-IISc/SraVaani-1.5 (FP16 TorchScript, CPU)",
+  "revision": "5b421b22c0476987a216619b3705981d294826ad",
+  "threads": 8,
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.495,
+  "rss_before_mb": 218.4,
+  "rss_after_load_mb": 319.0,
+  "rss_load_delta_mb": 100.6,
+  "rss_after_warm_mb": 2386.6,
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "decode_ms": 583.9,
+      "score": 0.0
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "text": "कृपया यह report आज शाम तक सबको भेज दीजिए",
+      "decode_ms": 512.7,
+      "score": 0.0
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "आज मुझे office से घर लौटते वक़्त थोड़ा देर हो जाएगी",
+      "decode_ms": 524.4,
+      "score": 0.0
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "text": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "decode_ms": 526.7,
+      "score": 0.0
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "text": "मेरे पास ढाई सौ रुपए है और ticket की कीमत तीन सौ रुपए है",
+      "decode_ms": 525.6,
+      "score": 0.0
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "text": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "decode_ms": 524.1,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "text": "पी आर merge करने से पहले दो कर container restart कर दो",
+      "decode_ms": 530.5,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "text": "ओर्थ मिडलोवर में पी के सी ई एड करना है और स्टिजिंग पर डिप्लोय करना है",
+      "decode_ms": 537.7,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "text": "कल सुबह दस बजे प्रिया के साथ meeting schedule कर दो",
+      "decode_ms": 526.7,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "text": "cuber neets operator کے لیے post girls helm chart up date کرو",
+      "decode_ms": 535.5,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "text": "बग रे प्रद्यूस नहीं हो रहा प्रदक्षिण लागू check करते हैं",
+      "decode_ms": 538.7,
+      "score": 0.0
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "text": "happy rate limit बढ़ा दो और test feet रंग कर दो",
+      "decode_ms": 523.2,
+      "score": 0.0
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "text": "please schedule a meeting with priyar on friday at ten thirty",
+      "decode_ms": 520.0,
+      "score": 0.0
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "text": "refact the earth midway to use pkce instead of the implicit grant then redploy to staging",
+      "decode_ms": 568.2,
+      "score": 0.0
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते वक्त थोड़ा देर हो जाएगी अगले हफ्ते हम लोग दिल्ली में नया project शुरू करेंगे मेरे पास ढाई सौ रुपये हैं और ticket की कीमत तीन सौ रुपये है क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते वक्त थोड़ा देर हो जाएगी",
+      "decode_ms": 1167.7,
+      "score": 0.0,
+      "wer": 9.0,
+      "cer": 15.88
+    }
+  ],
+  "fleurs_hi": {
+    "n": 80,
+    "wer": 14.28,
+    "cer": 13.5,
+    "word_errors": 289,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 52.11,
+    "rtf": 0.0551,
+    "p50_ms": 635.5,
+    "p95_ms": 799.9,
+    "lat_char_pct": 9.9,
+    "other_alpha_total": 0,
+    "score_pcts": {
+      "n": 80,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "mucs_hinglish": {
+    "n": 40,
+    "wer": 47.96,
+    "cer": 40.81,
+    "word_errors": 271,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 22.73,
+    "rtf": 0.0896,
+    "p50_ms": 563.6,
+    "p95_ms": 627.0,
+    "lat_char_pct": 41.9,
+    "other_alpha_total": 0,
+    "score_pcts": {
+      "n": 40,
+      "p1": 0.0,
+      "p5": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "edacc": {
+    "wer_combined": 51.7,
+    "rtf": 0.0992,
+    "p50_ms": 535.9,
+    "p95_ms": 736.2,
+    "groups": {
+      "indian": {
+        "wer": 45.2,
+        "errors": 438,
+        "words": 969,
+        "clips": 60,
+        "empty": 1,
+        "rtf": 0.0915,
+        "dev_char_pct": 19.1,
+        "samples": [
+          {
+            "wav": "edacc/indian/00440.wav",
+            "ref": "UH YEAH SO THE TOPIC THAT WE'VE CHOSEN WAS BASICALLY WHAT WAS THE FIRST UH MOVIE THAT WE WATCHED THAT WAS BASED ON A BOOK SO FOR ME IT'S ALICE IN WONDERLAND WHAT WAS IT FOR YOU",
+            "hyp": "yeah so the topic that we chosen was basically what was the first movie that we watched that was based on a book so for me its alice in wonderland what is it for you"
+          },
+          {
+            "wav": "edacc/indian/00441.wav",
+            "ref": "UH FOR ME I THINK IT'S HARRY POTTER LIKE",
+            "hyp": "मी i think its harry potter like"
+          },
+          {
+            "wav": "edacc/indian/00443.wav",
+            "ref": "YEAH THE FIRST ONE I MEAN I REMEMBER READING UH PHILOSOPHER'S OH <LAUGH> SORCERER'S STONE AND THEN I WATCHED THE MOVIE LIKE MY SISTER TOLD ME THAT THERE ARE MOVIES ON THESE BOOKS",
+            "hyp": "yeah the first one i mean i remember reading ah philosoph saucer or store and then watched the movie like my sister told me that there are movies on these books"
+          },
+          {
+            "wav": "edacc/indian/00445.wav",
+            "ref": "AND THEN I WATCHED IT AND IT WAS AMUSING THE FIRST ONE WAS A REALLY NICE ONE",
+            "hyp": "the first one was really nice all"
+          }
+        ]
+      },
+      "us-control": {
+        "wer": 57.22,
+        "errors": 654,
+        "words": 1143,
+        "clips": 60,
+        "empty": 2,
+        "rtf": 0.1085,
+        "dev_char_pct": 0.5,
+        "samples": [
+          {
+            "wav": "edacc/us-control/00001.wav",
+            "ref": "C ELEVEN DASH P TWO",
+            "hyp": "c eleven dash pe two"
+          },
+          {
+            "wav": "edacc/us-control/00005.wav",
+            "ref": "IS THAT UH I MEAN REALISTICALLY I WOULD RATHER GO TO THE BEACH TODAY",
+            "hyp": "ah mean realistically what rather go to the beach today"
+          },
+          {
+            "wav": "edacc/us-control/00007.wav",
+            "ref": "I MEAN OBVIOUSLY BUT IT'S BEEN I'D RATHER GO RIGHT NOW AS WELL AS EVERYBODY IS GOING THERE AND <DTMF> A LITTLE BIT GRIM",
+            "hyp": "mean obviously but its been id rather go right now as seriously there and publish we are little grim"
+          },
+          {
+            "wav": "edacc/us-control/00009.wav",
+            "ref": "ESPECIALLY IN THIS TIME STAYING INSIDE",
+            "hyp": "actually in this times stay inside"
+          }
+        ]
+      }
+    }
+  },
+  "silence": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "",
+      "score": 0.0
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "refected the oak middlewear to use pk cd instead of the implicit grant then redploy to staging",
+      "score": 0.0
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "refactor the o on middlewhere to use epacy instead of the implisive bread then read avoid to stage",
+      "score": 0.0
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "refacter delo of middle where to use pk c instead of the implicit gread then redploy to staging",
+      "score": 0.0
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "the communities operated for postgrass needs an updated helmchart before priya reviews the full request",
+      "score": 0.0
+    }
+  ],
+  "prefix_gate_hi": {
+    "budget_s": 1.5,
+    "rows": [
+      {
+        "secs": 2,
+        "median_ms": 498.2,
+        "max_ms": 499.7,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 5,
+        "median_ms": 552.2,
+        "max_ms": 553.8,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 10,
+        "median_ms": 624.2,
+        "max_ms": 626.8,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 15,
+        "median_ms": 731.7,
+        "max_ms": 748.2,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 20,
+        "median_ms": 782.8,
+        "max_ms": 805.9,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 28,
+        "median_ms": 960.6,
+        "max_ms": 982.7,
+        "pass_1_5s": true
+      }
+    ],
+    "longest_pass_s": 28
+  },
+  "rss_peak_mb": 2634.2
+}

@@ -552,19 +552,25 @@ class TestTheLaunchOpensIt(unittest.TestCase):
         session.warm.assert_not_called()
 
     def test_vulkan_uses_cpu_for_english_and_gpu_for_multilingual(self):
-        _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
-        self.assertEqual(session.home.build_choices, ("v2-int8", "gpu"))
+        from flow import transcribe_runtime
+
+        rt = transcribe_runtime.RUNTIMES["macos-arm64-metal"]
+        with mock.patch.object(transcribe_runtime, "platform_runtime", return_value=(rt, "")):
+            _, session, _ = self.launch(builds=("v2-int8", "int8"), backend="vulkan")
+        self.assertEqual(session.home.build_choices, ("v2-int8", "gpu", "qwen3-0.6b", "koyal-hi-int8"))
 
     def test_offline_restart_after_cpu_recovery_keeps_both_cached_languages(self):
-        from flow import parakeet
+        from flow import parakeet, transcribe_runtime
 
         # The failed GPU weights may still be on disk after the helper fails.
         cached = {"int8", "v2-int8", "v2-gpu"}
-        with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__):
+        rt = transcribe_runtime.RUNTIMES["macos-arm64-metal"]
+        with mock.patch.object(parakeet, "model_present", side_effect=cached.__contains__), \
+                mock.patch.object(transcribe_runtime, "platform_runtime", return_value=(rt, "")):
             _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',
                                         builds=("int8", "v2-int8"), backend="cuda")
         self.assertEqual(session.home.default_build, "int8")
-        self.assertEqual(session.home.build_choices, ("v2-int8", "int8"))
+        self.assertEqual(session.home.build_choices, ("v2-int8", "int8", "qwen3-0.6b", "koyal-hi-int8"))
 
     def test_restart_respects_the_saved_multilingual_build(self):
         _, session, _ = self.launch('{"schema":1,"speech_build":"int8"}',

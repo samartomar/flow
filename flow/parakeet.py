@@ -194,9 +194,19 @@ class Variant:
     runtime: str = "onnx"
     english_only: bool = False
     precision: str = "int8"
+    #: onnx-asr model identifier (ignored for `gpu` / `transcribe` runtimes).
+    model_name: str = ""
+    #: Optional display overrides for Settings -> Speech.
+    label: str = ""
+    hint: str = ""
+    family: str = "Parakeet TDT"
+    #: False for non-English-only models where English dev-vocab rules should stay off.
+    dev_vocab_supported: bool = True
 
     @property
     def language(self) -> str:
+        if self.label:
+            return self.label
         return "English v2" if self.english_only else "Multilingual v3"
 
     @property
@@ -251,17 +261,57 @@ VARIANTS: dict[str, Variant] = {
         repo="mudler/parakeet-cpp-gguf",
         revision="07a08a3a405d20c5434b9a1442f6e6cf571f57ad", runtime="gpu",
         english_only=True, precision="Q8_0"),
+    # Opt-in Hindi (Rich Orthography: Devanagari with punctuation & digits) via onnx-asr.
+    "koyal-hi-int8": Variant(
+        "koyal-hi-int8", "koyal-hi-120m-1.0-int8", "int8",
+        (
+            File("encoder-model.int8.onnx", 185_341_627,
+                 "105864927eba071e4974397d7034921f053ee96083a6a56a6a06160ef99612c2"),
+            File("decoder_joint-model.int8.onnx", 15_525_158,
+                 "968a68c582b2fe6b396ea3ecba2cb1be7dbf009283c2d284cac3ca6928942cbe"),
+            File("vocab.txt", 6_038,
+                 "2b079c26dfcb4e9246f9703f1f16aff11b1abd2950d28ca1d9af5a1cd79d6e54"),
+            File("config.json", 265,
+                 "81f3716a75219511ecec12e9df30080c50e7fc17cf4f48eb985bd0e98d6a3336"),
+        ),
+        repo="adalat-ai/koyal-hi-120m-1.0-onnx",
+        revision="7430294230d0eb468efaba028bf410226a8c5ca4",
+        model_name="nemo-conformer-tdt",
+        label="Hindi (Koyal)",
+        hint="Hindi Devanagari with punctuation · CPU",
+        family="Koyal TDT",
+        dev_vocab_supported=False,
+    ),
+    # Opt-in English + Hindi + 28 other languages via transcribe.cpp v0.6.0 (pure ctypes).
+    "qwen3-0.6b": Variant(
+        "qwen3-0.6b", "qwen3-asr-0.6b-q8_0", None,
+        (
+            File("Qwen3-ASR-0.6B-Q8_0.gguf", 850_423_456,
+                 "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8"),
+        ),
+        repo="handy-computer/Qwen3-ASR-0.6B-gguf",
+        revision="7e7c69a577fa2725dfedbe34b5e999336e30a19b",
+        runtime="transcribe",
+        precision="Q8_0",
+        label="English & Hindi (Qwen3)",
+        hint="30 languages including English & Hindi",
+        family="Qwen3-ASR",
+    ),
 }
 
 #: About how long `load()` takes, in seconds, for the page to say "(about 3 s)". Measured
 #: 2026-10-05 on this machine: fp32 4.4-4.9 s, int8 3.2-3.4 s. A promise of the order of
 #: magnitude, not of the second - a colder disk or a smaller CPU takes longer. The GPU
 #: build's depends on the backend, in `GPU_LOAD_SEC`.
-LOAD_SEC = {"fp32": 5, "int8": 3, "v2-int8": 3}
+LOAD_SEC = {"fp32": 5, "int8": 3, "v2-int8": 3, "koyal-hi-int8": 1, "qwen3-0.6b": 1}
 
 
 def is_gpu(key: str | None) -> bool:
     return key in VARIANTS and VARIANTS[key].runtime == "gpu"
+
+
+def is_transcribe(key: str | None) -> bool:
+    return key in VARIANTS and VARIANTS[key].runtime == "transcribe"
 
 
 def load_seconds(key: str) -> int | None:
@@ -682,12 +732,17 @@ def verify_runtime(backend: str) -> Path:
 
 def variant_runtime(key: str | None) -> tuple[bool, str]:
     """`(usable, why not)` for what variant `key` runs on: onnx-asr for fp32 and int8, a GPU
-    backend for the GPU build. No key means the ONNX runtime, as `runtime_installed`."""
+    backend for the GPU build, or transcribe.cpp for Qwen3. No key means ONNX."""
     if is_gpu(key):
         backend, why = gpu_backend()
         if backend and key not in QUALIFIED_BUILDS.get(backend, ()):
             return False, f"Use the CPU build for English on {backend}."
         return bool(backend), why
+    if is_transcribe(key):
+        from . import transcribe_runtime
+
+        rt, why = transcribe_runtime.platform_runtime()
+        return rt is not None, why
     return runtime_installed()
 
 
@@ -696,7 +751,7 @@ def missing_runtime(key: str | None) -> str:
     ok, why = variant_runtime(key)
     if ok:
         return ""
-    if is_gpu(key):
+    if is_gpu(key) or is_transcribe(key):
         return why
     return INSTALL_HINT
 
@@ -709,12 +764,18 @@ def download_size(key: str) -> int:
         backend = gpu_backend()[0]
         if backend in RUNTIMES and not runtime_present(backend):
             total += RUNTIMES[backend].zip.size
+    elif is_transcribe(key):
+        from . import transcribe_runtime
+
+        rt, _ = transcribe_runtime.platform_runtime()
+        if rt is not None and not transcribe_runtime.runtime_present(rt):
+            total += rt.archive_size
     return total
 
 
 def sources(key: str) -> str:
     """Where a download of variant `key` comes from, for the line that says so first."""
-    return "huggingface.co and github.com" if is_gpu(key) else "huggingface.co"
+    return "huggingface.co and github.com" if (is_gpu(key) or is_transcribe(key)) else "huggingface.co"
 
 
 def variant_dir(key: str) -> Path:
@@ -751,11 +812,18 @@ def model_present(key: str, model_dir: Path | None = None, *,
         files = True
     except (OSError, ValueError):
         return False
-    if not files or not is_gpu(key) or model_dir is not None:
+    if not files or model_dir is not None:
         return files
-    # The GPU build is the model *and* the helper for the backend this PC would use.
-    backend = gpu_backend()[0]
-    return bool(backend) and runtime_present(backend)
+    if is_gpu(key):
+        # The GPU build is the model *and* the helper for the backend this PC would use.
+        backend = gpu_backend()[0]
+        return bool(backend) and runtime_present(backend)
+    if is_transcribe(key):
+        from . import transcribe_runtime
+
+        rt, _ = transcribe_runtime.platform_runtime()
+        return rt is not None and transcribe_runtime.runtime_present(rt)
+    return files
 
 
 # A build enters these lists after qualifying on that hardware path. The shipped
@@ -768,16 +836,21 @@ QUALIFIED_BUILDS = {
 }
 
 
+#: Opt-in Hindi / multilingual additions shown in Settings -> Speech after the primary
+#: English & Multilingual Parakeet builds (never auto-selected as default on first run).
+OPT_IN_BUILDS = ("qwen3-0.6b", "koyal-hi-int8")
+
+
 def language_choices(backend: str, saved: str = "", *, use_cache: bool = True) -> tuple[str, tuple[str, ...]]:
-    """Resolve one qualified build per language for startup and GPU recovery."""
+    """Resolve qualified builds for startup and Settings, keeping English Parakeet default."""
     accelerated = qualified_builds(backend) if backend else ()
     cpu = qualified_builds("cpu")
     saved_variant = VARIANTS.get(saved)
 
     def choose(english: bool) -> str:
         candidates = [key for key in (*accelerated, *cpu)
-                      if VARIANTS[key].english_only == english]
-        if use_cache and saved_variant:
+                      if VARIANTS[key].english_only == english and key not in OPT_IN_BUILDS]
+        if use_cache and saved_variant and saved not in OPT_IN_BUILDS:
             if saved in candidates:
                 return saved
             # A failed helper can leave GPU weights on disk. Prefer cached
@@ -788,8 +861,15 @@ def language_choices(backend: str, saved: str = "", *, use_cache: bool = True) -
         return candidates[0] if candidates else preferred_build(english, cpu=True)
 
     english, multilingual = choose(True), choose(False)
-    selected = multilingual if saved_variant and not saved_variant.english_only else english
-    return selected, tuple(key for key in (english, multilingual) if key in accelerated or key in cpu)
+    extras = tuple(key for key in OPT_IN_BUILDS if key in VARIANTS and not missing_runtime(key))
+    choices = tuple(key for key in (english, multilingual) if key in accelerated or key in cpu) + extras
+    if saved in extras:
+        selected = saved
+    elif saved_variant and saved not in OPT_IN_BUILDS and not saved_variant.english_only:
+        selected = multilingual
+    else:
+        selected = english
+    return selected, choices
 
 
 def preferred_build(english: bool, *, cpu: bool = False) -> str:
@@ -837,6 +917,12 @@ def installed_bytes(key: str, model_dir: Path | None = None) -> int:
         backend = gpu_backend()[0]
         if backend and runtime_present(backend):
             total += RUNTIMES[backend].exe_bytes
+    elif is_transcribe(key) and model_dir is None:
+        from . import transcribe_runtime
+
+        rt, _ = transcribe_runtime.platform_runtime()
+        if rt is not None and transcribe_runtime.runtime_present(rt):
+            total += sum(f.size for f in rt.files)
     return total
 
 
@@ -1281,6 +1367,31 @@ def fetch(key: str = "fp32", dest: Path | None = None, progress=None,
     url_for = url_for or (lambda name: hub_url(name, variant.repo, variant.revision))
 
     weights_match = repair and _weights_match(variant, dest)
+    if variant.runtime == "transcribe":
+        from . import transcribe_runtime
+
+        rt, why = transcribe_runtime.platform_runtime()
+        if rt is None:
+            raise NotAvailable(why)
+        need_rt = not transcribe_runtime.runtime_present(rt)
+        if repair and not need_rt:
+            try:
+                transcribe_runtime.verify_runtime(rt)
+            except NotAvailable:
+                need_rt = True
+        need_model = not weights_match if repair else not model_present(key, dest)
+        total = (variant.bytes if need_model else 0) + (rt.archive_size if need_rt else 0)
+        done = 0
+        if need_rt:
+            transcribe_runtime.fetch_runtime(
+                rt, runtime_url_for or (lambda _name: rt.release_url),
+                progress, cancelled, total, resume=resume, pausing=pausing,
+            )
+            done = rt.archive_size
+        if need_model:
+            _fetch_files(variant, dest, url_for, progress, cancelled, done, total,
+                         resume=resume, pausing=pausing)
+        return dest
     if variant.runtime != "gpu":
         if weights_match:
             return dest
@@ -1338,7 +1449,7 @@ def load_model(key: str, model_dir: Path | None = None, threads: int | None = No
         raise NotAvailable(f"model directory missing or unsafe ({root})")
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = threads if threads else default_threads()
-    model_name = "nemo-parakeet-tdt-0.6b-v2" if key == "v2-int8" else ONNX_ASR_NAME
+    model_name = VARIANTS[key].model_name or ("nemo-parakeet-tdt-0.6b-v2" if key == "v2-int8" else ONNX_ASR_NAME)
     manager_cls = getattr(getattr(onnx_asr, "loader", None), "Manager", None)
     use_offline_manager = False
     if manager_cls is not None and hasattr(manager_cls, "create_asr"):
@@ -1455,7 +1566,7 @@ class ParakeetTranscriber:
         self.lexicon = lexicon if lexicon is not None else Lexicon()
         #: Whether Flow's contextual developer vocabulary post-processor runs on
         #: spans not already matched by `self.lexicon`.
-        self.dev_vocab = dev_vocab
+        self.dev_vocab = dev_vocab and VARIANTS[variant].dev_vocab_supported
         self._dev_corrector = dev_corrector
         self._model = None
         self._loading = False
@@ -2208,4 +2319,8 @@ def make_transcriber(variant: str | None, lexicon: Lexicon | None = None, *,
     key = resolve_variant(variant)
     if is_gpu(key):
         return ParakeetGpuTranscriber(lexicon=lexicon, variant=key, dev_vocab=dev_vocab)
+    if is_transcribe(key):
+        from .transcribe_runtime import TranscribeTranscriber
+
+        return TranscribeTranscriber(key, lexicon=lexicon, dev_vocab=dev_vocab)  # type: ignore[return-value]
     return ParakeetTranscriber(key, lexicon=lexicon, dev_vocab=dev_vocab)

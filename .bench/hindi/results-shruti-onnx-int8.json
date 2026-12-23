@@ -1,0 +1,816 @@
+{
+  "variant": "onnx-int8",
+  "threads": 8,
+  "ort_version": "1.28.0",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.965,
+  "rss_before_mb": 46.6,
+  "rss_after_load_mb": 193.0,
+  "rss_load_delta_mb": 146.5,
+  "rss_after_warm_mb": 210.3,
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "auto_text": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "auto_lang": "hi",
+      "lang_margin": 14.471,
+      "decode_ms": 210.9,
+      "windows": 1,
+      "mean_logprob": -0.04
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "auto_text": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "auto_lang": "hi",
+      "lang_margin": 10.468,
+      "decode_ms": 205.9,
+      "windows": 1,
+      "mean_logprob": -0.179
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "auto_text": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "auto_lang": "hi",
+      "lang_margin": 12.618,
+      "decode_ms": 233.8,
+      "windows": 1,
+      "mean_logprob": -0.156
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "auto_text": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "auto_lang": "hi",
+      "lang_margin": 13.999,
+      "decode_ms": 212.8,
+      "windows": 1,
+      "mean_logprob": -0.038
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "auto_text": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "auto_lang": "hi",
+      "lang_margin": 13.606,
+      "decode_ms": 266.7,
+      "windows": 1,
+      "mean_logprob": -0.063
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "auto_text": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "auto_lang": "hi",
+      "lang_margin": 13.594,
+      "decode_ms": 257.7,
+      "windows": 1,
+      "mean_logprob": -0.034
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "auto_text": "pr मर्ज करने से पहले दो कर कंटेनर रिस्तार कर दो",
+      "auto_lang": "hi",
+      "lang_margin": 13.403,
+      "decode_ms": 224.0,
+      "windows": 1,
+      "mean_logprob": -0.295
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "auto_text": "यह स्टेजिंग पर डिप्लोयें करना है",
+      "auto_lang": "hi",
+      "lang_margin": 14.99,
+      "decode_ms": 184.8,
+      "windows": 1,
+      "mean_logprob": -0.455
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "auto_text": "कल सुबह दस बजे प्रिया के साथ मीटिंग शरीर उल कर दो",
+      "auto_lang": "hi",
+      "lang_margin": 12.701,
+      "decode_ms": 220.3,
+      "windows": 1,
+      "mean_logprob": -0.306
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "auto_text": "ubernetes operator के लिए post girls helm चौट्ठारह date करो",
+      "auto_lang": "hi",
+      "lang_margin": 13.097,
+      "decode_ms": 214.2,
+      "windows": 1,
+      "mean_logprob": -0.458
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "auto_text": "bug reproduce नहीं हो रहा प्रदर्शन logs check करते हैं",
+      "auto_lang": "hi",
+      "lang_margin": 16.625,
+      "decode_ms": 209.1,
+      "windows": 1,
+      "mean_logprob": -0.344
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "auto_text": "appy rate limit बढ़ा दो और chess भी drunk कर दो",
+      "auto_lang": "hi",
+      "lang_margin": 10.167,
+      "decode_ms": 178.7,
+      "windows": 1,
+      "mean_logprob": -0.322
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "auto_text": "please schedule a meeting with priyar on friday at ten thirty",
+      "auto_lang": "en",
+      "lang_margin": -3.736,
+      "decode_ms": 172.3,
+      "windows": 1,
+      "mean_logprob": -0.148,
+      "forced_en_text": "please schedule a meeting with priyar on friday at ten thirty"
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "auto_text": "refactor the earth midway to use bkc e instead of the implicit grant then redeploy to staging",
+      "auto_lang": "en",
+      "lang_margin": -7.718,
+      "decode_ms": 284.9,
+      "windows": 1,
+      "mean_logprob": -0.144,
+      "forced_en_text": "refactor the earth midway to use bkc e instead of the implicit grant then redeploy to staging"
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "auto_text": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते व थोड़ा देर हो जाएगी अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते व थोड़ा देर हो जाएगी",
+      "auto_lang": "hi",
+      "lang_margin": 17.739,
+      "decode_ms": 1744.9,
+      "windows": 2,
+      "mean_logprob": -0.08,
+      "parts": [
+        {
+          "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते व थोड़ा देर हो जाएगी अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+          "language": "hi",
+          "n_tokens": 83
+        },
+        {
+          "text": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो कृपया यह report आज शाम तक सबको भेज दीजिए आज मुझे office से घर लौटते व थोड़ा देर हो जाएगी",
+          "language": "hi",
+          "n_tokens": 87
+        }
+      ],
+      "wer": 25.0,
+      "cer": 28.41
+    }
+  ],
+  "fleurs_hi_auto_b5": {
+    "n": 80,
+    "language_arg": "auto",
+    "beams": 5,
+    "wer": 19.91,
+    "cer": 12.4,
+    "word_errors": 403,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 47.07,
+    "rtf": 0.0498,
+    "p50_ms": 541.2,
+    "p95_ms": 1000.4,
+    "lang_counts": {
+      "hi": 80
+    },
+    "lat_char_pct": 4.8,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.309,
+      "p5": -0.169,
+      "p50": -0.102,
+      "p95": -0.039,
+      "min": -0.429,
+      "max": -0.018
+    }
+  },
+  "fleurs_hi_forced_b5": {
+    "n": 80,
+    "language_arg": "hi",
+    "beams": 5,
+    "wer": 19.86,
+    "cer": 12.31,
+    "word_errors": 402,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 54.5,
+    "rtf": 0.0577,
+    "p50_ms": 630.2,
+    "p95_ms": 1167.9,
+    "lang_counts": {
+      "hi": 80
+    },
+    "lat_char_pct": 4.7,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.306,
+      "p5": -0.17,
+      "p50": -0.102,
+      "p95": -0.039,
+      "min": -0.434,
+      "max": -0.019
+    }
+  },
+  "fleurs_hi_auto_b1": {
+    "n": 80,
+    "language_arg": "auto",
+    "beams": 1,
+    "wer": 20.95,
+    "cer": 12.94,
+    "word_errors": 424,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 34.05,
+    "rtf": 0.036,
+    "p50_ms": 378.4,
+    "p95_ms": 863.7,
+    "lang_counts": {
+      "hi": 80
+    },
+    "lat_char_pct": 4.4,
+    "logprob_pcts": {
+      "n": 80,
+      "p1": -0.378,
+      "p5": -0.196,
+      "p50": -0.112,
+      "p95": -0.038,
+      "min": -0.663,
+      "max": -0.019
+    }
+  },
+  "mucs_hinglish_auto_b5": {
+    "n": 40,
+    "language_arg": "auto",
+    "beams": 5,
+    "wer": 26.73,
+    "cer": 23.14,
+    "word_errors": 151,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 16.84,
+    "rtf": 0.0664,
+    "p50_ms": 424.9,
+    "p95_ms": 648.1,
+    "lang_counts": {
+      "hi": 40
+    },
+    "lat_char_pct": 37.8,
+    "logprob_pcts": {
+      "n": 40,
+      "p1": -0.514,
+      "p5": -0.359,
+      "p50": -0.125,
+      "p95": -0.04,
+      "min": -0.569,
+      "max": -0.031
+    }
+  },
+  "mucs_hinglish_forced_b5": {
+    "n": 40,
+    "language_arg": "hi",
+    "beams": 5,
+    "wer": 26.9,
+    "cer": 23.06,
+    "word_errors": 152,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 16.39,
+    "rtf": 0.0646,
+    "p50_ms": 406.2,
+    "p95_ms": 667.2,
+    "lang_counts": {
+      "hi": 40
+    },
+    "lat_char_pct": 38.0,
+    "logprob_pcts": {
+      "n": 40,
+      "p1": -0.513,
+      "p5": -0.362,
+      "p50": -0.124,
+      "p95": -0.041,
+      "min": -0.567,
+      "max": -0.03
+    }
+  },
+  "edacc_auto_b5": {
+    "language_arg": "auto",
+    "beams": 5,
+    "wer_combined": 45.12,
+    "rtf": 0.0689,
+    "p50_ms": 308.6,
+    "p95_ms": 892.7,
+    "lang_counts": {
+      "hi": 69,
+      "en": 51
+    },
+    "logprob_pcts": {
+      "n": 120,
+      "p1": -0.908,
+      "p5": -0.758,
+      "p50": -0.381,
+      "p95": -0.111,
+      "min": -0.966,
+      "max": -0.065
+    },
+    "groups": {
+      "indian": {
+        "wer": 38.18,
+        "errors": 370,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0592,
+        "lang_counts": {
+          "en": 12,
+          "hi": 48
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -0.813,
+          "p5": -0.716,
+          "p50": -0.331,
+          "p95": -0.097,
+          "min": -0.905,
+          "max": -0.08
+        }
+      },
+      "us-control": {
+        "wer": 51.01,
+        "errors": 583,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0805,
+        "lang_counts": {
+          "hi": 21,
+          "en": 39
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -0.932,
+          "p5": -0.815,
+          "p50": -0.407,
+          "p95": -0.118,
+          "min": -0.966,
+          "max": -0.065
+        }
+      }
+    }
+  },
+  "edacc_en_b5": {
+    "language_arg": "en",
+    "beams": 5,
+    "wer_combined": 40.96,
+    "rtf": 0.0638,
+    "p50_ms": 303.3,
+    "p95_ms": 800.4,
+    "lang_counts": {
+      "en": 120
+    },
+    "logprob_pcts": {
+      "n": 120,
+      "p1": -0.876,
+      "p5": -0.782,
+      "p50": -0.317,
+      "p95": -0.087,
+      "min": -0.939,
+      "max": -0.015
+    },
+    "groups": {
+      "indian": {
+        "wer": 33.13,
+        "errors": 321,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0554,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -0.802,
+          "p5": -0.782,
+          "p50": -0.223,
+          "p95": -0.085,
+          "min": -0.819,
+          "max": -0.015
+        }
+      },
+      "us-control": {
+        "wer": 47.59,
+        "errors": 544,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.074,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 60,
+          "p1": -0.91,
+          "p5": -0.782,
+          "p50": -0.361,
+          "p95": -0.116,
+          "min": -0.939,
+          "max": -0.067
+        }
+      }
+    }
+  },
+  "silence_with_shortcut": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": null,
+      "mean_logprob": null
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.028
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "ह्म्म",
+      "lang": "hi",
+      "mean_logprob": -1.38
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "बिल्कुल",
+      "lang": "hi",
+      "mean_logprob": -1.274
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "refactor the oath middleware to use pkc e instead of the implicit grid then redeployed to staging",
+      "lang": "en",
+      "mean_logprob": -0.159
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "we vector d o awk middleware to choose the basic d instead of the implicit grid then read a pointer stagger",
+      "lang": "en",
+      "mean_logprob": -0.473
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "refactor debo of middleware to use pkcd instead of the implicit grid then read a pointer staging",
+      "lang": "en",
+      "mean_logprob": -0.291
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "the criminities operator for postgrace needs an updated helm chart before we have reviews the full request",
+      "lang": "en",
+      "mean_logprob": -0.327
+    }
+  ],
+  "silence_no_shortcut": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.259
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.028
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "hi",
+      "mean_logprob": -0.0
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "ह्म्म",
+      "lang": "hi",
+      "mean_logprob": -1.38
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "बिल्कुल",
+      "lang": "hi",
+      "mean_logprob": -1.274
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "refactor the oath middleware to use pkc e instead of the implicit grid then redeployed to staging",
+      "lang": "en",
+      "mean_logprob": -0.159
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "we vector d o awk middleware to choose the basic d instead of the implicit grid then read a pointer stagger",
+      "lang": "en",
+      "mean_logprob": -0.473
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "refactor debo of middleware to use pkcd instead of the implicit grid then read a pointer staging",
+      "lang": "en",
+      "mean_logprob": -0.291
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "the criminities operator for postgrace needs an updated helm chart before we have reviews the full request",
+      "lang": "en",
+      "mean_logprob": -0.327
+    }
+  ],
+  "prefix_gate_hi": {
+    "beams_5": {
+      "budget_s": 1.5,
+      "rows": [
+        {
+          "secs": 2,
+          "median_ms": 252.1,
+          "max_ms": 264.4,
+          "pass_1_5s": true,
+          "n_tokens": 12
+        },
+        {
+          "secs": 5,
+          "median_ms": 345.7,
+          "max_ms": 359.8,
+          "pass_1_5s": true,
+          "n_tokens": 21
+        },
+        {
+          "secs": 10,
+          "median_ms": 606.5,
+          "max_ms": 626.0,
+          "pass_1_5s": true,
+          "n_tokens": 39
+        },
+        {
+          "secs": 15,
+          "median_ms": 1049.8,
+          "max_ms": 1080.1,
+          "pass_1_5s": true,
+          "n_tokens": 67
+        },
+        {
+          "secs": 20,
+          "median_ms": 1393.5,
+          "max_ms": 1468.6,
+          "pass_1_5s": true,
+          "n_tokens": 83
+        },
+        {
+          "secs": 28,
+          "median_ms": 2273.2,
+          "max_ms": 2299.1,
+          "pass_1_5s": false,
+          "n_tokens": 94
+        }
+      ],
+      "longest_pass_s": 20
+    },
+    "beams_1": {
+      "budget_s": 1.5,
+      "rows": [
+        {
+          "secs": 2,
+          "median_ms": 90.8,
+          "max_ms": 107.9,
+          "pass_1_5s": true,
+          "n_tokens": 12
+        },
+        {
+          "secs": 5,
+          "median_ms": 154.6,
+          "max_ms": 192.6,
+          "pass_1_5s": true,
+          "n_tokens": 21
+        },
+        {
+          "secs": 10,
+          "median_ms": 294.9,
+          "max_ms": 298.8,
+          "pass_1_5s": true,
+          "n_tokens": 39
+        },
+        {
+          "secs": 15,
+          "median_ms": 452.3,
+          "max_ms": 486.3,
+          "pass_1_5s": true,
+          "n_tokens": 58
+        },
+        {
+          "secs": 20,
+          "median_ms": 731.3,
+          "max_ms": 754.6,
+          "pass_1_5s": true,
+          "n_tokens": 82
+        },
+        {
+          "secs": 28,
+          "median_ms": 1299.2,
+          "max_ms": 1368.7,
+          "pass_1_5s": true,
+          "n_tokens": 136
+        }
+      ],
+      "longest_pass_s": 28
+    }
+  },
+  "clean_compat": [
+    {
+      "input": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "normalise": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "clean_speech": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "concise_speech": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "format_numbers": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "lexicon": "नमस्ते कल सुबह दस बजे प्रिया के साथ meeting तय कर दो",
+      "changed_by_clean": false
+    },
+    {
+      "input": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "normalise": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "clean_speech": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "concise_speech": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "format_numbers": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "lexicon": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए",
+      "changed_by_clean": false
+    },
+    {
+      "input": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "normalise": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "clean_speech": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "concise_speech": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "format_numbers": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "lexicon": "आज मुझे ऑफिस से घर लौटते व थोड़ा देर हो जाएगी",
+      "changed_by_clean": false
+    },
+    {
+      "input": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "normalise": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "clean_speech": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "concise_speech": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "format_numbers": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "lexicon": "अगले हफ़्ते हम लोग दिल्ली में नया project शुरू करेंगे",
+      "changed_by_clean": false
+    },
+    {
+      "input": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "normalise": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "clean_speech": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "concise_speech": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "format_numbers": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "lexicon": "मेरे पास ढाई सौ रुपये है और दिक्कत की कीमत तीन सौ रुपये है",
+      "changed_by_clean": false
+    },
+    {
+      "input": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "normalise": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "clean_speech": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "concise_speech": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "format_numbers": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "lexicon": "क्या आपने मेरा पिछला संदेश पर लिया है कृपया जल्दी जवाब दें",
+      "changed_by_clean": false
+    },
+    {
+      "input": "उम हम कल meeting करेंगे",
+      "normalise": "उम हम कल meeting करेंगे",
+      "clean_speech": "उम हम कल meeting करेंगे",
+      "concise_speech": "उम हम कल meeting करेंगे",
+      "format_numbers": "उम हम कल meeting करेंगे",
+      "lexicon": "उम हम कल meeting करेंगे",
+      "changed_by_clean": false
+    },
+    {
+      "input": "in order to fix this, हम डॉक्यूमेंट update करेंगे",
+      "normalise": "in order to fix this, हम डॉक्यूमेंट update करेंगे",
+      "clean_speech": "in order to fix this, हम डॉक्यूमेंट update करेंगे",
+      "concise_speech": "to fix this, हम डॉक्यूमेंट update करेंगे",
+      "format_numbers": "in order to fix this, हम डॉक्यूमेंट update करेंगे",
+      "lexicon": "in order to fix this, हम document update करेंगे",
+      "changed_by_clean": false
+    }
+  ],
+  "rss_peak_mb": 435.4
+}

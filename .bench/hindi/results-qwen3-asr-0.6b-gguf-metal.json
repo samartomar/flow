@@ -1,0 +1,420 @@
+{
+  "model": "handy-computer/Qwen3-ASR-0.6B-gguf (Q8_0, transcribe.cpp v0.6.0, metal)",
+  "backend": "metal",
+  "native_version": "0.6.0",
+  "platform": "macOS-27.3-arm64-arm-64bit",
+  "load_s": 0.076,
+  "rss_before_mb": 140.3,
+  "rss_after_load_mb": 379.3,
+  "rss_load_delta_mb": 239.0,
+  "rss_after_warm_mb": 386.4,
+  "warm_output": {
+    "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो",
+    "lang": "hi",
+    "mean_logprob": null,
+    "meta": {
+      "has_tokens": false,
+      "has_segments": true,
+      "sample_seg_fields": [
+        "text",
+        "t0_ms",
+        "t1_ms",
+        "first_word",
+        "n_words",
+        "first_token",
+        "n_tokens",
+        "speaker_id"
+      ],
+      "sample_tok_fields": []
+    }
+  },
+  "synth": [
+    {
+      "id": "hi_01",
+      "kind": "hindi",
+      "duration": 3.92,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो",
+      "lang": "hi",
+      "decode_ms": 212.5,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_02",
+      "kind": "hindi",
+      "duration": 3.16,
+      "ref": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए।",
+      "text": "कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए.",
+      "lang": "hi",
+      "decode_ms": 255.8,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_03",
+      "kind": "hindi",
+      "duration": 3.57,
+      "ref": "आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "आज मुझे ऑफिस से घर लौटते बाद थोड़ा देर हो जाएगी",
+      "lang": "hi",
+      "decode_ms": 223.3,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_04",
+      "kind": "hindi",
+      "duration": 3.46,
+      "ref": "अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे।",
+      "text": "अगली हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे.",
+      "lang": "hi",
+      "decode_ms": 239.7,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_05",
+      "kind": "hindi",
+      "duration": 4.22,
+      "ref": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है।",
+      "text": "मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है",
+      "lang": "hi",
+      "decode_ms": 280.5,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_06",
+      "kind": "hindi",
+      "duration": 4.43,
+      "ref": "क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें।",
+      "text": "क्या आपने मेरा पिछला संदेश पर लिया है? कृपया जल्दी जवाब दें.",
+      "lang": "hi",
+      "decode_ms": 266.1,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_01",
+      "kind": "hinglish",
+      "duration": 3.58,
+      "ref": "PR merge करने से पहले Docker container restart कर दो।",
+      "text": "P R merge करने से पहले दो कर container restart कर दो",
+      "lang": "hi",
+      "decode_ms": 144.8,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_02",
+      "kind": "hinglish",
+      "duration": 4.57,
+      "ref": "OAuth middleware में PKCE add करना है और staging पर deploy करना है।",
+      "text": "ऑल्ट मिडलुर में P K C E add करना है और staging पर deploy करना है",
+      "lang": "hi",
+      "decode_ms": 203.2,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_03",
+      "kind": "hinglish",
+      "duration": 3.49,
+      "ref": "कल सुबह 10 बजे Priya के साथ meeting schedule कर दो।",
+      "text": "कल सुबह दस बजे प्रिया के साथ मीटिंग शेडूल कर दो",
+      "lang": "hi",
+      "decode_ms": 210.8,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_04",
+      "kind": "hinglish",
+      "duration": 4.07,
+      "ref": "Kubernetes operator के लिए Postgres Helm chart update करो।",
+      "text": "Cuber needs operator के लिए post gars helm chotak date karo",
+      "lang": "hi",
+      "decode_ms": 126.9,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_05",
+      "kind": "hinglish",
+      "duration": 4.03,
+      "ref": "Bug reproduce नहीं हो रहा, production logs check करते हैं।",
+      "text": "बग रिप्रेड्यूस नहीं हो रहा प्रदक्षन लाग चेक करते हैं",
+      "lang": "hi",
+      "decode_ms": 236.9,
+      "mean_logprob": null
+    },
+    {
+      "id": "hinglish_06",
+      "kind": "hinglish",
+      "duration": 3.38,
+      "ref": "API rate limit बढ़ा दो और test suite run कर दो।",
+      "text": "अपी रेट लिमिट बढ़ा दो और टेस्ट स्वीट राउंड कर दो.",
+      "lang": "hi",
+      "decode_ms": 230.2,
+      "mean_logprob": null
+    },
+    {
+      "id": "en_in_01",
+      "kind": "en_in",
+      "duration": 3.78,
+      "ref": "Please schedule a meeting with Priya on Friday at ten thirty.",
+      "text": "Please schedule a meeting with Priya on Friday at 10:30.",
+      "lang": "en",
+      "decode_ms": 152.0,
+      "mean_logprob": null
+    },
+    {
+      "id": "en_in_02",
+      "kind": "en_in",
+      "duration": 6.92,
+      "ref": "Refactor the OAuth middleware to use PKCE instead of the implicit grant, then redeploy to staging.",
+      "text": "Refactor the oath midway to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "en",
+      "decode_ms": 156.5,
+      "mean_logprob": null
+    },
+    {
+      "id": "hi_long_over30s",
+      "kind": "long_hindi",
+      "duration": 37.89,
+      "ref": "नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी। अगले हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपये हैं और टिकट की कीमत तीन सौ रुपये है। क्या आपने मेरा पिछला संदेश पढ़ लिया है? कृपया जल्दी जवाब दें। नमस्ते, कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। कृपया यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते वक्त थोड़ा देर हो जाएगी।",
+      "text": "नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। क्रिप्या यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते बाद थोड़ा देर हो जाएगी। अगली हफ्ते हम लोग दिल्ली में नया प्रोजेक्ट शुरू करेंगे। मेरे पास ढाई सौ रुपए हैं और टिकट की कीमत तीन सौ रुपए हैं। क्या आपने मेरा पिछला संदेश पढ़ लिया है? क्रिप्या जल्दी जवाब दे। नमस्ते कल सुबह दस बजे प्रिया के साथ मीटिंग तय कर दो। क्रिप्या यह रिपोर्ट आज शाम तक सबको भेज दीजिए। आज मुझे ऑफिस से घर लौटते बाद थोड़ा देर हो जाएगी.",
+      "lang": "hi",
+      "decode_ms": 1969.2,
+      "mean_logprob": null,
+      "wer": 10.0,
+      "cer": 7.52
+    }
+  ],
+  "fleurs_hi_auto": {
+    "n": 80,
+    "wer": 19.76,
+    "cer": 11.26,
+    "word_errors": 400,
+    "ref_words": 2024,
+    "audio_s": 945.0,
+    "decode_s": 44.43,
+    "rtf": 0.047,
+    "p50_ms": 505.9,
+    "p95_ms": 931.0,
+    "lang_counts": {
+      "hi": 78,
+      "ms": 2
+    },
+    "lat_char_pct": 4.3,
+    "logprob_pcts": {
+      "n": 0,
+      "p1": null,
+      "p5": null,
+      "p50": null,
+      "p95": null,
+      "min": null,
+      "max": null
+    }
+  },
+  "mucs_hinglish_auto": {
+    "n": 40,
+    "wer": 50.62,
+    "cer": 49.55,
+    "word_errors": 286,
+    "ref_words": 565,
+    "audio_s": 253.73,
+    "decode_s": 11.18,
+    "rtf": 0.0441,
+    "p50_ms": 247.7,
+    "p95_ms": 485.1,
+    "lang_counts": {
+      "hi": 40
+    },
+    "lat_char_pct": 27.4,
+    "logprob_pcts": {
+      "n": 0,
+      "p1": null,
+      "p5": null,
+      "p50": null,
+      "p95": null,
+      "min": null,
+      "max": null
+    }
+  },
+  "edacc_auto": {
+    "wer_combined": 15.67,
+    "rtf": 0.0243,
+    "p50_ms": 119.8,
+    "p95_ms": 257.0,
+    "lang_counts": {
+      "en": 115,
+      "hi": 4,
+      "ms": 1
+    },
+    "groups": {
+      "indian": {
+        "wer": 16.0,
+        "errors": 155,
+        "words": 969,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0216,
+        "lang_counts": {
+          "en": 55,
+          "hi": 4,
+          "ms": 1
+        },
+        "logprob_pcts": {
+          "n": 0,
+          "p1": null,
+          "p5": null,
+          "p50": null,
+          "p95": null,
+          "min": null,
+          "max": null
+        }
+      },
+      "us-control": {
+        "wer": 15.4,
+        "errors": 176,
+        "words": 1143,
+        "clips": 60,
+        "empty": 0,
+        "rtf": 0.0276,
+        "lang_counts": {
+          "en": 60
+        },
+        "logprob_pcts": {
+          "n": 0,
+          "p1": null,
+          "p5": null,
+          "p50": null,
+          "p95": null,
+          "min": null,
+          "max": null
+        }
+      }
+    }
+  },
+  "silence": [
+    {
+      "name": "digital silence 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "very quiet noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "room-ish noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "loud noise 3s",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "room",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan45_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan55_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "setup_quiet",
+      "expected_empty": true,
+      "text": "",
+      "lang": "",
+      "mean_logprob": null
+    },
+    {
+      "name": "acoustic",
+      "expected_empty": false,
+      "text": "Refactor the OAuth middleware to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "en",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan45_speech",
+      "expected_empty": false,
+      "text": "Refactor the O off middleware to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "en",
+      "mean_logprob": null
+    },
+    {
+      "name": "fan55_speech",
+      "expected_empty": false,
+      "text": "Refactor the O Auth middleware to use PKCE instead of the implicit grant. Then redeploy to staging.",
+      "lang": "en",
+      "mean_logprob": null
+    },
+    {
+      "name": "setup_speech",
+      "expected_empty": false,
+      "text": "The Kubernetes operator for Postgres needs an updated Helm chart before Previews the full request.",
+      "lang": "en",
+      "mean_logprob": null
+    }
+  ],
+  "prefix_gate_hi": {
+    "budget_s": 1.5,
+    "rows": [
+      {
+        "secs": 2,
+        "median_ms": 112.4,
+        "max_ms": 112.8,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 5,
+        "median_ms": 244.1,
+        "max_ms": 250.1,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 10,
+        "median_ms": 498.5,
+        "max_ms": 523.0,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 15,
+        "median_ms": 773.5,
+        "max_ms": 789.1,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 20,
+        "median_ms": 1093.5,
+        "max_ms": 1101.6,
+        "pass_1_5s": true
+      },
+      {
+        "secs": 28,
+        "median_ms": 1447.9,
+        "max_ms": 1454.1,
+        "pass_1_5s": true
+      }
+    ],
+    "longest_pass_s": 28
+  },
+  "rss_peak_mb": 424.0
+}

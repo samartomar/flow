@@ -30,7 +30,7 @@
     const download = model.download;
     const action = model.state === "paused" ? "resume" : "pause";
     const details = active?.language ?
-      `<details><summary>Model details</summary>Parakeet TDT ${esc(active.language)} · ${esc(active.precision)} · ${esc(active.size_text)} · ${esc(model.backend)}</details>` : "";
+      `<details><summary>Model details</summary>${esc(active.family || "Parakeet TDT")} ${esc(active.language)} · ${esc(active.precision)} · ${esc(active.size_text)} · ${esc(model.backend)}</details>` : "";
     const status = download && busy ?
       `<progress class="settings-speech-progress" aria-label="Speech model download" value="${Number(download.done) || 0}" max="${Number(download.total) || 0}"></progress>` +
       esc(`${target} · ${progressText(model)}`) :
@@ -46,7 +46,7 @@
       `<span class="settings-detail" role="status">${status}</span></div>${controls}</div>` +
       options.map(row => {
         const retry = model.state === "failed" && row.key === model.requested;
-        const hint = row.english_only ? "Recommended" : "25 languages including English";
+        const hint = row.hint ? esc(row.hint) : (row.english_only ? "Recommended" : "25 languages including English");
         const verb = retry ? "Retry" : row.installed ? "Use" : "Download";
         const button = row.key === model.active ? "<span>Active</span>" :
           `<button type="button" class="btn btn-secondary sm" data-act="speech-choose" aria-label="${verb} ${esc(row.label)}" data-build="${esc(row.key)}"${busy ? " disabled" : ""}>${verb}</button>`;

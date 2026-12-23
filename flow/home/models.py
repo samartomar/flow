@@ -61,7 +61,18 @@ PARAKEET_V2_GPU = Spec(
     "parakeet-tdt-0.6b-v2-gpu", parakeet.VARIANTS["v2-gpu"].name,
     parakeet.VARIANTS["v2-gpu"].bytes, 15.54, engine="parakeet", variant="v2-gpu",
     note="English only through parakeet.cpp")
-PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU, PARAKEET_V2_INT8, PARAKEET_V2_GPU)
+KOYAL_HI_INT8 = Spec(
+    "koyal-hi-120m-1.0-int8", parakeet.VARIANTS["koyal-hi-int8"].name,
+    parakeet.VARIANTS["koyal-hi-int8"].bytes, 9.63, 0.011, engine="parakeet",
+    basis="CPU (FLEURS Hindi)", variant="koyal-hi-int8",
+    note="Hindi Devanagari with punctuation and digits, through onnx-asr")
+QWEN3_06B = Spec(
+    "qwen3-asr-0.6b-q8_0", parakeet.VARIANTS["qwen3-0.6b"].name,
+    parakeet.VARIANTS["qwen3-0.6b"].bytes, 15.67, 0.024, engine="parakeet",
+    basis="Metal", variant="qwen3-0.6b",
+    note="30 languages including English and Hindi, through transcribe.cpp")
+PARAKEET_SPECS = (PARAKEET, PARAKEET_INT8, PARAKEET_GPU, PARAKEET_V2_INT8, PARAKEET_V2_GPU,
+                  KOYAL_HI_INT8, QWEN3_06B)
 
 #: Real-time factor of the GPU build on the GTX 1070, 300 EdAcc clips, by backend. CUDA
 #: 0.016 (63x real time, p50 88 ms) on parakeet.cpp v0.6.1, 2026-11-08 - it was 0.020 (p50
@@ -111,6 +122,13 @@ def remove(spec: Spec) -> bool:
         backend = parakeet.gpu_backend()[0]
         if backend in parakeet.RUNTIMES:
             shutil.rmtree(parakeet.runtime_dir(backend), ignore_errors=True)
+    if parakeet.is_transcribe(spec.variant) and not any(
+            parakeet.variant_dir(key).exists() for key in BY_VARIANT if parakeet.is_transcribe(key)):
+        from .. import transcribe_runtime
+
+        rt, _ = transcribe_runtime.platform_runtime()
+        if rt is not None:
+            shutil.rmtree(transcribe_runtime.runtime_dir(rt), ignore_errors=True)
     return not root.exists()
 
 
@@ -557,7 +575,9 @@ def engines(variant: str = "fp32") -> list[dict]:
     """Build availability for the Parakeet selector."""
     variants = [{"key": spec.variant, "name": spec.name,
                  "label": {"fp32": "Accurate", "int8": "Light", "gpu": "GPU",
-                           "v2-int8": "English v2", "v2-gpu": "English v2 GPU"}[spec.variant],
+                           "v2-int8": "English v2", "v2-gpu": "English v2 GPU",
+                           "koyal-hi-int8": "Hindi (Koyal)",
+                           "qwen3-0.6b": "English & Hindi (Qwen3)"}[spec.variant],
                  "installed": parakeet.model_present(spec.variant),
                  "why": parakeet.missing_runtime(spec.variant),
                  "size_text": human(parakeet.download_size(spec.variant)),
