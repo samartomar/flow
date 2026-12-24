@@ -112,12 +112,93 @@ class NocaCoreTest(unittest.TestCase):
                 {"id": "Muse-Glimmer", "base_url": "http://127.0.0.1:8095/v1", "context_window": 131072},
             )
             body = cfg.read_text(encoding="utf-8")
+            self.assertIn("coordinate_scale = 1000", body)
+            self.assertIn("flat_actions = true", body)
+            self.assertIn("constrained_planner_schema = true", body)
             self.assertIn("repair_json_arguments = true", body)
             self.assertIn('api_key = "local"', body)
             self.assertIn("[limits]", body)
             self.assertIn("max_steps = 25", body)
             self.assertIn("max_model_requests = 30", body)
+            self.assertIn("context_compaction_tokens = 32000", body)
             self.assertNotIn("auth_token", body)
+
+    def test_write_controller_env_sets_state_ttls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            creds = root / "creds"
+            creds.mkdir()
+            for name in ("server-key.pem", "server-cert.pem", "ca.pem"):
+                (creds / name).write_text("dummy\n", encoding="utf-8")
+            (creds / "service-auth-token").write_text("tok\n", encoding="utf-8")
+            ctrl_dir = root / "controllers"
+            ctrl_dir.mkdir()
+            runner = ctrl_dir / "run_macos.sh"
+            runner.write_text(
+                "for variable in HOME PATH TMPDIR ${!BROWSER_@} ${!NOCA_@} ${!COMPUTER_INTERACTION_@}; do\n",
+                encoding="utf-8",
+            )
+            env_path = noca.write_controller_env(ctrl_dir, creds)
+            body = env_path.read_text(encoding="utf-8")
+            self.assertIn("VISUAL_STATE_TTL_MS=120000", body)
+            self.assertIn("SEMANTIC_STATE_TTL_MS=120000", body)
+            runner_body = runner.read_text(encoding="utf-8")
+            self.assertIn("${!VISUAL_STATE_@}", runner_body)
+            self.assertIn("${!SEMANTIC_STATE_@}", runner_body)
+
+    def test_write_runtime_shims_is_valid_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shim_path = noca.write_runtime_shims(Path(tmp) / "runtime")
+            self.assertEqual(shim_path.name, "sitecustomize.py")
+            source = shim_path.read_text(encoding="utf-8")
+            compile(source, str(shim_path), "exec")
+            self.assertIn("FLOW_NOCA_MAX_IMAGE_WIDTH", source)
+            self.assertIn("BinaryContent", source)
+
+    def test_write_skills_platform_gated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mac_dir = noca.write_skills(Path(tmp) / "mac-skills", platform_name="darwin")
+            skill_md = mac_dir / "macos-desktop" / "SKILL.md"
+            self.assertTrue(skill_md.is_file())
+            text = skill_md.read_text(encoding="utf-8")
+            self.assertIn("name: macos-desktop", text)
+            self.assertIn("kind: planning", text)
+            self.assertIn("## Planning", text)
+
+            win_dir = noca.write_skills(Path(tmp) / "win-skills", platform_name="win32")
+            self.assertFalse((win_dir / "macos-desktop").exists())
+
+    def test_run_cli_passes_runtime_and_skills_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mgr = noca.NocaManager(root=root)
+            noca.write_runtime_shims(mgr.runtime_dir)
+            noca.write_skills(mgr.skills_dir, platform_name="darwin")
+
+            captured_env = {}
+
+            class FakeProc:
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    return ('{"ok": true, "data": {}}\n', "")
+
+                def poll(self):
+                    return 0
+
+            def fake_popen(cmd, **kwargs):
+                captured_env.update(kwargs["env"])
+                return FakeProc()
+
+            with mock.patch.object(noca.subprocess, "Popen", side_effect=fake_popen):
+                resp = mgr._run_cli(["config", "--check"], "secret-tok")
+
+            self.assertTrue(resp["ok"])
+            self.assertEqual(captured_env["NOCA_AGENT_SERVICES__AUTH_TOKEN"], "secret-tok")
+            self.assertTrue(captured_env["PYTHONPATH"].startswith(str(mgr.runtime_dir)))
+            self.assertEqual(captured_env["FLOW_NOCA_MAX_IMAGE_WIDTH"], str(noca.DEFAULT_MAX_IMAGE_WIDTH))
+            self.assertEqual(captured_env["FLOW_NOCA_IMAGE_JPEG_QUALITY"], str(noca.DEFAULT_IMAGE_JPEG_QUALITY))
+            self.assertEqual(captured_env["NOCA_SKILLS_DIR"], str(mgr.skills_dir))
 
     def test_start_task_is_non_blocking(self):
         with tempfile.TemporaryDirectory() as tmp:
