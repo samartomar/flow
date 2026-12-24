@@ -30,31 +30,40 @@ def _wait_until(predicate, timeout: float = 3.0) -> bool:
 
 
 class NocaCoreTest(unittest.TestCase):
-    def test_detect_model_prefers_8095_then_18869(self):
-        seen = []
-
-        def fake_probe(base_url, models_url, *, source, timeout):
-            seen.append(models_url)
+    def test_discover_models_across_local_providers(self):
+        def fake_probe_all(base_url, models_url, *, source, timeout):
             if ":18869/" in models_url:
-                return {"base_url": base_url, "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
-                        "context_window": 131072, "vision": True, "source": source}
-            return None
+                return [{"base_url": base_url, "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+                         "label": "Muse-Glimmer-1.5-30B", "context_window": 131072, "vision": True, "source": source}]
+            if ":11434/" in models_url:
+                return [{"base_url": base_url, "id": "qwen3-vl:2b",
+                         "label": "qwen3-vl", "context_window": 32768, "vision": True, "source": source}]
+            if ":1234/" in models_url:
+                return [{"base_url": base_url, "id": "lm-model",
+                         "label": "lm-model", "context_window": 32768, "vision": False, "source": source}]
+            return []
 
-        with mock.patch.object(noca, "_probe_models_url", side_effect=fake_probe):
-            found = noca.detect_model("")
-        self.assertEqual(seen, [
-            "http://127.0.0.1:8095/v1/models",
-            "http://127.0.0.1:18869/v1/models",
-        ])
-        self.assertIsNotNone(found)
-        self.assertEqual(found["base_url"], "http://127.0.0.1:18869/v1")
+        with mock.patch.object(noca, "_probe_all_models_url", side_effect=fake_probe_all):
+            models = noca.discover_models("")
+            picked = noca.detect_model("", "qwen3-vl:2b")
+            default_pick = noca.detect_model("")
+        self.assertEqual([m["source"] for m in models], ["splash", "lmstudio", "ollama"])
+        self.assertEqual(default_pick["source"], "splash")
+        self.assertEqual(picked["id"], "qwen3-vl:2b")
+        self.assertEqual(picked["base_url"], "http://127.0.0.1:11434/v1")
 
     def test_detect_model_custom_port(self):
-        with mock.patch.object(noca, "_probe_models_url", return_value={"id": "local", "base_url": "http://127.0.0.1:9999/v1"}) as probe:
+        def fake_probe_all(base_url, models_url, *, source, timeout):
+            if ":9999/" in models_url:
+                return [{"id": "local", "label": "local", "base_url": base_url,
+                         "context_window": 32768, "vision": False, "source": source}]
+            return []
+
+        with mock.patch.object(noca, "_probe_all_models_url", side_effect=fake_probe_all):
             found = noca.detect_model("9999")
+        self.assertIsNotNone(found)
         self.assertEqual(found["id"], "local")
-        probe.assert_called_once_with("http://127.0.0.1:9999/v1", "http://127.0.0.1:9999/v1/models",
-                                      source="custom", timeout=0.35)
+        self.assertEqual(found["source"], "custom")
 
     def test_verify_sha256_accepts_match_and_rejects_tamper(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,7 +85,59 @@ class NocaCoreTest(unittest.TestCase):
             )
             body = cfg.read_text(encoding="utf-8")
             self.assertIn("repair_json_arguments = true", body)
+            self.assertIn('api_key = "local"', body)
+            self.assertIn("[limits]", body)
+            self.assertIn("max_steps = 20", body)
+            self.assertIn("max_model_requests = 16", body)
             self.assertNotIn("auth_token", body)
+
+    def test_start_task_is_non_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=False, noca_talkback=False,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            (root / "creds").mkdir(parents=True)
+            (root / "creds" / "service-auth-token").write_text("tok\n", encoding="utf-8")
+            (root / "creds" / "ca.pem").write_text("ca\n", encoding="utf-8")
+            (root / "controllers").mkdir(parents=True)
+            suffix = ".exe" if noca.sys.platform == "win32" else ""
+            for name in ("computer_controller", "browser_controller", "terminal_controller"):
+                (root / "controllers" / f"{name}{suffix}").write_bytes(b"x")
+            mgr.agent_bin.parent.mkdir(parents=True, exist_ok=True)
+            mgr.agent_bin.write_bytes(b"x")
+
+            gate = threading.Event()
+            started = threading.Event()
+
+            def slow_start_services():
+                started.set()
+                gate.wait(timeout=2.0)
+
+            with (
+                mock.patch.object(noca, "detect_model", return_value={
+                    "id": "local", "base_url": "http://127.0.0.1:11434/v1", "context_window": 32768,
+                }),
+                mock.patch.object(mgr, "_probe_services", return_value={
+                    "terminal_ready": False, "browser_ready": False,
+                    "computer_up": False, "computer_ready": False, "missing_components": [],
+                }),
+                mock.patch.object(mgr, "start_services", side_effect=slow_start_services),
+                mock.patch.object(mgr, "_run_cli", return_value={
+                    "ok": True, "data": {"status": "succeeded", "used_requests": 1,
+                                         "final": {"conclusion": "Done"}, "requests": []},
+                }),
+            ):
+                t0 = time.monotonic()
+                snap = mgr.start_task("check status")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 0.25)
+                self.assertEqual(snap["task"]["status"], "planning")
+                self.assertTrue(started.wait(timeout=2.0))
+                gate.set()
+                self.assertTrue(_wait_until(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
 
     def test_format_approval_summary(self):
         title, detail = noca.format_approval_summary([{
@@ -218,6 +279,7 @@ class NocaIntegrationTest(unittest.TestCase):
             p.noca_auto_approve = True
             p.noca_talkback = True
             p.noca_endpoint = "http://127.0.0.1:8095/v1"
+            p.noca_model = "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"
             self.assertTrue(p.save())
             loaded = Profile(path)
             self.assertTrue(loaded.load())
@@ -225,6 +287,7 @@ class NocaIntegrationTest(unittest.TestCase):
             self.assertTrue(loaded.noca_auto_approve)
             self.assertTrue(loaded.noca_talkback)
             self.assertEqual(loaded.noca_endpoint, "http://127.0.0.1:8095/v1")
+            self.assertEqual(loaded.noca_model, "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K")
 
     def test_settings_api_noca_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,6 +309,15 @@ class NocaIntegrationTest(unittest.TestCase):
                 status, data = home.api.handle("POST", "/api/settings/noca", {"action": "auto_approve", "on": True})
                 self.assertEqual(status, 200)
                 self.assertTrue(data["auto_approve"])
+                with mock.patch.object(noca, "discover_models", return_value=[]):
+                    status, data = home.api.handle("POST", "/api/settings/noca", {
+                        "action": "select_model",
+                        "endpoint": "http://127.0.0.1:11434/v1",
+                        "model": "qwen3-vl:2b",
+                    })
+                self.assertEqual(status, 200)
+                self.assertEqual(data["endpoint"], "http://127.0.0.1:11434/v1")
+                self.assertEqual(data["selected_model"], "qwen3-vl:2b")
                 status, data = home.api.handle("POST", "/api/settings/noca", {"action": "bogus"})
                 self.assertEqual(status, 400)
             finally:
@@ -305,13 +377,19 @@ const html = registered.agent.render({{
   noca: {{
     supported: true, enabled: true, auto_approve: true, talkback: false,
     version: 'v0.0.2', installed: true, installing: false, busy: false, endpoint: '',
-    model: {{id: 'meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K', label: 'Muse-Glimmer-1.5-30B', base_url: 'http://127.0.0.1:18869/v1', vision: true}},
+    model: {{id: 'meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K', label: 'Muse-Glimmer-1.5-30B', base_url: 'http://127.0.0.1:18869/v1', vision: true, source: 'splash'}},
+    models: [
+      {{id: 'meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K', label: 'Muse-Glimmer-1.5-30B', base_url: 'http://127.0.0.1:18869/v1', vision: true, source: 'splash'}},
+      {{id: 'qwen3-vl:2b', label: 'qwen3-vl', base_url: 'http://127.0.0.1:11434/v1', vision: true, source: 'ollama'}},
+    ],
     services: {{terminal_ready: true, browser_ready: true, computer_up: true, computer_ready: false}},
     computer_binary: '/Users/samar/.flow/noca/controllers/computer_controller',
   }},
 }}, {{HERE: 'this Mac', icon: () => '', C: {{text: '#fff', soft: '#999'}}, current: () => 'settings', api: () => Promise.resolve({{}})}});
 if (!html.includes('Desktop control (NOCA)')) throw new Error('missing card heading');
 if (!html.includes('Auto-approve actions')) throw new Error('missing auto-approve switch');
+if (!html.includes('noca-model-select')) throw new Error('missing model selector');
+if (!html.includes('ollama · qwen3-vl (:11434)')) throw new Error('missing ollama option');
 if (!html.includes('Muse-Glimmer-1.5-30B')) throw new Error('missing model label');
 if (!html.includes('Accessibility')) throw new Error('missing TCC hint');
 console.log('OK');

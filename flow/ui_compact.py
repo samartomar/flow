@@ -4746,12 +4746,7 @@ class CompactPill(tk.Tk):
             self._sync_noca_card(force=True)
             return
         if snap.get("model") is None:
-            mgr.refresh_sync()
-            snap = mgr.snapshot()
-        if snap.get("model") is None:
-            self._noca_notice = "Start Splash (glimmer) or set a local endpoint in Settings → Agents & Models."
-            self._sync_noca_card(force=True)
-            return
+            mgr.refresh_async()
         self._noca_notice = ""
         self._start_noca_capture(kind="task")
 
@@ -4774,6 +4769,10 @@ class CompactPill(tk.Tk):
                 ("Approve all", "noca_approve_all", False),
                 ("Approve", "noca_approve", True),
             ]
+        if status == "failed":
+            err = str(task.get("error") or task.get("conclusion") or "").lower()
+            if "local model" in err or "permission" in err or "settings" in err:
+                return [("Dismiss", "noca_done", False), ("Open Settings", "noca_settings", True)]
         return [("Done", "noca_done", True)]
 
     def _sync_noca_card(self, *, force: bool = False) -> None:

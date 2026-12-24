@@ -13,6 +13,7 @@ Pure stdlib (zero new Flow runtime dependencies). Manages:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -35,7 +36,24 @@ NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
 NOCA_RELEASE_BASE = f"https://github.com/NVIDIA/NOCA/releases/download/{NOCA_VERSION}"
 NOCA_DIR = Path.home() / ".flow" / "noca"
-SPLASH_PORTS = (8095, 18869)
+LOCAL_PROBES: tuple[tuple[str, int], ...] = (
+    ("splash", 8095),
+    ("splash", 18869),
+    ("splash", 18870),
+    ("lmstudio", 1234),
+    ("ollama", 11434),
+    ("llama-server", 8080),
+)
+DEFAULT_LIMITS = {
+    "max_steps": 20,
+    "max_substeps": 30,
+    "max_model_requests": 16,
+    "request_timeout_seconds": 60,
+}
+PERMISSION_HINT = (
+    " (macOS Screen/Accessibility permissions are not yet granted to "
+    "computer_controller — check Settings → Agents & Models.)"
+)
 MAX_AUTO_APPROVALS = 50
 CACHE_TTL_SEC = 10.0
 
@@ -86,40 +104,99 @@ def _normalize_models_url(endpoint: str) -> tuple[str, str]:
     return base, models_url
 
 
-def _probe_models_url(base_url: str, models_url: str, *, source: str, timeout: float) -> dict | None:
+def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeout: float) -> list[dict]:
     try:
         with urllib.request.urlopen(models_url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
-        return None
-    models = data.get("data") or []
-    if not models or not isinstance(models[0], dict):
-        return None
-    first = models[0]
-    model_id = str(first.get("id") or "").strip()
-    if not model_id:
-        return None
-    ctx = first.get("context_length") or first.get("max_model_len")
-    return {
-        "base_url": base_url,
-        "id": model_id,
-        "context_window": int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else 131072,
-        "vision": bool(first.get("vision", False) or "image" in (first.get("input_modalities") or ())),
-        "source": source,
-    }
+        return []
+    raw_models = data.get("data") or []
+    if not isinstance(raw_models, list):
+        return []
+    found: list[dict] = []
+    for entry in raw_models:
+        if not isinstance(entry, dict):
+            continue
+        model_id = str(entry.get("id") or "").strip()
+        if not model_id:
+            continue
+        ctx = entry.get("context_length") or entry.get("max_model_len")
+        ctx_int = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else 32768
+        ctx_int = min(131072, max(4096, ctx_int))
+        found.append({
+            "base_url": base_url,
+            "id": model_id,
+            "label": _short_model_label(model_id),
+            "context_window": ctx_int,
+            "vision": bool(entry.get("vision", False) or "image" in (entry.get("input_modalities") or ())),
+            "source": source,
+        })
+    return found
 
 
-def detect_model(endpoint: str = "", *, timeout: float = 0.35) -> dict | None:
-    """Detect a live Splash Muse-Glimmer server (8095 then 18869) or custom endpoint."""
+def _probe_models_url(base_url: str, models_url: str, *, source: str, timeout: float) -> dict | None:
+    models = _probe_all_models_url(base_url, models_url, source=source, timeout=timeout)
+    return models[0] if models else None
+
+
+def discover_models(endpoint: str = "", *, timeout: float = 0.35) -> list[dict]:
+    """Discover OpenAI-compatible local models across Splash, LM Studio, Ollama, llama-server, and custom URL."""
+    targets: list[tuple[str, str, str]] = []
     custom_base, custom_models = _normalize_models_url(endpoint)
     if custom_base:
-        return _probe_models_url(custom_base, custom_models, source="custom", timeout=timeout)
-    for port in SPLASH_PORTS:
+        targets.append((custom_base, custom_models, "custom"))
+    for source, port in LOCAL_PROBES:
         base = f"http://127.0.0.1:{port}/v1"
-        found = _probe_models_url(base, f"{base}/models", source="splash", timeout=timeout)
-        if found is not None:
-            return found
-    return None
+        if base != custom_base:
+            targets.append((base, f"{base}/models", source))
+
+    results: list[dict] = []
+    with ThreadPoolExecutor(max_workers=len(targets) or 1) as pool:
+        futures = [
+            pool.submit(_probe_all_models_url, base, models_url, source=source, timeout=timeout)
+            for base, models_url, source in targets
+        ]
+        for fut in futures:
+            try:
+                results.extend(fut.result())
+            except Exception:
+                continue
+
+    deduped: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in results:
+        key = (item.get("base_url", ""), item.get("id", ""))
+        if key in seen or not key[1]:
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return deduped
+
+
+def _pick_model(models: list[dict], endpoint: str = "", model_id: str = "") -> dict | None:
+    if not models:
+        return None
+    custom_base, _ = _normalize_models_url(endpoint)
+    want_id = (model_id or "").strip()
+    candidates = models
+    if custom_base:
+        matched = [m for m in models if m.get("base_url") == custom_base]
+        if matched:
+            candidates = matched
+    if want_id:
+        for m in candidates:
+            if m.get("id") == want_id:
+                return m
+        for m in models:
+            if m.get("id") == want_id:
+                return m
+    return candidates[0]
+
+
+def detect_model(endpoint: str = "", model_id: str = "", *, timeout: float = 0.35) -> dict | None:
+    """Return the selected or highest-priority available local LLM."""
+    models = discover_models(endpoint, timeout=timeout)
+    return _pick_model(models, endpoint=endpoint, model_id=model_id)
 
 
 def verify_sha256(path: Path, expected: str) -> None:
@@ -197,20 +274,26 @@ def write_controller_env(controllers_dir: Path, creds_dir: Path) -> Path:
 
 
 def write_agent_config(config_path: Path, state_dir: Path, ca_file: Path, model_info: dict) -> Path:
-    """Write `agent.toml` without embedding any service bearer token."""
+    """Write `agent.toml` with bounded limits and without embedding any service bearer token."""
     config_path.parent.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
-    ctx = int(model_info.get("context_window") or 131072)
+    ctx = int(model_info.get("context_window") or 32768)
+    ctx = min(131072, max(4096, ctx))
     max_out = min(8192, max(1024, ctx // 4))
     text = (
         f'state_dir = {json.dumps(str(state_dir))}\n\n'
         "[models.default]\n"
         f'model = {json.dumps(str(model_info["id"]))}\n'
         f'base_url = {json.dumps(str(model_info["base_url"]))}\n'
-        'api_key = "splash"\n'
+        'api_key = "local"\n'
         f"context_window = {ctx}\n"
         f"max_output_tokens = {max_out}\n"
         "repair_json_arguments = true\n\n"
+        "[limits]\n"
+        f"max_steps = {DEFAULT_LIMITS['max_steps']}\n"
+        f"max_substeps = {DEFAULT_LIMITS['max_substeps']}\n"
+        f"max_model_requests = {DEFAULT_LIMITS['max_model_requests']}\n"
+        f"request_timeout_seconds = {DEFAULT_LIMITS['request_timeout_seconds']}\n\n"
         "[services]\n"
         'base_host = "localhost"\n'
         "computer_use_port = 8000\n"
@@ -302,6 +385,7 @@ class NocaManager:
         self._install_status = ""
         self._install_error = ""
         self._model: dict | None = None
+        self._models: list[dict] = []
         self._services: dict = {
             "terminal_ready": False,
             "browser_ready": False,
@@ -389,6 +473,11 @@ class NocaManager:
         val = getattr(self.profile, "noca_endpoint", "")
         return val.strip() if isinstance(val, str) else ""
 
+    @property
+    def selected_model(self) -> str:
+        val = getattr(self.profile, "noca_model", "")
+        return val.strip() if isinstance(val, str) else ""
+
     def configure(
         self,
         *,
@@ -396,6 +485,7 @@ class NocaManager:
         auto_approve: bool | None = None,
         talkback: bool | None = None,
         endpoint: str | None = None,
+        model: str | None = None,
     ) -> dict:
         if self.profile is not None:
             if enabled is not None:
@@ -406,6 +496,8 @@ class NocaManager:
                 self.profile.noca_talkback = bool(talkback)
             if endpoint is not None:
                 self.profile.noca_endpoint = str(endpoint).strip()[:200]
+            if model is not None:
+                self.profile.noca_model = str(model).strip()[:200]
             self.profile.save()
         self._bump()
         if enabled is True:
@@ -470,9 +562,11 @@ class NocaManager:
         return out
 
     def refresh_sync(self) -> dict:
-        model = detect_model(self.endpoint, timeout=0.45)
+        models = discover_models(self.endpoint, timeout=0.45)
+        model = _pick_model(models, endpoint=self.endpoint, model_id=self.selected_model)
         services = self._probe_services(timeout=0.45)
         with self._lock:
+            self._models = models
             self._model = model
             self._services = services
             self._last_refresh = time.monotonic()
@@ -717,6 +811,10 @@ class NocaManager:
 
         with self._lock:
             prev = self._task or {"task_id": task_id, "query": "", "started_at": time.monotonic()}
+            services = self._services
+            if status == "failed" and services.get("computer_up") and not services.get("computer_ready"):
+                if PERMISSION_HINT.strip() not in conclusion:
+                    conclusion = f"{conclusion}{PERMISSION_HINT}".strip()
             self._task = {
                 **prev,
                 "status": status,
@@ -797,6 +895,32 @@ class NocaManager:
 
     # -- public task controls ------------------------------------------------
 
+    def _set_task_step(self, task_id: str, label: str) -> None:
+        with self._lock:
+            if self._task and self._task.get("task_id") == task_id and self._task.get("status") in ACTIVE_STATES:
+                self._task["step_label"] = label
+                self._revision += 1
+        if callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
+    def _fail_task(self, task_id: str, message: str) -> None:
+        with self._lock:
+            if self._task and self._task.get("task_id") == task_id:
+                self._task["status"] = "failed"
+                self._task["error"] = message
+                self._task["conclusion"] = message
+                self._task["pending_request"] = None
+                self._task["finished_at"] = time.monotonic()
+                self._revision += 1
+        if callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
     def start_task(self, query: str, *, auto_approve: bool | None = None) -> dict:
         text = (query or "").strip()
         if not text:
@@ -806,20 +930,6 @@ class NocaManager:
                 raise RuntimeError("A computer task is already running.")
         if not self.installed:
             raise RuntimeError(f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
-        model = detect_model(self.endpoint, timeout=0.6)
-        if model is None:
-            raise RuntimeError("No local model server found. Start Splash (`glimmer`) first.")
-        with self._lock:
-            self._model = model
-        services = self._probe_services(timeout=0.4)
-        if not (services["terminal_ready"] and services["browser_ready"]):
-            self.start_services()
-            services = self._probe_services(timeout=0.6)
-        with self._lock:
-            self._services = services
-            self._last_refresh = time.monotonic()
-        ensure_creds(self.creds_dir)
-        write_agent_config(self.config_path, self.state_dir, self.ca_path, model)
         effective_auto = self.auto_approve if auto_approve is None else bool(auto_approve)
         task_id = f"flow-{uuid.uuid4().hex[:8]}"
         self._stop_event.clear()
@@ -829,7 +939,7 @@ class NocaManager:
                 "query": text,
                 "status": "planning",
                 "used_requests": 0,
-                "step_label": "Planning…",
+                "step_label": "Preparing…",
                 "conclusion": "",
                 "error": "",
                 "pending_request": None,
@@ -838,10 +948,44 @@ class NocaManager:
                 "finished_at": None,
             }
             self._revision += 1
-        args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", text]
-        if effective_auto:
-            args.append("--approve-tools")
-        self._spawn_loop(task_id, args, auto_approve_run=effective_auto)
+
+        def prepare_and_run() -> None:
+            try:
+                model = detect_model(self.endpoint, self.selected_model, timeout=0.6)
+                if self._stop_event.is_set():
+                    return
+                if model is None:
+                    self._fail_task(
+                        task_id,
+                        "No local model server found. Start Splash, Ollama, or LM Studio, or pick one in Settings → Agents & Models.",
+                    )
+                    return
+                with self._lock:
+                    self._model = model
+                services = self._probe_services(timeout=0.45)
+                if self._stop_event.is_set():
+                    return
+                if not (services["terminal_ready"] and services["browser_ready"]):
+                    self._set_task_step(task_id, "Starting local services…")
+                    self.start_services()
+                    services = self._probe_services(timeout=0.6)
+                    if self._stop_event.is_set():
+                        return
+                with self._lock:
+                    self._services = services
+                    self._last_refresh = time.monotonic()
+                ensure_creds(self.creds_dir)
+                write_agent_config(self.config_path, self.state_dir, self.ca_path, model)
+                self._set_task_step(task_id, "Planning…")
+                args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", text]
+                if effective_auto:
+                    args.append("--approve-tools")
+                self._spawn_loop(task_id, args, auto_approve_run=effective_auto)
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    self._fail_task(task_id, str(exc))
+
+        threading.Thread(target=prepare_and_run, daemon=True, name=f"noca-prep-{task_id}").start()
         return self.snapshot()
 
     def approve(self, request_id: str, *, approve_all: bool = False) -> dict:
@@ -979,6 +1123,7 @@ class NocaManager:
     def snapshot(self) -> dict:
         with self._lock:
             model = dict(self._model) if self._model else None
+            models = [dict(m) for m in self._models]
             services = dict(self._services)
             task = dict(self._task) if self._task else None
             if model:
@@ -991,6 +1136,7 @@ class NocaManager:
                 "auto_approve": self.auto_approve,
                 "talkback": self.talkback,
                 "endpoint": self.endpoint,
+                "selected_model": self.selected_model,
                 "installed": self.installed,
                 "controllers_installed": self.controllers_installed,
                 "agent_installed": self.agent_installed,
@@ -998,6 +1144,7 @@ class NocaManager:
                 "install_status": self._install_status,
                 "install_error": self._install_error,
                 "model": model,
+                "models": models,
                 "services": services,
                 "computer_binary": str(self.computer_binary),
                 "busy": bool(task and task.get("status") in ACTIVE_STATES),
