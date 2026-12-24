@@ -3669,7 +3669,7 @@ class CompactPill(tk.Tk):
 
     def _noca_pill_shown(self) -> bool:
         mgr = self._noca_manager()
-        return bool(self._mac_workspace() and mgr is not None and mgr.enabled)
+        return bool(self._mac_workspace() and mgr is not None and getattr(mgr, "enabled", False) is True)
 
     def _sync_noca_pill(self) -> None:
         mgr = self._noca_manager()
