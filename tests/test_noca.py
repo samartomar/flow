@@ -266,10 +266,10 @@ class NocaIntegrationTest(unittest.TestCase):
         )
         pill = SimpleNamespace(
             _mac_workspace=lambda: True,
-            home=SimpleNamespace(noca=mgr),
+            session=SimpleNamespace(home=SimpleNamespace(noca=mgr)),
             _noca_notice="",
         )
-        pill._noca_manager = lambda: mgr
+        pill._noca_manager = lambda: CompactPill._noca_manager(pill)
         pill._noca_pill_shown = lambda: CompactPill._noca_pill_shown(pill)
         pill._group_inset = lambda: CompactPill._group_inset(pill)
         self.assertEqual(CompactPill._group_inset(pill), 0)

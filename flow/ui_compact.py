@@ -3664,11 +3664,12 @@ class CompactPill(tk.Tk):
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
 
     def _noca_manager(self):
-        return getattr(vars(self).get("home"), "noca", None)
+        home = getattr(vars(self).get("session"), "home", None) or vars(self).get("home")
+        return getattr(home, "noca", None)
 
     def _noca_pill_shown(self) -> bool:
         mgr = self._noca_manager()
-        return bool(self._mac_workspace() and mgr is not None and mgr.enabled)
+        return bool(self._mac_workspace() and mgr is not None and getattr(mgr, "enabled", False) is True)
 
     def _sync_noca_pill(self) -> None:
         mgr = self._noca_manager()
