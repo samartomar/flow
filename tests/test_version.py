@@ -465,7 +465,7 @@ class TestNothingChecksOnItsOwn(unittest.TestCase):
                                     installer_users.add(rel)
         self.assertEqual(
             urllib_users,
-            {"version.py", "parakeet.py", "google_drive.py", "home/voicepacks.py"},
+            {"version.py", "parakeet.py", "google_drive.py", "home/voicepacks.py", "noca.py"},
         )
         self.assertEqual(http_client_users, {"parakeet.py"})
         self.assertEqual(socket_conn_users, set())

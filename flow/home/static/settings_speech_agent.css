@@ -218,6 +218,6 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
   border-radius: 8px;
   background: var(--sheet-sunken);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 14px;
 }
 .noca-err { color: var(--error, #c84b31); }
