@@ -19,8 +19,10 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -48,7 +50,7 @@ DEFAULT_LIMITS = {
     "max_steps": 25,
     "max_substeps": 40,
     "max_model_requests": 30,
-    "request_timeout_seconds": 60,
+    "request_timeout_seconds": 180,
 }
 DEFAULT_MAX_IMAGE_WIDTH = 1024
 DEFAULT_IMAGE_JPEG_QUALITY = 82
@@ -59,6 +61,127 @@ PERMISSION_HINT = (
 )
 MAX_AUTO_APPROVALS = 50
 CACHE_TTL_SEC = 10.0
+MAX_RECENT_TURNS = 3
+MAX_CONTEXT_CHARS = 240
+POLL_INTERVAL_SEC = 0.15
+NOCA_ROLES: tuple[str, ...] = (
+    "default",
+    "planner",
+    "computer_use",
+    "browser_use",
+    "terminal_use",
+    "vision",
+)
+_FAST_TEXT_HINTS = ("spark", "4b", "3b", "7b", "8b", "9b", "mini", "nano", "small", "tiny", "flash")
+_REASONING_HINTS = ("muse-glimmer", "qwen3", "qwen4", "nemotron", "deepseek", "kimi", "glm")
+_VISION_HINTS = ("vl", "vision", "glimmer", "gemma-4", "gemma4", "llava", "pixtral", "internvl")
+_BACKTICK_RE = re.compile(r"`([^`]+)`")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_PATH_RE = re.compile(r"(?:/[\w.\-]+){2,}")
+_ECHO_WINDOW_SEC = 2.5
+_SINGLE_WORD_COMMANDS = frozenset({
+    "stop", "approve", "deny", "yes", "no", "cancel", "abort", "quit", "done", "ok", "okay",
+})
+
+_VOICE_NORM_RE = re.compile(r"[^a-z0-9'\s]+")
+_APPROVE_ALL_PHRASES = frozenset({
+    "approve all", "yes to all", "allow all", "always approve",
+    "auto approve", "approve everything",
+})
+_APPROVE_PHRASES = frozenset({
+    "approve", "approved", "yes", "yeah", "yep", "allow",
+    "ok", "okay", "go ahead", "confirm", "proceed", "do it", "sure",
+})
+_DENY_PHRASES = frozenset({
+    "deny", "denied", "no", "nope", "reject", "skip",
+    "don't", "do not", "cancel",
+})
+_STOP_PHRASES = frozenset({
+    "stop", "stop task", "abort", "quit", "halt",
+    "stop listening", "end voice", "exit voice",
+})
+_EXIT_VOICE_PHRASES = frozenset({
+    "stop", "stop task", "stop listening", "end voice", "exit voice", "quit voice", "stop voice",
+    "that's all", "thats all", "never mind", "nevermind",
+    "i'm done", "im done", "done", "bye", "goodbye",
+})
+
+
+def _normalize_voice_phrase(text: str) -> str:
+    cleaned = _VOICE_NORM_RE.sub(" ", (text or "").lower())
+    return " ".join(cleaned.split())
+
+
+def parse_voice_decision(text: str) -> str | None:
+    """Parse an exact spoken approval/deny/stop phrase, returning None if ambiguous."""
+    phrase = _normalize_voice_phrase(text)
+    if not phrase:
+        return None
+    if phrase in _APPROVE_ALL_PHRASES:
+        return "approve_all"
+    if phrase in _APPROVE_PHRASES:
+        return "approve"
+    if phrase in _DENY_PHRASES:
+        return "deny"
+    if phrase in _STOP_PHRASES:
+        return "stop"
+    return None
+
+
+def is_voice_exit_phrase(text: str) -> bool:
+    """Return True only when the whole utterance is a spoken exit phrase."""
+    phrase = _normalize_voice_phrase(text)
+    return phrase in _EXIT_VOICE_PHRASES
+
+
+def format_spoken_feedback(kind: str, text: str) -> str:
+    """Clean and shorten NOCA status text so spoken feedback stays concise and natural."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    raw = _MD_LINK_RE.sub(r"\1", raw)
+    raw = _BACKTICK_RE.sub(r"\1", raw)
+    raw = _PATH_RE.sub(lambda m: m.group(0).rsplit("/", 1)[-1], raw)
+    raw = " ".join(raw.replace("*", "").split())
+    if not raw:
+        return ""
+    if kind == "step":
+        words = raw.split()
+        if len(words) > 8:
+            raw = " ".join(words[:8])
+        return raw
+    if kind in ("approval", "question"):
+        return raw[:180] if len(raw) > 180 else raw
+    # Result / failure: keep at most 1-2 short sentences within 180 chars.
+    sentences = re.split(r"(?<=[.!?])\s+", raw)
+    picked = sentences[0]
+    if len(sentences) > 1 and len(picked) < 90 and len(picked) + 1 + len(sentences[1]) <= 180:
+        picked = f"{picked} {sentences[1]}"
+    if len(picked) > 180:
+        picked = picked[:177].rsplit(" ", 1)[0] + "…"
+    return picked
+
+
+def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
+    """Return True when a transcript shortly after TTS looks like acoustic self-echo."""
+    if elapsed_since_tts < 0 or elapsed_since_tts > _ECHO_WINDOW_SEC:
+        return False
+    norm_heard = _normalize_voice_phrase(heard)
+    norm_spoken = _normalize_voice_phrase(last_spoken)
+    if not norm_heard or not norm_spoken:
+        return False
+    heard_words = norm_heard.split()
+    spoken_words = norm_spoken.split()
+    if len(heard_words) == 1 and heard_words[0] in _SINGLE_WORD_COMMANDS and len(spoken_words) >= 4:
+        return False
+    if norm_heard == norm_spoken:
+        return True
+    if len(heard_words) > len(spoken_words) + 2:
+        return False
+    spoken_set = set(spoken_words)
+    overlap = sum(1 for w in heard_words if w in spoken_set)
+    ratio = overlap / len(heard_words)
+    return ratio >= 0.7 and (len(heard_words) >= 2 or heard_words[0] == norm_spoken)
 
 CONTROLLER_ASSETS: dict[str, tuple[str, str]] = {
     "macos-arm64": (
@@ -126,14 +249,30 @@ def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeou
         ctx = entry.get("context_length") or entry.get("max_model_len")
         ctx_int = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else 32768
         ctx_int = min(131072, max(4096, ctx_int))
-        found.append({
+        low_id = model_id.lower()
+        vision_flag = bool(
+            entry.get("vision", False)
+            or "image" in (entry.get("input_modalities") or ())
+        )
+        if not vision_flag and "vision" not in entry and "input_modalities" not in entry:
+            vision_flag = any(h in low_id for h in _VISION_HINTS)
+        reasoning = entry.get("reasoning") if isinstance(entry.get("reasoning"), dict) else {}
+        raw_efforts = reasoning.get("efforts")
+        efforts = [str(e).strip() for e in raw_efforts if str(e).strip()] if isinstance(raw_efforts, list) else None
+        default_effort = str(reasoning.get("default") or "").strip() if reasoning else ""
+        item = {
             "base_url": base_url,
             "id": model_id,
             "label": _short_model_label(model_id),
             "context_window": ctx_int,
-            "vision": bool(entry.get("vision", False) or "image" in (entry.get("input_modalities") or ())),
+            "vision": vision_flag,
             "source": source,
-        })
+        }
+        if efforts is not None:
+            item["reasoning_efforts"] = efforts
+        if default_effort:
+            item["default_reasoning_effort"] = default_effort
+        found.append(item)
     return found
 
 
@@ -195,7 +334,104 @@ def _pick_model(models: list[dict], endpoint: str = "", model_id: str = "") -> d
         for m in models:
             if m.get("id") == want_id:
                 return m
+    vision_candidates = [m for m in candidates if m.get("vision")]
+    if vision_candidates:
+        return vision_candidates[0]
     return candidates[0]
+
+
+def _is_fast_text_model(model: dict) -> bool:
+    low = str(model.get("id") or "").lower()
+    return any(hint in low for hint in _FAST_TEXT_HINTS)
+
+
+def resolve_role_models(
+    primary_model: dict,
+    available_models: list[dict] | None = None,
+) -> dict[str, dict]:
+    """Build per-role model routing with safe single-model fallback.
+
+    Never splits roles across two different models sharing the same Splash
+    on-demand `base_url`, because switching model IDs on that broker evicts
+    and reloads the resident 30B vision model.
+    """
+    routes = {role: primary_model for role in NOCA_ROLES}
+    if not available_models:
+        return routes
+    primary_id = str(primary_model.get("id") or "")
+    primary_url = str(primary_model.get("base_url") or "")
+    primary_is_splash = str(primary_model.get("source") or "").lower() == "splash"
+
+    fast_candidates: list[dict] = []
+    for cand in available_models:
+        if not isinstance(cand, dict):
+            continue
+        cid = str(cand.get("id") or "")
+        curl = str(cand.get("base_url") or "")
+        if not cid or not curl or cid == primary_id:
+            continue
+        if primary_is_splash and curl == primary_url:
+            continue
+        if _is_fast_text_model(cand):
+            fast_candidates.append(cand)
+
+    if fast_candidates:
+        fast = fast_candidates[0]
+        for role in ("planner", "terminal_use", "browser_use"):
+            routes[role] = fast
+    return routes
+
+
+def _pick_reasoning_effort(model_info: dict) -> str | None:
+    efforts = model_info.get("reasoning_efforts")
+    if isinstance(efforts, list):
+        if not efforts:
+            return None
+        lower_map = {str(e).lower(): str(e) for e in efforts}
+        if "low" in lower_map:
+            return lower_map["low"]
+        if "none" in lower_map:
+            return lower_map["none"]
+        return str(efforts[0])
+    low_id = str(model_info.get("id") or "").lower()
+    if any(hint in low_id for hint in _FAST_TEXT_HINTS):
+        return None
+    if any(hint in low_id for hint in _REASONING_HINTS):
+        return "low"
+    return None
+
+
+def _role_max_output_tokens(role: str, ctx: int) -> int:
+    if role == "terminal_use":
+        return min(2048, max(512, ctx // 8))
+    if role == "planner":
+        return min(3072, max(1024, ctx // 6))
+    return min(4096, max(1024, ctx // 4))
+
+
+def _format_model_section(role: str, model_info: dict) -> str:
+    ctx = int(model_info.get("context_window") or 32768)
+    ctx = min(131072, max(4096, ctx))
+    max_out = _role_max_output_tokens(role, ctx)
+    lines = [
+        f"[models.{role}]",
+        f'model = {json.dumps(str(model_info["id"]))}',
+        f'base_url = {json.dumps(str(model_info["base_url"]))}',
+        'api_key = "local"',
+        f"context_window = {ctx}",
+        f"max_output_tokens = {max_out}",
+        "stream = true",
+    ]
+    effort = _pick_reasoning_effort(model_info)
+    if effort:
+        lines.append(f"reasoning_effort = {json.dumps(effort)}")
+    if role in ("default", "computer_use", "vision", "browser_use"):
+        lines.append("coordinate_scale = 1000")
+        lines.append("flat_actions = true")
+    if role in ("default", "planner"):
+        lines.append("constrained_planner_schema = true")
+    lines.append("repair_json_arguments = true")
+    return "\n".join(lines)
 
 
 def detect_model(endpoint: str = "", model_id: str = "", *, timeout: float = 0.35) -> dict | None:
@@ -290,26 +526,34 @@ def write_controller_env(controllers_dir: Path, creds_dir: Path) -> Path:
     return env_path
 
 
-def write_agent_config(config_path: Path, state_dir: Path, ca_file: Path, model_info: dict) -> Path:
-    """Write `agent.toml` with bounded limits and without embedding any service bearer token."""
+def write_agent_config(
+    config_path: Path,
+    state_dir: Path,
+    ca_file: Path,
+    model_info: dict,
+    *,
+    role_models: dict[str, dict] | None = None,
+) -> Path:
+    """Write `agent.toml` with per-role routing, streaming, bounded limits, and no service bearer token."""
     config_path.parent.mkdir(parents=True, exist_ok=True)
     state_dir.mkdir(parents=True, exist_ok=True)
-    ctx = int(model_info.get("context_window") or 32768)
+    routes = resolve_role_models(model_info)
+    if role_models:
+        for role in NOCA_ROLES:
+            if isinstance(role_models.get(role), dict):
+                routes[role] = role_models[role]
+    default_model = routes["default"]
+    ctx = int(default_model.get("context_window") or 32768)
     ctx = min(131072, max(4096, ctx))
-    max_out = min(8192, max(1024, ctx // 4))
-    compact_tokens = min(32_000, max(2_048, (ctx - max_out) // 2))
+    max_out = _role_max_output_tokens("default", ctx)
+    compact_tokens = min(96_000, max(24_000, int((ctx - max_out) * 0.72)))
+    if ctx <= compact_tokens + max_out:
+        compact_tokens = max(2_048, (ctx - max_out) // 2)
+    sections = [_format_model_section(role, routes[role]) for role in NOCA_ROLES]
+    models_block = "\n\n".join(sections)
     text = (
         f'state_dir = {json.dumps(str(state_dir))}\n\n'
-        "[models.default]\n"
-        f'model = {json.dumps(str(model_info["id"]))}\n'
-        f'base_url = {json.dumps(str(model_info["base_url"]))}\n'
-        'api_key = "local"\n'
-        f"context_window = {ctx}\n"
-        f"max_output_tokens = {max_out}\n"
-        "coordinate_scale = 1000\n"
-        "flat_actions = true\n"
-        "constrained_planner_schema = true\n"
-        "repair_json_arguments = true\n\n"
+        f"{models_block}\n\n"
         "[limits]\n"
         f"max_steps = {DEFAULT_LIMITS['max_steps']}\n"
         f"max_substeps = {DEFAULT_LIMITS['max_substeps']}\n"
@@ -394,17 +638,39 @@ _install_image_downscale_shim()
 
 _MACOS_DESKTOP_SKILL = """---
 name: macos-desktop
-description: Launch and focus macOS desktop apps reliably before GUI actions.
+description: Launch, focus, and automate common macOS desktop apps quickly and reliably without wasted discovery turns.
 kind: planning
-profiles: [terminal_use, computer_use]
+profiles: [terminal_use, computer_use, browser_use]
 ---
-## Planning
-Launch or bring macOS apps to the foreground using a `terminal_use` step (`open -a "App Name"`, for example `open -a Calculator`) BEFORE a `computer_use` step interacts with the app. Do not use Spotlight (`Cmd+Space`) or Launchpad to launch apps on macOS because macOS system overlays do not expose a focusable window root and focused keyboard input is rejected by focus preflight.
+## Hard Rules
+- NEVER call `osascript` with `"System Events"` (fails with `-25211` because `osascript` lacks Assistive Access).
+- NEVER scan `/Applications`, `/System/Applications`, or run `mdfind` for standard macOS apps (`Calculator`, `TextEdit`, `Notes`, `Safari`, `Google Chrome`, `Finder`, `Calendar`, `Messages`, `Terminal`, `Preview`).
+- NEVER use Spotlight (`Cmd+Space`) or Launchpad. Always launch apps in `terminal_use` with one command and finish the step immediately.
+- NEVER call `accessibility(command="roots")` unless `accessibility(command="windows")` returned no matching window (calling `roots` floods context and triggers slow compaction).
+- Common alias: if the user says "Notepad", use `TextEdit`.
 
-## Execution
-- In `terminal_use`, run `open -a "<App Name>"` (and wait ~0.5s if launching fresh).
-- In `computer_use`, before sending focused keyboard input (`type_text`, `key_press`, `hotkey`), capture the specific application window (`root_id` from `accessibility(command="windows")`) or click inside the app window so focus preflight passes.
-- On Calculator, you may also click the visible digit buttons directly.
+## App Recipes
+### Calculator
+1. `terminal_use`: run `open -a "Calculator" && sleep 0.4` and finish the step immediately (do not verify with `osascript`).
+2. `computer_use`: call `accessibility(command="windows")`, get Calculator's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)` once.
+3. Batch ALL button `press` actions (press Clear/All Clear first if display is non-zero, then digits, operator, digits, and Equals) in a SINGLE `computer_action` call.
+4. Verify the final display with ONE `accessibility(command="snapshot", root_id=...)` and finish. Skip full-desktop screenshots unless needed.
+
+### TextEdit (and "Notepad")
+1. `terminal_use`: create a fresh empty document and open it directly so macOS skips the Open dialog:
+   `f="${TMPDIR:-/tmp}/flow-note-$(date +%s).txt" && : > "$f" && open -a "TextEdit" "$f" && sleep 0.5 && echo "$f"`
+   Finish the step immediately.
+2. `computer_use`: call `accessibility(command="windows")`, get TextEdit's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`.
+3. Click or focus the text area ref and send `type_text` (or `set_text` if supported) with the exact requested text.
+4. Verify the typed text in ONE `accessibility(command="snapshot", root_id=...)` and finish.
+
+### Notes
+1. `terminal_use`: run `open -a "Notes" && sleep 0.5` and finish.
+2. `computer_use`: call `accessibility(command="windows")`, get Notes' `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`, press New Note (or `hotkey` `["command", "n"]` after focusing the window), then `type_text`.
+
+### Browser (Chrome / Safari / web)
+- Prefer `browser_use` for web navigation, reading, and form filling.
+- If asked explicitly to open a URL in a desktop browser, run `open -a "Google Chrome" "<url>"` or `open -a "Safari" "<url>"` in `terminal_use`.
 """
 
 
@@ -491,13 +757,162 @@ def _extract_step_label(data: dict) -> str:
     return ""
 
 
+def _describe_tool_action(tool: str, args: dict) -> str:
+    name = (tool or "").strip().lower()
+    if name == "terminal":
+        cmd = str(args.get("shell_command") or "").strip().splitlines()
+        snippet = cmd[0].strip() if cmd else ""
+        if snippet:
+            if len(snippet) > 36:
+                snippet = snippet[:35] + "…"
+            return f"Terminal: {snippet}"
+        return "Running terminal command…"
+    if name == "computer":
+        if str(args.get("action") or "").lower() == "screenshot":
+            return "Looking at screen…"
+        return "Inspecting screen…"
+    if name == "accessibility":
+        return "Inspecting window…"
+    if name == "computer_action":
+        actions = args.get("actions") or []
+        first = actions[0] if isinstance(actions, list) and actions and isinstance(actions[0], dict) else {}
+        act = str(first.get("action") or "").lower()
+        if act in ("click", "double_click", "right_click", "drag", "move"):
+            return "Clicking on screen…"
+        if act == "press":
+            return "Pressing button…"
+        if act in ("key_press", "type_text", "hotkey"):
+            return "Typing / pressing keys…"
+        return "Acting on screen…"
+    if name.startswith("browser"):
+        return "Using browser…"
+    return f"Running {tool}…" if tool else "Working…"
+
+
+def read_task_progress_from_db(db_path: Path, task_id: str) -> dict | None:
+    """Read live step and tool progress from NOCA's `tasks.sqlite3` in read-only mode."""
+    if not task_id or not db_path.is_file():
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        row = con.execute(
+            "SELECT status, plan, used_requests FROM tasks WHERE id = ?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        status = str(row[0] or "")
+        raw_plan = row[1]
+        used = int(row[2] or 0)
+        plan_steps: list[dict] = []
+        if isinstance(raw_plan, str) and raw_plan.strip():
+            try:
+                parsed = json.loads(raw_plan)
+                if isinstance(parsed, dict) and isinstance(parsed.get("steps"), list):
+                    plan_steps = [s for s in parsed["steps"] if isinstance(s, dict)]
+                elif isinstance(parsed, list):
+                    plan_steps = [s for s in parsed if isinstance(s, dict)]
+            except (json.JSONDecodeError, ValueError):
+                plan_steps = []
+        step_index_map: dict[str, int] = {}
+        for idx, step in enumerate(plan_steps, 1):
+            sid = str(step.get("id") or "").strip()
+            if sid:
+                step_index_map[sid] = idx
+        total_steps = len(plan_steps)
+
+        events = con.execute(
+            "SELECT kind, payload FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT 15",
+            (task_id,),
+        ).fetchall()
+    except Exception:
+        return None
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    step_id = ""
+    action_label = ""
+    for kind, payload in events:
+        if not isinstance(payload, str):
+            continue
+        try:
+            data = json.loads(payload)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if kind == "audit":
+            if not step_id and data.get("step_id"):
+                step_id = str(data["step_id"]).strip()
+            if not action_label:
+                ev = str(data.get("event") or "")
+                phase = str(data.get("phase") or "")
+                if phase == "compaction":
+                    action_label = "Compacting memory…"
+                elif phase == "planner" and ev == "model_request":
+                    action_label = "Planning steps…"
+                elif ev == "tool_started":
+                    tool = str(data.get("tool") or "")
+                    args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+                    action_label = _describe_tool_action(tool, args)
+                elif ev == "model_request":
+                    action_label = "Thinking…"
+                elif ev == "model_retry":
+                    action_label = "Retrying model request…"
+        elif kind == "progress" and not step_id:
+            started = data.get("started_steps")
+            if isinstance(started, list) and started:
+                step_id = str(started[-1] or "").strip()
+        if step_id and action_label:
+            break
+
+    step_name = step_id.replace("-", " ").replace("_", " ").strip()
+    step_idx = step_index_map.get(step_id, 0)
+    if step_idx and total_steps:
+        step_prefix = f"Step {step_idx}/{total_steps} · {step_name}"
+    elif step_name:
+        step_prefix = step_name
+    else:
+        step_prefix = "Planning…" if status == "planning" else "Working…"
+
+    parts = [step_prefix]
+    if action_label and action_label.lower() != step_prefix.lower():
+        parts.append(action_label)
+    label = " · ".join(parts)
+    if used > 0:
+        unit = "req" if used == 1 else "reqs"
+        label = f"{label} ({used} {unit})"
+
+    step_speech = f"{step_name[:1].upper()}{step_name[1:]}" if step_name else ""
+    return {
+        "status": status,
+        "used_requests": used,
+        "step_label": label,
+        "current_step_id": step_id,
+        "step_speech": step_speech,
+    }
+
+
 class NocaManager:
     """Owns NOCA installation, local controller lifecycle, discovery, and task runs."""
 
-    def __init__(self, *, profile=None, root: Path | None = None, on_change=None) -> None:
+    def __init__(
+        self,
+        *,
+        profile=None,
+        root: Path | None = None,
+        on_change=None,
+        on_overlay_event=None,
+    ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
         self._on_change = on_change
+        self._on_overlay_event = on_overlay_event
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._active_proc: subprocess.Popen | None = None
@@ -518,7 +933,10 @@ class NocaManager:
         }
         self._task: dict | None = None
         self._revision = 0
-        self._spoken_task_id = ""
+        self._spoken_keys: set[str] = set()
+        self._recent_turns: list[tuple[str, str]] = []
+        from .noca_overlay import NocaOverlayTracker
+        self._overlay_tracker = NocaOverlayTracker()
 
     # -- paths ----------------------------------------------------------------
 
@@ -600,6 +1018,10 @@ class NocaManager:
         return bool(getattr(self.profile, "noca_talkback", False))
 
     @property
+    def continuous(self) -> bool:
+        return bool(getattr(self.profile, "noca_continuous", False))
+
+    @property
     def endpoint(self) -> str:
         val = getattr(self.profile, "noca_endpoint", "")
         return val.strip() if isinstance(val, str) else ""
@@ -615,6 +1037,7 @@ class NocaManager:
         enabled: bool | None = None,
         auto_approve: bool | None = None,
         talkback: bool | None = None,
+        continuous: bool | None = None,
         endpoint: str | None = None,
         model: str | None = None,
     ) -> dict:
@@ -625,6 +1048,8 @@ class NocaManager:
                 self.profile.noca_auto_approve = bool(auto_approve)
             if talkback is not None:
                 self.profile.noca_talkback = bool(talkback)
+            if continuous is not None:
+                self.profile.noca_continuous = bool(continuous)
             if endpoint is not None:
                 self.profile.noca_endpoint = str(endpoint).strip()[:200]
             if model is not None:
@@ -874,7 +1299,7 @@ class NocaManager:
 
     # -- task runner subprocess ----------------------------------------------
 
-    def _run_cli(self, args: list[str], token: str) -> dict:
+    def _cli_env(self, token: str) -> dict[str, str]:
         env = {
             **os.environ,
             "NOCA_AGENT_SERVICES__AUTH_TOKEN": token,
@@ -891,6 +1316,30 @@ class NocaManager:
             env["FLOW_NOCA_IMAGE_JPEG_QUALITY"] = str(DEFAULT_IMAGE_JPEG_QUALITY)
         if self.skills_dir.is_dir():
             env["NOCA_SKILLS_DIR"] = str(self.skills_dir)
+        return env
+
+    def _run_control_cli(self, args: list[str], token: str, *, timeout: float = 15.0) -> dict:
+        """Run short control commands (`replan`, `stop`) without touching `_active_proc`."""
+        kwargs: dict = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [str(self.agent_bin), "--config", str(self.config_path), *args],
+            capture_output=True,
+            text=True,
+            env=self._cli_env(token),
+            timeout=timeout,
+            check=False,
+            **kwargs,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            err = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
+            raise RuntimeError(f"noca-agent failed: {err}")
+        return json.loads(raw.splitlines()[-1])
+
+    def _run_cli(self, args: list[str], token: str) -> dict:
+        env = self._cli_env(token)
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -987,6 +1436,13 @@ class NocaManager:
                 "auto_approve_run": auto_approve_run,
                 "finished_at": time.monotonic() if status in TERMINAL_STATES else None,
             }
+            if status == "succeeded" and conclusion:
+                prev_query = str(prev.get("query") or "").strip()
+                if prev_query and (
+                    not self._recent_turns or self._recent_turns[-1] != (prev_query, conclusion)
+                ):
+                    self._recent_turns.append((prev_query, conclusion))
+                    del self._recent_turns[:-MAX_RECENT_TURNS]
             self._revision += 1
         return None
 
@@ -1026,6 +1482,59 @@ class NocaManager:
             except Exception:
                 pass
 
+    def _apply_live_progress(self, task_id: str, progress: dict) -> None:
+        status = str(progress.get("status") or "")
+        if status not in ("planning", "running", "awaiting_input"):
+            return
+        used = int(progress.get("used_requests") or 0)
+        label = str(progress.get("step_label") or "").strip()
+        action_label = str(progress.get("action_label") or "").strip()
+        step_id = str(progress.get("current_step_id") or "").strip()
+        step_speech = str(progress.get("step_speech") or "").strip()
+        steps = progress.get("steps")
+        actions = progress.get("actions") or []
+        changed = False
+        with self._lock:
+            task = self._task
+            if (
+                task
+                and task.get("task_id") == task_id
+                and task.get("status") in ACTIVE_STATES
+                and (
+                    task.get("step_label") != label
+                    or task.get("action_label") != action_label
+                    or task.get("used_requests") != used
+                    or task.get("current_step_id") != step_id
+                    or task.get("step_speech") != step_speech
+                    or (isinstance(steps, list) and task.get("steps") != steps)
+                )
+            ):
+                if status in ("planning", "running"):
+                    task["status"] = status
+                task["used_requests"] = used
+                task["step_label"] = label
+                task["action_label"] = action_label
+                task["current_step_id"] = step_id
+                task["step_speech"] = step_speech
+                if isinstance(steps, list):
+                    task["steps"] = steps
+                self._revision += 1
+                changed = True
+        if changed and callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+        if actions and callable(self._on_overlay_event):
+            for cue in actions:
+                try:
+                    self._on_overlay_event(cue)
+                except Exception:
+                    pass
+
+    def set_overlay_callback(self, callback) -> None:
+        self._on_overlay_event = callback
+
     def _poll_task_progress(self, task_id: str, done_event: threading.Event, token: str) -> None:
         env = {
             **os.environ,
@@ -1035,9 +1544,19 @@ class NocaManager:
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        while not done_event.wait(2.0):
+        db_path = self.state_dir / "tasks.sqlite3"
+        last_cli_fallback = 0.0
+        while not done_event.wait(POLL_INTERVAL_SEC):
             if self._stop_event.is_set():
                 return
+            progress = self._overlay_tracker.poll(db_path, task_id)
+            if progress is not None:
+                self._apply_live_progress(task_id, progress)
+                continue
+            now = time.monotonic()
+            if now - last_cli_fallback < 1.0:
+                continue
+            last_cli_fallback = now
             try:
                 proc = subprocess.run(
                     [str(self.agent_bin), "--config", str(self.config_path), "status", "--task-id", task_id],
@@ -1158,7 +1677,32 @@ class NocaManager:
             except Exception:
                 pass
 
-    def start_task(self, query: str, *, auto_approve: bool | None = None) -> dict:
+    def _format_query_with_context(self, query: str) -> str:
+        with self._lock:
+            turns = list(self._recent_turns)
+        if not turns:
+            return query
+        lines = [
+            "Recent completed tasks in this voice session (use as context only if the new request refers to them):"
+        ]
+        for prev_q, prev_res in turns[-MAX_RECENT_TURNS:]:
+            clipped = prev_res if len(prev_res) <= MAX_CONTEXT_CHARS else prev_res[: MAX_CONTEXT_CHARS - 1] + "…"
+            lines.append(f"- User: {prev_q} -> Result: {clipped}")
+        lines.append("")
+        lines.append(f"Current request: {query}")
+        return "\n".join(lines)
+
+    def clear_recent_turns(self) -> None:
+        with self._lock:
+            self._recent_turns.clear()
+
+    def start_task(
+        self,
+        query: str,
+        *,
+        auto_approve: bool | None = None,
+        include_context: bool = False,
+    ) -> dict:
         text = (query or "").strip()
         if not text:
             raise ValueError("Say or type a task first.")
@@ -1168,8 +1712,10 @@ class NocaManager:
         if not self.installed:
             raise RuntimeError(f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
         effective_auto = self.auto_approve if auto_approve is None else bool(auto_approve)
+        cli_query = self._format_query_with_context(text) if include_context else text
         task_id = f"flow-{uuid.uuid4().hex[:8]}"
         self._stop_event.clear()
+        self._overlay_tracker.reset(task_id)
         with self._lock:
             self._task = {
                 "task_id": task_id,
@@ -1178,18 +1724,26 @@ class NocaManager:
                 "status": "planning",
                 "used_requests": 0,
                 "step_label": "Preparing…",
+                "action_label": "Preparing…",
+                "current_step_id": "",
+                "step_speech": "",
+                "steps": [],
+                "role_routes": {},
+                "last_steer": "",
                 "conclusion": "",
                 "error": "",
                 "pending_request": None,
                 "auto_approve_run": effective_auto,
                 "started_at": time.monotonic(),
+                "started_epoch_ms": time.time() * 1000.0,
                 "finished_at": None,
             }
             self._revision += 1
 
         def prepare_and_run() -> None:
             try:
-                model = detect_model(self.endpoint, self.selected_model, timeout=0.6)
+                available = discover_models(self.endpoint, timeout=0.6)
+                model = _pick_model(available, endpoint=self.endpoint, model_id=self.selected_model)
                 if self._stop_event.is_set():
                     return
                 if model is None:
@@ -1198,10 +1752,14 @@ class NocaManager:
                         "No local model server found. Start Splash, Ollama, or LM Studio, or pick one in Settings → Agents & Models.",
                     )
                     return
+                role_models = resolve_role_models(model, available)
+                role_summary = {r: str(m.get("id") or "") for r, m in role_models.items()}
                 with self._lock:
+                    self._models = available
                     self._model = model
                     if self._task and self._task.get("task_id") == task_id:
                         self._task["model_label"] = _short_model_label(model["id"])
+                        self._task["role_routes"] = role_summary
                         self._revision += 1
                 services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
@@ -1216,11 +1774,17 @@ class NocaManager:
                     self._services = services
                     self._last_refresh = time.monotonic()
                 ensure_creds(self.creds_dir)
-                write_agent_config(self.config_path, self.state_dir, self.ca_path, model)
+                write_agent_config(
+                    self.config_path,
+                    self.state_dir,
+                    self.ca_path,
+                    model,
+                    role_models=role_models,
+                )
                 write_runtime_shims(self.runtime_dir)
                 write_skills(self.skills_dir)
                 self._set_task_step(task_id, "Planning…")
-                args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", text]
+                args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", cli_query]
                 if effective_auto:
                     args.append("--approve-tools")
                 self._spawn_loop(task_id, args, auto_approve_run=effective_auto)
@@ -1320,6 +1884,67 @@ class NocaManager:
 
         threading.Thread(target=starter, daemon=True, name=f"noca-resp-{task_id}").start()
 
+    def replan_task(self, message: str) -> dict:
+        """Steer an active task mid-flight via `noca-agent replan` without restarting."""
+        msg = (message or "").strip()
+        if not msg:
+            raise ValueError("Say or type how to redirect the task.")
+        with self._lock:
+            task = self._task
+            if not task or task.get("status") not in ACTIVE_STATES:
+                raise RuntimeError("No active computer task to redirect.")
+            task_id = task["task_id"]
+            was_awaiting = task.get("status") == "awaiting_input"
+            auto_run = bool(task.get("auto_approve_run"))
+            short = msg if len(msg) <= 44 else msg[:43] + "…"
+            task["step_label"] = f"Steering: {short}"
+            task["action_label"] = f"Steering: {short}"
+            task["last_steer"] = msg
+            if was_awaiting:
+                task["status"] = "running"
+                task["pending_request"] = None
+            self._revision += 1
+        if callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
+        def worker() -> None:
+            try:
+                token = self.token_path.read_text(encoding="utf-8").strip()
+                last_err = ""
+                for attempt in range(4):
+                    if self._stop_event.is_set():
+                        return
+                    resp = self._run_control_cli(
+                        ["replan", "--task-id", task_id, "--message", msg],
+                        token,
+                    )
+                    if resp.get("ok"):
+                        if was_awaiting and not self._stop_event.is_set():
+                            self._spawn_loop(
+                                task_id,
+                                ["resume", "--task-id", task_id],
+                                auto_approve_run=auto_run,
+                            )
+                        return
+                    err = resp.get("error") or {}
+                    code = str(err.get("code") or "")
+                    last_err = str(err.get("message") or code or "Could not redirect task.")
+                    if code == "invalid_control_state" and attempt < 3:
+                        time.sleep(0.5)
+                        continue
+                    break
+                if last_err:
+                    self._set_task_step(task_id, f"Steer unavailable: {last_err}")
+            except Exception as exc:
+                if not self._stop_event.is_set():
+                    self._set_task_step(task_id, f"Steer failed: {exc}")
+
+        threading.Thread(target=worker, daemon=True, name=f"noca-replan-{task_id}").start()
+        return self.snapshot()
+
     def stop_task(self) -> dict:
         self._stop_event.set()
         with self._lock:
@@ -1329,6 +1954,7 @@ class NocaManager:
             if task and task.get("status") in ACTIVE_STATES:
                 task["status"] = "stopped"
                 task["step_label"] = "Stopped"
+                task["action_label"] = "Stopped"
                 task["conclusion"] = "Task stopped."
                 task["pending_request"] = None
                 task["finished_at"] = time.monotonic()
@@ -1342,7 +1968,7 @@ class NocaManager:
             def remote_stop() -> None:
                 try:
                     token = self.token_path.read_text(encoding="utf-8").strip()
-                    self._run_cli(["stop", "--task-id", task_id], token)
+                    self._run_control_cli(["stop", "--task-id", task_id], token)
                 except Exception:
                     pass
 
@@ -1353,14 +1979,18 @@ class NocaManager:
         with self._lock:
             if self._task and self._task.get("status") in TERMINAL_STATES:
                 self._task = None
+                self._spoken_keys.clear()
+                self._recent_turns.clear()
                 self._revision += 1
         return self.snapshot()
 
-    def mark_spoken(self, task_id: str) -> bool:
+    def mark_spoken(self, key: str) -> bool:
         with self._lock:
-            if not task_id or self._spoken_task_id == task_id:
+            if not key or key in self._spoken_keys:
                 return False
-            self._spoken_task_id = task_id
+            self._spoken_keys.add(key)
+            if len(self._spoken_keys) > 64:
+                self._spoken_keys = {key}
             return True
 
     def snapshot(self) -> dict:
@@ -1378,6 +2008,7 @@ class NocaManager:
                 "enabled": self.enabled,
                 "auto_approve": self.auto_approve,
                 "talkback": self.talkback,
+                "continuous": self.continuous,
                 "endpoint": self.endpoint,
                 "selected_model": self.selected_model,
                 "installed": self.installed,
@@ -1395,6 +2026,7 @@ class NocaManager:
             }
 
     def close(self) -> None:
+        self.clear_recent_turns()
         self.stop_task()
         if self._services_started_by_flow:
             try:

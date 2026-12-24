@@ -593,10 +593,13 @@ class Split9MacAppAndBuildFixes(unittest.TestCase):
             self.assertFalse(dest.is_symlink())
             self.assertEqual(signed_targets, [
                 ("dev.samartomar.flow.keys", "flow-keys"),
+                ("dev.samartomar.flow.noca-hud", "flow-noca-hud"),
                 ("dev.samartomar.flow", "Flow.app"),
             ])
             self.assertTrue((dest / "Contents" / "Resources" / "flow-keys.sha256").is_file())
             self.assertTrue((dest / "Contents" / "Resources" / "flow-keys-bin.sha256").is_file())
+            self.assertTrue((dest / "Contents" / "Resources" / "flow-noca-hud.sha256").is_file())
+            self.assertTrue((dest / "Contents" / "Resources" / "flow-noca-hud-bin.sha256").is_file())
 
     def test_keychain_uses_private_permissions_and_atomic_password_write(self):
         import os

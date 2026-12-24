@@ -586,6 +586,11 @@ HOLD_CEILING = "hold-ceiling"
 CORRECTION = "correction"
 APP_SETTINGS = "app-settings"
 NOCA_TASK = "noca-task"
+NOCA_QUIET_BLOCKS = 12
+NOCA_PARTIAL_STABLE_SEC = 1.2
+NOCA_CONTINUOUS_IDLE_SEC = 60.0
+NOCA_SPEAK_TAIL_SEC = 0.75
+NOCA_APPROVAL_MAX_RETRIES = 2
 CARD_W = 300
 CARD_GAP = 8
 CARD_MODES = {FAILURE, REFINE_OUTCOME, REFINE_PIECE, CANCELLED, BROKEN_HOLD, HOLD_CEILING,
@@ -1355,6 +1360,21 @@ class CompactPill(tk.Tk):
     _noca_reply_request_id = ""
     _noca_revision = -1
     _noca_notice = ""
+    _noca_continuous_active = False
+    _noca_continuous_capture = False
+    _noca_continuous_handled = ""
+    _noca_listen_since = 0.0
+    _noca_draft_changed_at = None
+    _noca_last_draft_rev = None
+    _noca_partial_text = ""
+    _noca_partial_since = None
+    _noca_speak_ended_at = 0.0
+    _noca_was_speaking = False
+    _noca_approval_retries = 0
+    _noca_rearm_after = 0.0
+    _noca_last_spoken = ""
+    _noca_overlay = None
+    _noca_overlay_bound_mgr = None
     _correction_pair = None
     _hide_until = 0.0
     landing_probe = None
@@ -1630,6 +1650,10 @@ class CompactPill(tk.Tk):
                 self._tray.stop()
             if self.hotkeys is not None:
                 self.hotkeys.stop()
+            overlay = getattr(self, "_noca_overlay", None)
+            if overlay is not None:
+                overlay.close()
+                self._noca_overlay = None
             self.session.close()
             for painter in (self.paint, self._box_paint):
                 close = getattr(painter, "close", None)
@@ -1812,7 +1836,9 @@ class CompactPill(tk.Tk):
         self._sync_outline()
         self._watch_paste_run()
         if self.armed:
-            if self._handsfree and not self._press_talking and self._capture_workspace():
+            if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
+                self.session.tick(hang_blocks=NOCA_QUIET_BLOCKS)
+            elif self._handsfree and not self._press_talking and self._capture_workspace():
                 self.session.tick(hang_blocks=HANDSFREE_QUIET_BLOCKS)
             else:
                 self.session.tick()
@@ -2390,7 +2416,7 @@ class CompactPill(tk.Tk):
                     # and the card shows it as it is now.
                     self._panel_heard = ev.text
             elif ev.kind == "partial":
-                if (not self.panel_flows or self._click_window is not None) and self._capture_wanted():
+                if (not self.panel_flows or self._click_window is not None or getattr(self, "_noca_capture", "")) and self._capture_wanted():
                     # What is being heard, for the strip above the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
@@ -2680,22 +2706,102 @@ class CompactPill(tk.Tk):
             if self._noca_capture:
                 kind = self._noca_capture
                 req_id = self._noca_reply_request_id
+                was_continuous = bool(getattr(self, "_noca_continuous_capture", False))
                 self._noca_capture = ""
                 self._noca_reply_request_id = ""
+                self._noca_continuous_capture = False
+                self._noca_draft_changed_at = None
                 text = self._take_noca_utterance()
                 self._restore_click_mode()
                 if not text:
-                    if not self.panel_flows and self._strip_is_free():
+                    if was_continuous:
+                        self._stop_noca_continuous()
+                    elif not self.panel_flows and self._strip_is_free():
                         self._say(NO_WORDS)
+                    return
+                from . import noca as noca_mod
+                if was_continuous and noca_mod.is_tts_echo(
+                    text,
+                    getattr(self, "_noca_last_spoken", ""),
+                    time.monotonic() - getattr(self, "_noca_speak_ended_at", 0.0),
+                ):
+                    self._noca_continuous_handled = ""
+                    self._noca_rearm_after = time.monotonic() + 0.35
                     return
                 mgr = self._noca_manager()
                 if mgr is None:
                     return
                 try:
-                    if kind == "reply" and req_id:
-                        mgr.answer(req_id, text)
+                    if kind == "steer":
+                        if noca_mod.parse_voice_decision(text) == "stop":
+                            self._stop_noca_continuous()
+                            mgr.stop_task()
+                            self._hide_noca_overlay()
+                        else:
+                            mgr.replan_task(text)
+                            speaker = getattr(getattr(self, "session", None), "speaker", None)
+                            if getattr(mgr, "talkback", False) and speaker is not None:
+                                self._noca_last_spoken = "Redirecting task."
+                                self._noca_was_speaking = True
+                                self._noca_speak_ended_at = 0.0
+                                speaker.say("Redirecting task.")
+                    elif kind == "approval" and req_id:
+                        decision = noca_mod.parse_voice_decision(text)
+                        if decision == "approve":
+                            self._noca_approval_retries = 0
+                            mgr.approve(req_id, approve_all=False)
+                        elif decision == "approve_all":
+                            self._noca_approval_retries = 0
+                            mgr.approve(req_id, approve_all=True)
+                        elif decision == "deny":
+                            self._noca_approval_retries = 0
+                            mgr.deny(req_id)
+                        elif decision == "stop":
+                            self._stop_noca_continuous()
+                            mgr.stop_task()
+                            self._hide_noca_overlay()
+                        else:
+                            self._say("Say approve, approve all, deny, or stop")
+                            if (getattr(self, "_noca_continuous_active", False)
+                                    and getattr(self, "_noca_approval_retries", 0)
+                                    < NOCA_APPROVAL_MAX_RETRIES):
+                                self._noca_approval_retries = (
+                                    getattr(self, "_noca_approval_retries", 0) + 1
+                                )
+                                self._noca_continuous_handled = ""
+                                self._noca_rearm_after = time.monotonic() + 1.0
+                    elif kind == "reply" and req_id:
+                        if was_continuous and noca_mod.parse_voice_decision(text) == "stop":
+                            self._stop_noca_continuous()
+                            mgr.stop_task()
+                            self._hide_noca_overlay()
+                        else:
+                            mgr.answer(req_id, text)
+                    elif was_continuous and noca_mod.is_voice_exit_phrase(text):
+                        if noca_mod.parse_voice_decision(text) == "stop":
+                            snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+                            if isinstance(snap, dict) and snap.get("busy") is True:
+                                self._stop_noca_continuous("NOCA stopped")
+                                mgr.stop_task()
+                                self._hide_noca_overlay()
+                                return
+                        self._stop_noca_continuous("NOCA voice ended")
+                        return
+                    elif noca_mod.parse_voice_decision(text) == "stop":
+                        snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+                        if isinstance(snap, dict) and snap.get("busy") is True:
+                            self._stop_noca_continuous("NOCA stopped")
+                            mgr.stop_task()
+                            self._hide_noca_overlay()
+                            return
+                        self._stop_noca_continuous("NOCA voice ended")
+                        return
                     else:
-                        mgr.start_task(text)
+                        include_ctx = bool(getattr(self, "_noca_continuous_active", False))
+                        if include_ctx:
+                            mgr.start_task(text, include_context=True)
+                        else:
+                            mgr.start_task(text)
                     self._noca_notice = ""
                 except Exception as exc:
                     self._noca_notice = str(exc)
@@ -3739,6 +3845,8 @@ class CompactPill(tk.Tk):
                 return ("Approval needed · Click to review",)
             if snap.get("busy"):
                 return (task.get("step_label") or "Computer task running…",)
+            if getattr(self, "_noca_continuous_active", False):
+                return ("NOCA continuous voice · Click to stop",)
             return ("Computer task (NOCA)",)
         if part == f"{CONVERSE}-menu" and self._mac_workspace():
             return ("Menu",)
@@ -4080,6 +4188,17 @@ class CompactPill(tk.Tk):
         self._dictation_target = None
         self._clear_landing()
         if not self._press_talking and not self._click_utterance:
+            mgr = self._noca_manager()
+            snap = mgr.snapshot() if mgr is not None and callable(getattr(mgr, "snapshot", None)) else {}
+            if (isinstance(snap, dict) and snap.get("busy") is True) or (
+                getattr(self, "_noca_continuous_active", False) is True
+            ):
+                self._stop_noca_continuous("NOCA stopped")
+                if mgr is not None and isinstance(snap, dict) and snap.get("busy") is True:
+                    mgr.stop_task()
+                self._hide_noca_overlay()
+                self._sync_noca_card(force=False)
+                return
             self._close_panel()
             return
         draft = getattr(self.session.draft, "text", "")
@@ -4088,8 +4207,21 @@ class CompactPill(tk.Tk):
                   else "")
         self._handsfree = False
         self._cancelled_words = self._hold_words or gained
+        was_noca = bool(getattr(self, "_noca_capture", "") or getattr(self, "_noca_continuous_active", False))
         self._noca_capture = ""
         self._noca_reply_request_id = ""
+        self._noca_continuous_active = False
+        self._noca_continuous_capture = False
+        self._noca_continuous_handled = ""
+        self._noca_draft_changed_at = None
+        self._noca_partial_text = ""
+        self._noca_partial_since = None
+        if was_noca:
+            mgr = self._noca_manager()
+            snap = mgr.snapshot() if mgr is not None and callable(getattr(mgr, "snapshot", None)) else {}
+            if mgr is not None and isinstance(snap, dict) and snap.get("busy") is True:
+                mgr.stop_task()
+            self._hide_noca_overlay()
         if self._cancelled_words:
             self.session.delivered(self._cancelled_words, "cancelled", False)
         self.session.pause()
@@ -4707,7 +4839,232 @@ class CompactPill(tk.Tk):
             self.session.draft.set(before)
         return piece
 
-    def _start_noca_capture(self, *, kind: str = "task", request_id: str = "") -> None:
+    def _finish_noca_continuous_capture(self, *, send: bool) -> None:
+        was_talking = getattr(self, "_press_talking", False)
+        self._press_talking = False
+        self.armed = False
+        self._hold_words = ""
+        self._noca_partial_text = ""
+        self._noca_partial_since = None
+        if was_talking:
+            from . import sounds
+
+            sounds.capture("stop", self.session.profile)
+        self.session.pause(finish=send)
+        if send:
+            self._ask_pending = False
+            self._send_pending = True
+            self._send_since = time.perf_counter()
+            self._quicken()
+        else:
+            self._send_pending = False
+            self._ask_pending = False
+            self._send_since = None
+
+    def _ensure_noca_overlay(self):
+        if sys.platform != "darwin" or not self._mac_workspace():
+            return None
+        overlay = getattr(self, "_noca_overlay", None)
+        if overlay is None:
+            from .noca_overlay import NocaOverlayController
+
+            def on_stop() -> None:
+                self._schedule_ui(self._handle_noca_overlay_stop)
+
+            def on_steer() -> None:
+                self._schedule_ui(self._handle_noca_overlay_steer)
+
+            def on_takeover(reason: str) -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_takeover(reason))
+
+            overlay = NocaOverlayController(
+                on_stop=on_stop,
+                on_steer=on_steer,
+                on_takeover=on_takeover,
+            )
+            self._noca_overlay = overlay
+        mgr = self._noca_manager()
+        if mgr is not None and getattr(self, "_noca_overlay_bound_mgr", None) is not mgr:
+            if callable(getattr(mgr, "set_overlay_callback", None)):
+                mgr.set_overlay_callback(overlay.emit_action)
+            self._noca_overlay_bound_mgr = mgr
+        return overlay
+
+    def _schedule_ui(self, fn) -> None:
+        after = getattr(self, "after", None)
+        if callable(after):
+            try:
+                after(0, fn)
+                return
+            except Exception:
+                pass
+        fn()
+
+    def _hide_noca_overlay(self) -> None:
+        overlay = getattr(self, "_noca_overlay", None)
+        if overlay is not None:
+            overlay.hide()
+
+    def _sync_noca_overlay(self, mgr, task: dict | None) -> None:
+        status = (task or {}).get("status") if task else ""
+        if not task or status not in ("planning", "running", "awaiting_input"):
+            self._hide_noca_overlay()
+            return
+        overlay = self._ensure_noca_overlay()
+        if overlay is None:
+            return
+        overlay.update_state(
+            active=True,
+            status=str(status),
+            query=str(task.get("query") or ""),
+            model=str(task.get("model_label") or ""),
+            started_epoch_ms=float(task.get("started_epoch_ms") or 0.0),
+            used_requests=int(task.get("used_requests") or 0),
+            action_label=str(task.get("action_label") or task.get("step_label") or ""),
+            steps=task.get("steps") or [],
+        )
+
+    def _handle_noca_overlay_stop(self) -> None:
+        self._stop_noca_continuous("NOCA stopped")
+        mgr = self._noca_manager()
+        if mgr is not None:
+            mgr.stop_task()
+        self._hide_noca_overlay()
+        self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_steer(self) -> None:
+        mgr = self._noca_manager()
+        if mgr is None:
+            return
+        self._start_noca_capture(kind="steer", continuous=bool(getattr(mgr, "continuous", False)))
+        if getattr(self, "_noca_capture", "") and self._strip_is_free():
+            self._say("Speak how to redirect the task…")
+
+    def _handle_noca_overlay_takeover(self, reason: str) -> None:
+        self._stop_noca_continuous()
+        mgr = self._noca_manager()
+        if mgr is not None:
+            mgr.stop_task()
+        self._hide_noca_overlay()
+        label = "Took over (Esc) — NOCA stopped" if reason == "escape" else "Took over — NOCA stopped"
+        self._say(label)
+        self._sync_noca_card(force=False)
+
+    def _stop_noca_continuous(self, message: str = "") -> None:
+        self._noca_continuous_active = False
+        self._noca_continuous_handled = ""
+        self._noca_draft_changed_at = None
+        self._noca_partial_text = ""
+        self._noca_partial_since = None
+        self._noca_approval_retries = 0
+        self._noca_rearm_after = 0.0
+        was_noca_capture = bool(getattr(self, "_noca_capture", ""))
+        was_cont = bool(getattr(self, "_noca_continuous_capture", False))
+        self._noca_continuous_capture = False
+        session = getattr(self, "session", None)
+        speaker = getattr(session, "speaker", None)
+        if speaker is not None and callable(getattr(speaker, "stop", None)):
+            try:
+                speaker.stop()
+            except Exception:
+                pass
+        mic_active = (
+            was_noca_capture
+            or bool(getattr(self, "armed", False))
+            or bool(getattr(self, "_press_talking", False))
+            or bool(getattr(self, "_click_utterance", False))
+            or bool(getattr(session, "capturing", False))
+            or bool(getattr(session, "_mic_lingering", False))
+        )
+        if mic_active:
+            self._noca_capture = ""
+            self._noca_reply_request_id = ""
+            self._hold_words = ""
+            if callable(getattr(self, "_take_noca_utterance", None)):
+                self._take_noca_utterance()
+            if was_cont or not was_noca_capture:
+                if callable(getattr(self, "_finish_noca_continuous_capture", None)):
+                    self._finish_noca_continuous_capture(send=False)
+                else:
+                    self._press_talking = False
+                    self.armed = False
+                    if session is not None and callable(getattr(session, "pause", None)):
+                        session.pause(finish=False)
+                self._click_utterance = False
+            elif getattr(self, "_press_talking", False):
+                self._talk_end(send=False)
+            if callable(getattr(self, "_restore_click_mode", None)):
+                self._restore_click_mode()
+        mgr = self._noca_manager()
+        if mgr is not None and callable(getattr(mgr, "clear_recent_turns", None)):
+            mgr.clear_recent_turns()
+        if message:
+            self._say(message)
+        if callable(getattr(self, "_draw", None)):
+            self._draw()
+
+    def _speak_noca_event(self, mgr, task: dict | None) -> None:
+        if not task or not getattr(mgr, "talkback", False):
+            return
+        speaker = getattr(getattr(self, "session", None), "speaker", None)
+        if speaker is None or not callable(getattr(mgr, "mark_spoken", None)):
+            return
+        from . import noca as noca_mod
+        task_id = str(task.get("task_id") or "")
+        status = task.get("status")
+        req = task.get("pending_request") or {}
+        key = ""
+        spoken_text = ""
+        if status == "running":
+            step_id = str(task.get("current_step_id") or "").strip()
+            step_speech = str(task.get("step_speech") or "").strip()
+            if task_id and step_id and step_speech:
+                key = f"{task_id}:step:{step_id}"
+                spoken_text = noca_mod.format_spoken_feedback("step", step_speech)
+            else:
+                return
+        elif status == "awaiting_input" and req:
+            req_id = str(req.get("id") or "")
+            key = f"{task_id}:req:{req_id}" if task_id and req_id else ""
+            if req.get("kind") == "question":
+                spoken_text = noca_mod.format_spoken_feedback(
+                    "question", str(req.get("question") or req.get("detail") or "")
+                )
+            else:
+                title = str(req.get("title") or "Approval needed").strip().rstrip(".")
+                if getattr(self, "_noca_continuous_active", False):
+                    spoken_text = f"{title}. Say approve, approve all, deny, or stop."
+                else:
+                    spoken_text = f"{title}."
+        elif status == "succeeded":
+            key = f"{task_id}:succeeded" if task_id else ""
+            spoken_text = noca_mod.format_spoken_feedback("result", str(task.get("conclusion") or ""))
+        elif status == "failed":
+            key = f"{task_id}:failed" if task_id else ""
+            spoken_text = noca_mod.format_spoken_feedback(
+                "failure", str(task.get("error") or task.get("conclusion") or "Task failed.")
+            )
+        else:
+            return
+        if key and spoken_text and mgr.mark_spoken(key):
+            if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
+                self._noca_capture = ""
+                self._noca_reply_request_id = ""
+                self._noca_continuous_capture = False
+                self._finish_noca_continuous_capture(send=False)
+                self._click_utterance = False
+            self._noca_last_spoken = spoken_text
+            self._noca_was_speaking = True
+            self._noca_speak_ended_at = 0.0
+            speaker.say(spoken_text)
+
+    def _start_noca_capture(
+        self,
+        *,
+        kind: str = "task",
+        request_id: str = "",
+        continuous: bool = False,
+    ) -> None:
         if self._handsfree or self._press_talking or self._click_utterance:
             self._say("Finish the current recording first")
             return
@@ -4720,15 +5077,67 @@ class CompactPill(tk.Tk):
         self._draft_rev_at_hold = getattr(self.session.draft, "revision", None)
         self._noca_capture = kind
         self._noca_reply_request_id = request_id
+        self._noca_continuous_capture = bool(continuous)
+        self._noca_listen_since = time.monotonic()
+        self._noca_draft_changed_at = None
+        self._noca_last_draft_rev = self._draft_rev_at_hold
+        self._noca_partial_text = ""
+        self._noca_partial_since = None
+        if continuous:
+            gate = getattr(self.session, "gate", None)
+            if gate is not None and callable(getattr(gate, "reset", None)):
+                gate.reset()
+            mic = getattr(self.session, "mic", None)
+            if mic is not None and callable(getattr(mic, "drain", None)):
+                mic.drain()
+            try:
+                started = self.session.start()
+            except Exception:
+                self._flash = FLASH_FRAMES
+                self._mic_gone = True
+                self._noca_capture = ""
+                self._noca_reply_request_id = ""
+                self._noca_continuous_capture = False
+                self._restore_click_mode()
+                return
+            if started is False:
+                self._noca_capture = ""
+                self._noca_reply_request_id = ""
+                self._noca_continuous_capture = False
+                self._restore_click_mode()
+                return
+            self._mic_gone = False
+            self.armed = True
+            self._press_talking = True
+            self._click_utterance = True
+            self._hold_words = ""
+            self._send_pending = False
+            self._ask_pending = False
+            self._send_since = None
+            from . import sounds
+
+            sounds.capture("start", self.session.profile)
+            if self._panel_mode != NOCA_TASK:
+                self._close_panel()
+            return
         self._talk_start()
         self._click_utterance = True
         if not (self._press_talking or self._handsfree):
             self._noca_capture = ""
             self._noca_reply_request_id = ""
+            self._noca_continuous_capture = False
             self._restore_click_mode()
 
     def _activate_noca_capsule(self) -> None:
         if self._noca_capture:
+            if getattr(self, "_noca_continuous_capture", False):
+                if (not self._draft_changed_since_hold()
+                        and not (getattr(self, "_hold_words", "") or "").strip()
+                        and not getattr(self.session, "busy", False)):
+                    self._stop_noca_continuous("NOCA voice ended")
+                    return
+                self._finish_noca_continuous_capture(send=True)
+                return
             if self._press_talking:
                 self._talk_end(send=True)
             return
@@ -4748,7 +5157,17 @@ class CompactPill(tk.Tk):
         if snap.get("model") is None:
             mgr.refresh_async()
         self._noca_notice = ""
-        self._start_noca_capture(kind="task")
+        if getattr(mgr, "continuous", False):
+            self._noca_continuous_active = True
+            self._noca_continuous_handled = ""
+            self._noca_approval_retries = 0
+            if callable(getattr(mgr, "clear_recent_turns", None)):
+                mgr.clear_recent_turns()
+            self._start_noca_capture(kind="task", continuous=True)
+            if self._noca_capture and self._strip_is_free():
+                self._say("NOCA voice on - speak a task, pause to send")
+        else:
+            self._start_noca_capture(kind="task", continuous=False)
 
     def _noca_card_actions(self) -> list[tuple[str, str, bool]]:
         mgr = self._noca_manager()
@@ -4757,11 +5176,24 @@ class CompactPill(tk.Tk):
         snap = mgr.snapshot()
         task = snap.get("task") or {}
         status = task.get("status")
+        cont = bool(getattr(self, "_noca_continuous_active", False))
         if status in ("planning", "running"):
-            return [("Stop", "noca_stop", False)]
+            if cont:
+                return [
+                    ("End voice", "noca_end_voice", False),
+                    ("Stop", "noca_stop", False),
+                    ("Steer", "noca_steer", True),
+                ]
+            return [("Stop", "noca_stop", False), ("Steer", "noca_steer", True)]
         if status == "awaiting_input":
             req = task.get("pending_request") or {}
             if req.get("kind") == "question":
+                if cont:
+                    return [
+                        ("End voice", "noca_end_voice", False),
+                        ("Stop", "noca_stop", False),
+                        ("Speak reply", "noca_reply", True),
+                    ]
                 return [("Stop", "noca_stop", False), ("Speak reply", "noca_reply", True)]
             return [
                 ("Stop", "noca_stop", False),
@@ -4773,6 +5205,8 @@ class CompactPill(tk.Tk):
             err = str(task.get("error") or task.get("conclusion") or "").lower()
             if "local model" in err or "permission" in err or "settings" in err:
                 return [("Dismiss", "noca_done", False), ("Open Settings", "noca_settings", True)]
+        if cont:
+            return [("End voice", "noca_end_voice", False), ("Done", "noca_done", True)]
         return [("Done", "noca_done", True)]
 
     def _sync_noca_card(self, *, force: bool = False) -> None:
@@ -4801,18 +5235,17 @@ class CompactPill(tk.Tk):
             self._card_title = req.get("title") or "Approval needed"
             self._panel_heard = task.get("query") or ""
             self._panel_result = req.get("detail") or req.get("question") or ""
+            self._speak_noca_event(mgr, task)
         elif status == "succeeded":
             self._card_title = "Task done"
             self._panel_heard = task.get("query") or ""
             self._panel_result = task.get("conclusion") or "Completed."
-            speaker = getattr(self.session, "speaker", None)
-            if mgr.talkback and speaker is not None and mgr.mark_spoken(task.get("task_id", "")):
-                if task.get("conclusion"):
-                    speaker.say(task["conclusion"])
+            self._speak_noca_event(mgr, task)
         elif status == "failed":
             self._card_title = "Task failed"
             self._panel_heard = task.get("query") or ""
             self._panel_result = task.get("error") or task.get("conclusion") or "Task failed."
+            self._speak_noca_event(mgr, task)
         elif status == "stopped":
             self._card_title = "Task stopped"
             self._panel_heard = task.get("query") or ""
@@ -4822,28 +5255,144 @@ class CompactPill(tk.Tk):
             self._card_title = f"Computer · {model_label}" if model_label else "Computer task"
             self._panel_heard = task.get("query") or ""
             auto = " · Auto-approve on" if task.get("auto_approve_run") else ""
-            self._panel_result = f"{task.get('step_label') or 'Working…'}{auto}"
+            step_label = task.get("step_label") or "Working…"
+            started_at = task.get("started_at")
+            elapsed_str = ""
+            if isinstance(started_at, (int, float)):
+                elapsed = max(0, int(time.monotonic() - started_at))
+                if elapsed >= 2 and f"{elapsed}s" not in step_label:
+                    elapsed_str = f" · {elapsed}s"
+            self._panel_result = f"{step_label}{elapsed_str}{auto}"
         if force or self._panel_mode == NOCA_TASK or status == "awaiting_input":
             self._panel_mode = NOCA_TASK
             self._panel_open = True
             self._sync_shell()
             self._draw()
 
+    def _pump_noca_continuous(self) -> None:
+        now = time.monotonic()
+        speaking = bool(getattr(getattr(self, "session", None), "speaking", False))
+        if speaking:
+            self._noca_was_speaking = True
+        elif getattr(self, "_noca_was_speaking", False):
+            self._noca_was_speaking = False
+            self._noca_speak_ended_at = now
+
+        if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
+            if not getattr(self, "_press_talking", False) or getattr(self, "_send_pending", False):
+                return
+            session = getattr(self, "session", None)
+            draft = getattr(session, "draft", None)
+            rev = getattr(draft, "revision", None)
+            text = getattr(draft, "text", "") or ""
+            before = getattr(self, "_draft_at_hold", "") or ""
+            piece = text[len(before):].strip() if (before and text.startswith(before)) else text.strip()
+            live = (getattr(self, "_hold_words", "") or "").strip()
+            if rev != getattr(self, "_noca_last_draft_rev", None):
+                self._noca_last_draft_rev = rev
+                self._noca_listen_since = now
+                if piece:
+                    self._noca_draft_changed_at = now
+            still_speaking = (
+                bool(getattr(session, "busy", False))
+                or bool(getattr(getattr(session, "gate", None), "speaking", False))
+                or bool(getattr(getattr(session, "worker", None), "results_waiting", False))
+            )
+            # Path 1: fast SpeechGate end-of-speech — commit immediately with zero extra wait.
+            if piece and not still_speaking:
+                self._finish_noca_continuous_capture(send=True)
+                return
+            # Path 2: partial-stability fallback — auto-commit even if room/fan noise keeps gate open.
+            from . import noca as noca_mod
+            norm_live = noca_mod._normalize_voice_phrase(live)
+            if norm_live != getattr(self, "_noca_partial_text", ""):
+                self._noca_partial_text = norm_live
+                self._noca_partial_since = now if norm_live else None
+                self._noca_listen_since = now
+            partial_since = getattr(self, "_noca_partial_since", None)
+            if (norm_live and partial_since is not None
+                    and (now - partial_since) >= NOCA_PARTIAL_STABLE_SEC):
+                self._finish_noca_continuous_capture(send=True)
+                return
+            # Path 3: draft-stability fallback — commit if a final draft settled while room noise keeps the gate open.
+            draft_changed_at = getattr(self, "_noca_draft_changed_at", None)
+            if (piece and draft_changed_at is not None
+                    and (now - draft_changed_at) >= NOCA_PARTIAL_STABLE_SEC):
+                self._finish_noca_continuous_capture(send=True)
+                return
+            if (not piece and not live
+                    and (now - getattr(self, "_noca_listen_since", 0.0)) >= NOCA_CONTINUOUS_IDLE_SEC):
+                self._stop_noca_continuous("NOCA voice off - one minute of silence")
+                return
+            return
+
+        if not getattr(self, "_noca_continuous_active", False):
+            return
+        if (getattr(self, "_noca_capture", "")
+                or getattr(self, "_press_talking", False)
+                or getattr(self, "_handsfree", False)
+                or getattr(self, "_click_utterance", False)
+                or getattr(self, "_send_pending", False)):
+            return
+        speak_ended_at = getattr(self, "_noca_speak_ended_at", 0.0)
+        rearm_after = getattr(self, "_noca_rearm_after", 0.0)
+        if (speaking
+                or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
+                or (rearm_after > 0.0 and now < rearm_after)):
+            return
+        mgr = self._noca_manager()
+        if mgr is None or not mgr.enabled or not getattr(mgr, "installed", False):
+            self._stop_noca_continuous()
+            return
+        snap = mgr.snapshot()
+        task = snap.get("task") or {}
+        task_id = str(task.get("task_id") or "")
+        status = task.get("status")
+        if status in ("planning", "running"):
+            return
+        if status == "stopped":
+            self._stop_noca_continuous()
+            return
+        if status == "awaiting_input":
+            req = task.get("pending_request") or {}
+            req_id = str(req.get("id") or "")
+            if not req_id:
+                return
+            key = f"{task_id}:req:{req_id}"
+            if getattr(self, "_noca_continuous_handled", "") == key:
+                return
+            self._noca_continuous_handled = key
+            kind = "reply" if req.get("kind") == "question" else "approval"
+            self._start_noca_capture(kind=kind, request_id=req_id, continuous=True)
+            return
+        if status in ("succeeded", "failed") and task_id:
+            key = f"{task_id}:{status}"
+            if getattr(self, "_noca_continuous_handled", "") == key:
+                return
+            self._noca_continuous_handled = key
+            self._noca_approval_retries = 0
+            self._start_noca_capture(kind="task", continuous=True)
+
     def _pump_noca(self) -> None:
         mgr = self._noca_manager()
         if mgr is None or not mgr.enabled:
+            if getattr(self, "_noca_continuous_active", False):
+                self._stop_noca_continuous()
+            self._hide_noca_overlay()
             return
         snap = mgr.snapshot()
         rev = snap.get("revision", -1)
-        if rev == self._noca_revision:
-            return
-        task = snap.get("task")
-        should_open = bool(task and task.get("status") == "awaiting_input")
-        if self._panel_mode == NOCA_TASK or should_open:
-            self._sync_noca_card(force=should_open)
-        else:
-            self._noca_revision = rev
-            self._draw()
+        if rev != self._noca_revision:
+            task = snap.get("task")
+            self._sync_noca_overlay(mgr, task)
+            self._speak_noca_event(mgr, task)
+            should_open = bool(task and task.get("status") == "awaiting_input")
+            if self._panel_mode == NOCA_TASK or should_open:
+                self._sync_noca_card(force=should_open)
+            else:
+                self._noca_revision = rev
+                self._draw()
+        self._pump_noca_continuous()
 
     def _on_release(self, e=None) -> None:
         """The button coming up: a hold ends the talk, anything else is a tap.
@@ -4871,6 +5420,9 @@ class CompactPill(tk.Tk):
         moved = self._press_moved
         self._press_at = None
         self._press_moved = False
+        if talking and getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
+            self._activate_noca_capsule()
+            return
         if talking:
             self._talk_end(send=True)
         elif not moved:
@@ -4886,6 +5438,9 @@ class CompactPill(tk.Tk):
         `--no-hotkeys` - the pill is the only way to choose, and a tap still cycles.
         The mode key and the menu choose a mode on purpose and are unchanged.
         """
+        if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
+            self._activate_noca_capsule()
+            return
         if self._click_utterance:
             self._talk_end(send=True)
             return
@@ -7336,10 +7891,11 @@ class CompactPill(tk.Tk):
         noca_mgr = self._noca_manager() if noca_shown else None
         noca_snap = noca_mgr.snapshot() if noca_mgr is not None else {}
         noca_status = (noca_snap.get("task") or {}).get("status", "")
+        noca_active = bool(noca_snap.get("busy") or getattr(self, "_noca_continuous_active", False))
         for mode, (left, _, right, bottom), _ in groups:
             if mode == "noca":
                 ring = WAITING if noca_status == "awaiting_input" else (
-                    self._ring_colour() if noca_snap.get("busy") else "")
+                    self._ring_colour() if noca_active else "")
             else:
                 ring = self._ring_colour() if self.session.mode == mode else ""
             _capsule(c, x + left, y, x + right, y + bottom, fill=MAC_PILL_FILL, outline="")
@@ -7365,7 +7921,7 @@ class CompactPill(tk.Tk):
         glyphs.draft(c, origin + MAC_CONTROL_X["notes"] - 9, y + 8, ink, size=18)
         if noca_shown:
             noca_ink = WAITING if noca_status == "awaiting_input" else (
-                self._glyph_tint() if noca_snap.get("busy") else ink)
+                self._glyph_tint() if noca_active else ink)
             glyphs.agent(c, origin + MAC_CONTROL_X["noca"] - 9, y + 8, noca_ink, size=18)
 
     def _draw_split(self, c, *, sync_shell: bool = True) -> None:
@@ -7950,8 +8506,13 @@ class CompactPill(tk.Tk):
                 self._close_panel()
                 self._open_home("settings/agent")
                 return
+            if action == "noca_end_voice":
+                self._stop_noca_continuous("NOCA voice ended")
+                self._sync_noca_card(force=False)
+                return
             if action == "noca_done":
                 self._noca_notice = ""
+                self._stop_noca_continuous()
                 if mgr is not None:
                     mgr.clear_task()
                 self._close_panel()
@@ -7962,8 +8523,12 @@ class CompactPill(tk.Tk):
             req = ((mgr.snapshot().get("task") or {}).get("pending_request") or {})
             req_id = str(req.get("id") or "")
             if action == "noca_stop":
+                self._stop_noca_continuous()
                 mgr.stop_task()
+                self._hide_noca_overlay()
                 self._sync_noca_card(force=True)
+            elif action == "noca_steer":
+                self._handle_noca_overlay_steer()
             elif action == "noca_approve" and req_id:
                 mgr.approve(req_id, approve_all=False)
                 self._sync_noca_card(force=True)

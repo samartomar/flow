@@ -1,0 +1,434 @@
+"""Unit tests for NOCA overlay event parsing, per-role config routing, replan steering, takeover, and voice hardening."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from flow import noca, noca_overlay
+from flow.ui_compact import CompactPill, NOCA_PARTIAL_STABLE_SEC, NOCA_SPEAK_TAIL_SEC
+
+
+def _init_tasks_db(db_path: Path, task_id: str, *, status: str = "running", plan: dict | None = None, used: int = 3) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, query TEXT NOT NULL, mode TEXT NOT NULL, "
+        "status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]', used_requests INTEGER NOT NULL DEFAULT 0, "
+        "revision INTEGER NOT NULL DEFAULT 0, final TEXT, owner TEXT)"
+    )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS steps (task_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, "
+        "result TEXT NOT NULL, PRIMARY KEY(task_id, id, revision))"
+    )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, "
+        "kind TEXT NOT NULL, payload TEXT NOT NULL)"
+    )
+    con.execute(
+        "INSERT OR REPLACE INTO tasks(id, query, mode, status, plan, used_requests) VALUES(?,?,?,?,?,?)",
+        (task_id, "Open Calculator and compute 789 + 146", "sequential", status, json.dumps(plan or {}), used),
+    )
+    con.commit()
+    con.close()
+
+
+def _append_event(db_path: Path, task_id: str, kind: str, payload: dict) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "INSERT INTO events(task_id, kind, payload) VALUES(?,?,?)",
+        (task_id, kind, json.dumps(payload)),
+    )
+    con.commit()
+    con.close()
+
+
+def _mark_step_completed(db_path: Path, task_id: str, step_id: str, revision: int = 1) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "INSERT OR REPLACE INTO steps(task_id, id, revision, result) VALUES(?,?,?,?)",
+        (task_id, step_id, revision, json.dumps({"status": "completed"})),
+    )
+    con.commit()
+    con.close()
+
+
+class NocaOverlayTrackerTest(unittest.TestCase):
+    def test_checklist_and_ax_ref_batch_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            plan = {
+                "steps": [
+                    {"id": "launch_calculator", "profile": "terminal_use"},
+                    {"id": "enter_expression", "profile": "computer_use"},
+                    {"id": "verify_result", "profile": "computer_use"},
+                ]
+            }
+            _init_tasks_db(db, "t1", status="running", plan=plan, used=4)
+            _mark_step_completed(db, "t1", "launch_calculator", revision=2)
+            _append_event(db, "t1", "progress", {"started_steps": ["enter_expression"]})
+            _append_event(db, "t1", "audit", {
+                "phase": "executor", "step_id": "enter_expression", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-ax",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s-ax-1"},
+                            "outline": [
+                                {
+                                    "ref": "@e1", "role": "window",
+                                    "name": {"status": "present", "value": "Calculator"},
+                                    "bounds": {"x": 0.0, "y": 100.0, "width": 230.0, "height": 400.0},
+                                    "focused": False,
+                                },
+                                {
+                                    "ref": "@e20", "role": "button",
+                                    "name": {"status": "present", "value": "7"},
+                                    "bounds": {"x": 10.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                                    "focused": False,
+                                },
+                                {
+                                    "ref": "@e21", "role": "button",
+                                    "name": {"status": "present", "value": "8"},
+                                    "bounds": {"x": 65.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                                    "focused": False,
+                                },
+                            ],
+                        }
+                    },
+                },
+            })
+            _append_event(db, "t1", "audit", {
+                "phase": "executor", "step_id": "enter_expression", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-act-1",
+                "arguments": {
+                    "state_id": "s-ax-1",
+                    "actions": [
+                        {"action": "press", "target": {"ref": "@e20"}},
+                        {"action": "press", "target": {"ref": "@e21"}},
+                    ],
+                },
+            })
+
+            tracker = noca_overlay.NocaOverlayTracker()
+            snap = tracker.poll(db, "t1")
+            self.assertIsNotNone(snap)
+            self.assertEqual([s["status"] for s in snap["steps"]], ["completed", "active", "pending"])
+            self.assertEqual(snap["steps"][0]["label"], "Launch calculator")
+            self.assertEqual(len(snap["actions"]), 1)
+            cue = snap["actions"][0]
+            self.assertEqual(cue["kind"], "press")
+            self.assertEqual(cue["x"], 35.0)
+            self.assertEqual(cue["y"], 220.0)
+            self.assertEqual(cue["rect"], [10.0, 200.0, 50.0, 40.0])
+            self.assertEqual(cue["label"], 'Press "7"')
+            self.assertEqual(len(cue["sequence"]), 2)
+            self.assertEqual(cue["sequence"][1]["x"], 90.0)
+
+            # Second poll with no new events returns empty actions list (incremental cursor).
+            snap2 = tracker.poll(db, "t1")
+            self.assertEqual(snap2["actions"], [])
+
+    def test_visual_grid_transform_region_focused_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t2", status="running", used=2)
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer", "call_id": "c-shot",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s-vis-1"},
+                            "geometry": {
+                                "image_width_px": 2000,
+                                "image_height_px": 1000,
+                                "display_scale": 2.0,
+                                "capture_to_desktop_transform": {
+                                    "a": 0.5, "b": 0.0, "c": 0.0, "d": 0.5, "tx": 0.0, "ty": 0.0,
+                                },
+                            },
+                        }
+                    },
+                },
+            })
+            # 1) capture_px point on 0..1000 grid -> (1000, 500) px -> (500, 250) desktop
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-pt",
+                "arguments": {
+                    "state_id": "s-vis-1",
+                    "actions": [{"action": "click", "target": {"point": {"space": "capture_px", "x": 500, "y": 500}}}],
+                },
+            })
+            # 2) region target
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-reg",
+                "arguments": {
+                    "state_id": "s-vis-1",
+                    "actions": [{"action": "click", "target": {"region": {
+                        "space": "desktop_px", "x": 100, "y": 200, "width": 80, "height": 40, "anchor": "center",
+                    }}}],
+                },
+            })
+            # 3) window bounds + focused typing
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "roots": [{
+                            "root_id": "r1", "focused": True, "active": True,
+                            "bounds": {"x": 200.0, "y": 100.0, "width": 400.0, "height": 300.0},
+                        }]
+                    },
+                },
+            })
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-type",
+                "arguments": {
+                    "state_id": "s-ax-missing",
+                    "actions": [{"action": "type_text", "target": {"focused": True}, "text": "Hello"}],
+                },
+            })
+            # 4) tool_finished fallback with desktop_coordinates when tool_started wasn't emitted
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer_action", "call_id": "c-fb",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "results": [{
+                            "action": "click",
+                            "execution": {"desktop_coordinates": {"x": 321, "y": 654}},
+                        }]
+                    },
+                },
+            })
+
+            snap = noca_overlay.NocaOverlayTracker().poll(db, "t2")
+            self.assertEqual(len(snap["actions"]), 4)
+            pt_cue, reg_cue, type_cue, fb_cue = snap["actions"]
+            self.assertEqual((pt_cue["x"], pt_cue["y"]), (500.0, 250.0))
+            self.assertEqual((reg_cue["x"], reg_cue["y"]), (140.0, 220.0))
+            self.assertEqual(reg_cue["rect"], [100.0, 200.0, 80.0, 40.0])
+            self.assertEqual(type_cue["label"], 'Type "Hello"')
+            self.assertEqual((type_cue["x"], type_cue["y"]), (400.0, 250.0))
+            self.assertEqual((fb_cue["x"], fb_cue["y"]), (321.0, 654.0))
+
+
+class NocaRoleConfigTest(unittest.TestCase):
+    def test_resolve_role_models_routes_separate_fast_model_only(self):
+        splash_vision = {
+            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": True,
+            "source": "splash",
+            "reasoning_efforts": ["low", "medium", "high"],
+        }
+        same_splash_small = {
+            "id": "spark-x2.6-4b",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 65536,
+            "vision": False,
+            "source": "splash",
+        }
+        ollama_small = {
+            "id": "qwen3-4b:q4_k",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "context_window": 32768,
+            "vision": False,
+            "source": "ollama",
+        }
+
+        # Guardrail: same Splash broker port MUST NOT split roles (prevents model eviction!).
+        same_port_routes = noca.resolve_role_models(splash_vision, [splash_vision, same_splash_small])
+        self.assertEqual(set(m["id"] for m in same_port_routes.values()), {splash_vision["id"]})
+
+        # Distinct endpoint fast model IS routed to planner / terminal_use / browser_use.
+        split_routes = noca.resolve_role_models(splash_vision, [splash_vision, same_splash_small, ollama_small])
+        self.assertEqual(split_routes["computer_use"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["vision"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["default"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["planner"]["id"], ollama_small["id"])
+        self.assertEqual(split_routes["terminal_use"]["id"], ollama_small["id"])
+        self.assertEqual(split_routes["browser_use"]["id"], ollama_small["id"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ca = root / "ca.pem"
+            ca.write_text("ca", encoding="utf-8")
+            cfg = root / "agent.toml"
+            noca.write_agent_config(cfg, root / "state", ca, splash_vision, role_models=split_routes)
+            body = cfg.read_text(encoding="utf-8")
+            self.assertIn('[models.terminal_use]\nmodel = "qwen3-4b:q4_k"', body)
+            self.assertIn('[models.computer_use]\nmodel = "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"', body)
+            self.assertIn("stream = true", body)
+            self.assertIn("request_timeout_seconds = 180", body)
+            self.assertIn("context_compaction_tokens = 91422", body)
+
+
+class NocaReplanAndVoiceTest(unittest.TestCase):
+    def test_replan_task_retries_invalid_state_and_resumes_awaiting_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "creds").mkdir(parents=True)
+            (root / "creds" / "service-auth-token").write_text("tok\n", encoding="utf-8")
+            mgr = noca.NocaManager(root=root)
+            mgr._task = {
+                "task_id": "flow-steer1",
+                "query": "open calculator",
+                "status": "awaiting_input",
+                "auto_approve_run": True,
+                "pending_request": {"id": "req-1"},
+                "revision": 1,
+            }
+            calls = []
+            resumed = threading.Event()
+
+            def fake_ctrl(args, _token, timeout=15.0):
+                calls.append(args)
+                if len(calls) == 1:
+                    return {"ok": False, "error": {"code": "invalid_control_state", "message": "planning"}}
+                return {"ok": True, "data": {}}
+
+            def fake_spawn(task_id, args, *, auto_approve_run):
+                calls.append(("spawn", task_id, args, auto_approve_run))
+                resumed.set()
+
+            with (
+                mock.patch.object(mgr, "_run_control_cli", side_effect=fake_ctrl),
+                mock.patch.object(mgr, "_spawn_loop", side_effect=fake_spawn),
+                mock.patch.object(noca.time, "sleep", return_value=None),
+            ):
+                mgr.replan_task("Use Notes instead")
+                self.assertTrue(resumed.wait(timeout=2.0))
+
+            self.assertEqual(calls[0][:4], ["replan", "--task-id", "flow-steer1", "--message"])
+            self.assertEqual(calls[1], ["replan", "--task-id", "flow-steer1", "--message", "Use Notes instead"])
+            self.assertEqual(calls[2], ("spawn", "flow-steer1", ["resume", "--task-id", "flow-steer1"], True))
+
+    def test_spoken_feedback_and_echo_suppression(self):
+        self.assertEqual(
+            noca.format_spoken_feedback("step", "launch_calculator_app_and_focus_window_now_please"),
+            "launch_calculator_app_and_focus_window_now_please",
+        )
+        self.assertEqual(
+            noca.format_spoken_feedback("step", "one two three four five six seven eight nine ten"),
+            "one two three four five six seven eight",
+        )
+        self.assertEqual(
+            noca.format_spoken_feedback("result", "Opened `/Users/samar/tmp/note.txt` and **typed** Hello. Everything verified."),
+            "Opened note.txt and typed Hello. Everything verified.",
+        )
+        self.assertTrue(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 0.5))
+        self.assertFalse(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 4.0))
+        self.assertFalse(noca.is_tts_echo("stop", "Say approve, approve all, deny, or stop.", 0.4))
+        self.assertFalse(noca.is_tts_echo("open calculator", "Task completed.", 0.3))
+        self.assertGreaterEqual(NOCA_SPEAK_TAIL_SEC, 0.5)
+
+    def test_draft_stability_fallback_and_escape_takeover_and_steer(self):
+        # 1) Path 3: final draft settled under room noise while gate stays open -> auto-sends.
+        sent = []
+        pill = SimpleNamespace(
+            _noca_capture="task",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _press_talking=True,
+            _send_pending=False,
+            _hold_words="",
+            _draft_at_hold="",
+            _noca_last_draft_rev=1,
+            _noca_listen_since=time.monotonic(),
+            _noca_draft_changed_at=time.monotonic() - (NOCA_PARTIAL_STABLE_SEC + 0.1),
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            session=SimpleNamespace(
+                speaking=False,
+                busy=True,
+                draft=SimpleNamespace(revision=1, text="open textedit"),
+                gate=SimpleNamespace(speaking=True),
+                worker=SimpleNamespace(results_waiting=False),
+            ),
+            _finish_noca_continuous_capture=lambda send: sent.append(send),
+        )
+        CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(sent, [True])
+
+        # 2) Escape aborts active NOCA task even when mic is NOT capturing.
+        events = []
+        mgr = SimpleNamespace(
+            snapshot=lambda: {"busy": True},
+            stop_task=lambda: events.append("stop_task"),
+        )
+        esc_pill = SimpleNamespace(
+            transform_job=None,
+            _dictation_target=None,
+            _clear_landing=lambda: None,
+            _press_talking=False,
+            _click_utterance=False,
+            _noca_continuous_active=False,
+            _noca_manager=lambda: mgr,
+            _stop_noca_continuous=lambda msg="": events.append(("stop_cont", msg)),
+            _hide_noca_overlay=lambda: events.append("hide_overlay"),
+            _sync_noca_card=lambda force=False: events.append(("sync", force)),
+            _close_panel=lambda: events.append("close_panel"),
+        )
+        CompactPill._cancel(esc_pill)
+        self.assertEqual(events, [("stop_cont", "NOCA stopped"), "stop_task", "hide_overlay", ("sync", False)])
+
+        # 3) Steer voice utterance calls mgr.replan_task instead of start_task.
+        steer_calls = []
+        steer_mgr = SimpleNamespace(
+            talkback=True,
+            replan_task=lambda msg: steer_calls.append(("replan", msg)),
+            stop_task=lambda: steer_calls.append("stop"),
+            snapshot=lambda: {"busy": True},
+        )
+        steer_pill = SimpleNamespace(
+            _send_pending=True,
+            _ask_pending=False,
+            _send_since=None,
+            _click_window=None,
+            _handsfree_tail=False,
+            _noca_capture="steer",
+            _noca_reply_request_id="",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _noca_last_spoken="",
+            _noca_speak_ended_at=0.0,
+            _noca_was_speaking=False,
+            _noca_notice="",
+            panel_flows=True,
+            session=SimpleNamespace(
+                busy=False,
+                worker=SimpleNamespace(results_waiting=False),
+                speaker=SimpleNamespace(say=lambda t: steer_calls.append(("say", t))),
+            ),
+            _take_noca_utterance=lambda: "use notes instead",
+            _restore_click_mode=lambda: None,
+            _noca_manager=lambda: steer_mgr,
+            _sync_noca_card=lambda force=False: None,
+            _stop_noca_continuous=lambda msg="": steer_calls.append(("stop_cont", msg)),
+            _hide_noca_overlay=lambda: steer_calls.append("hide"),
+        )
+        CompactPill._pump_send(steer_pill)
+        self.assertEqual(steer_calls, [("replan", "use notes instead"), ("say", "Redirecting task.")])
+
+
+if __name__ == "__main__":
+    unittest.main()
