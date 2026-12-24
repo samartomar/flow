@@ -490,6 +490,12 @@ class Profile:
         #: window-title guessing), and `~/.flow/lexicon.txt` always takes precedence.
         #: Additive, schema stays 1.
         self.dev_vocab: bool = True
+        #: Opt-in NOCA desktop-control third pill (Mac workspace). Zero API keys in
+        #: Flow; the local controller bearer token lives only in ~/.flow/noca/creds/.
+        self.noca_enabled: bool = False
+        self.noca_auto_approve: bool = False
+        self.noca_talkback: bool = False
+        self.noca_endpoint: str = ""
         #: Whether a launch asks GitHub whether there is a newer Flow. **Off unless
         #: somebody turns it on**, and that default is the point rather than a shrug:
         #: `flow/version.py` holds the only URL opener in the package so that
@@ -1019,6 +1025,10 @@ class Profile:
                 self.keep_audio_session = False
                 self.faults.append("playback")
             self.dev_vocab = take("dev_vocab", _flag, True)
+            self.noca_enabled = take("noca_enabled", _flag, False)
+            self.noca_auto_approve = take("noca_auto_approve", _flag, False)
+            self.noca_talkback = take("noca_talkback", _flag, False)
+            self.noca_endpoint = take("noca_endpoint", _text, "")[:200]
             self.display_name = take("display_name", _text, "")[:60]
             days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
             if days not in HISTORY_DAYS:
@@ -1085,6 +1095,10 @@ class Profile:
             "voice": self.voice,
             "read_answers": self.read_answers,
             "dev_vocab": self.dev_vocab,
+            "noca_enabled": self.noca_enabled,
+            "noca_auto_approve": self.noca_auto_approve,
+            "noca_talkback": self.noca_talkback,
+            "noca_endpoint": self.noca_endpoint,
             "check_update": self.check_update,
             "converse_seen": self.converse_seen,
             "split_hint_seen": self.split_hint_seen,

@@ -4556,3 +4556,23 @@ permission to send ordinary speech to an agent, so automatic rewriting has
 separate preferences. Notes and Ask capture directly into their editors.
 Transforms operate on existing text and leave capture preferences unchanged.
 Windows retains its mode controls.
+
+
+## 2026-12-24 — Opt-in third pill for NOCA desktop control (local Splash Glimmer)
+
+Flow adds an **opt-in third pill** (`flow/noca.py`, `Settings → Agents & Models → Desktop control (NOCA)`)
+that drives pinned **NVIDIA/NOCA `v0.0.2`** standalone controllers and an isolated `noca-agent` venv under
+`~/.flow/noca/`.
+
+- **Why:** Verified live on Apple silicon with Splash **Muse-Glimmer 1.5** (`127.0.0.1:8095` / `18869`):
+  ~8.8 s warm plan-to-approval, ~21.9 s full write+verify round-trip, zero schema errors, and full
+  voice-to-action control without Flow giving up microphone ownership (unlike the retired DeskDive HUD).
+- **Zero new deps / no secrets in Flow:** Pure stdlib `flow/noca.py`; bearer tokens and self-signed TLS
+  material live solely in `~/.flow/noca/creds/` (`0700`/`0600`) and pass via `NOCA_AGENT_SERVICES__AUTH_TOKEN`.
+- **Approval ergonomics:** Defaults to asking before every mutating call with four pill actions:
+  **Approve**, **Approve all** (auto-approves remaining tool calls for that task while still pausing on
+  clarifying questions), **Deny** (lets the agent try another approach), and **Stop** (terminates immediately).
+  An **Auto-approve actions** switch in Settings passes `--approve-tools` for hands-free runs.
+- **Security note:** NOCA `v0.0.2` `browser_controller` (8001) and `terminal_controller` (8002) bind
+  `0.0.0.0` despite `.env`, so Flow starts controllers on demand, requires TLS + 32-byte bearer token,
+  sets `NOCA_SERVICE_AUTH_PUBLIC_DOCS=false`, and stops them on Flow exit.

@@ -160,7 +160,7 @@ SPLIT_CLOSE_SEC = 0.300
 SPLIT_W = PILL_W
 # Centres relative to the first visible capsule, shared by the icons and tooltip.
 MAC_CONTROL_X = {DICTATE: 15, "pin": 35, "draft": 35, CONVERSE: 73,
-                 f"{CONVERSE}-menu": 103, "notes": 133}
+                 f"{CONVERSE}-menu": 103, "notes": 133, "noca": 174}
 MAC_PILL_FILL = "#080808"
 MAC_PILL_INK = "#FAFAFA"
 IDLE_W, IDLE_H = 40, 8
@@ -585,10 +585,11 @@ BROKEN_HOLD = "broken-hold"
 HOLD_CEILING = "hold-ceiling"
 CORRECTION = "correction"
 APP_SETTINGS = "app-settings"
+NOCA_TASK = "noca-task"
 CARD_W = 300
 CARD_GAP = 8
 CARD_MODES = {FAILURE, REFINE_OUTCOME, REFINE_PIECE, CANCELLED, BROKEN_HOLD, HOLD_CEILING,
-              CORRECTION, APP_SETTINGS, "job"}
+              CORRECTION, APP_SETTINGS, NOCA_TASK, "job"}
 
 PANEL_SPEC = {
     REFINE: {
@@ -728,6 +729,7 @@ CARD_ACTION_SPECS = {
     APP_SETTINGS: lambda pill: [
         ("Change", "app_style", False), ("Change", "toggle_landing", False),
         ("Pin" if not pill.pinned else "Unpin", "toggle_pin", False)],
+    NOCA_TASK: lambda pill: pill._noca_card_actions(),
 }
 CARD_PRIMARY = {FAILURE: "_failure_primary", DRAFTING: "_send_draft", JOB: "_job_primary"}
 CARD_PRIMARY_LABEL = {JOB: GO_LABEL}
@@ -1349,6 +1351,10 @@ class CompactPill(tk.Tk):
     _refine_outcome = None
     _changes_open = False
     _card_title = ""
+    _noca_capture = ""
+    _noca_reply_request_id = ""
+    _noca_revision = -1
+    _noca_notice = ""
     _correction_pair = None
     _hide_until = 0.0
     landing_probe = None
@@ -1823,6 +1829,7 @@ class CompactPill(tk.Tk):
             self._meter_level = self._eased(0.0)
         self._pump_events()
         self._pump_click_utterance()
+        self._pump_noca()
         self._sync_failures(force=False)
         # Immediately after the drain, and never before it: the words a wait is
         # waiting for arrive as a `draft` event, and `_pump_send` reads the
@@ -2669,6 +2676,30 @@ class CompactPill(tk.Tk):
                 if self._click_window.capture_mode == "notes":
                     self._click_window.finish_note_dictation()
                 self._restore_click_mode()
+                return
+            if self._noca_capture:
+                kind = self._noca_capture
+                req_id = self._noca_reply_request_id
+                self._noca_capture = ""
+                self._noca_reply_request_id = ""
+                text = self._take_noca_utterance()
+                self._restore_click_mode()
+                if not text:
+                    if not self.panel_flows and self._strip_is_free():
+                        self._say(NO_WORDS)
+                    return
+                mgr = self._noca_manager()
+                if mgr is None:
+                    return
+                try:
+                    if kind == "reply" and req_id:
+                        mgr.answer(req_id, text)
+                    else:
+                        mgr.start_task(text)
+                    self._noca_notice = ""
+                except Exception as exc:
+                    self._noca_notice = str(exc)
+                self._sync_noca_card(force=True)
                 return
             if self._handsfree_tail:
                 self._handsfree_tail = False
@@ -3632,15 +3663,35 @@ class CompactPill(tk.Tk):
         return (ox + PRIMARY_MARK_X, self._capsule_off,
                 ox + PRIMARY_MARK_X + PRIMARY_MARK_W, self._capsule_off + PILL_H)
 
+    def _noca_manager(self):
+        return getattr(vars(self).get("home"), "noca", None)
+
+    def _noca_pill_shown(self) -> bool:
+        mgr = self._noca_manager()
+        return bool(self._mac_workspace() and mgr is not None and mgr.enabled)
+
+    def _sync_noca_pill(self) -> None:
+        mgr = self._noca_manager()
+        if mgr is not None and not mgr.enabled and self._panel_mode == NOCA_TASK:
+            self._close_panel()
+        self._sync_shell()
+        self._draw()
+
     def _group_inset(self):
-        # Centre the two Mac capsule groups inside the split pill shell.
+        # Centre the two Mac capsule groups inside the split pill shell unless the
+        # opt-in NOCA third capsule occupies the right-hand slot.
+        if self._noca_pill_shown():
+            return 0
         return (SPLIT_W - 150) // 2 if self._mac_workspace() else 0
 
     def _split_rects(self):
         if self._mac_workspace():
             dx = self._group_inset()
-            return ((DICTATE, (dx, 0, dx + 50, PILL_H), None),
-                    (CONVERSE, (dx + 56, 0, dx + 150, PILL_H), (dx + 89, 0, dx + 117, PILL_H)))
+            groups = ((DICTATE, (dx, 0, dx + 50, PILL_H), None),
+                      (CONVERSE, (dx + 56, 0, dx + 150, PILL_H), (dx + 89, 0, dx + 117, PILL_H)))
+            if dx:
+                return groups
+            return groups + (("noca", (156, 0, 192, PILL_H), None),)
         return SPLIT_RECTS
 
     def _on_hover(self, e=None) -> None:
@@ -3679,6 +3730,15 @@ class CompactPill(tk.Tk):
         name = app.rsplit(".", 1)[0] if isinstance(app, str) and app else "This app"
         if part == "notes":
             return ("Open Notes",)
+        if part == "noca":
+            mgr = self._noca_manager()
+            snap = mgr.snapshot() if mgr is not None else {}
+            task = snap.get("task") or {}
+            if task.get("status") == "awaiting_input":
+                return ("Approval needed · Click to review",)
+            if snap.get("busy"):
+                return (task.get("step_label") or "Computer task running…",)
+            return ("Computer task (NOCA)",)
         if part == f"{CONVERSE}-menu" and self._mac_workspace():
             return ("Menu",)
         if part == "draft":
@@ -4027,6 +4087,8 @@ class CompactPill(tk.Tk):
                   else "")
         self._handsfree = False
         self._cancelled_words = self._hold_words or gained
+        self._noca_capture = ""
+        self._noca_reply_request_id = ""
         if self._cancelled_words:
             self.session.delivered(self._cancelled_words, "cancelled", False)
         self.session.pause()
@@ -4625,8 +4687,162 @@ class CompactPill(tk.Tk):
             self._toggle_pin()
         elif hit == "draft":
             self._show_draft()
+        elif hit == "noca":
+            self._activate_noca_capsule()
         else:
             self._activate_capsule(hit)
+
+    def _take_noca_utterance(self) -> str:
+        text = getattr(self.session.draft, "text", "") or ""
+        before = getattr(self, "_draft_at_hold", "") or ""
+        if before and text.startswith(before):
+            piece = text[len(before):].strip()
+        else:
+            piece = text.strip()
+        clear = getattr(self.session.draft, "clear", None)
+        if callable(clear):
+            clear()
+        elif hasattr(self.session.draft, "set"):
+            self.session.draft.set(before)
+        return piece
+
+    def _start_noca_capture(self, *, kind: str = "task", request_id: str = "") -> None:
+        if self._handsfree or self._press_talking or self._click_utterance:
+            self._say("Finish the current recording first")
+            return
+        if self._capture_blocked():
+            return
+        self._click_return_mode = self.session.mode
+        if self.session.mode != DICTATE:
+            self.session.toggle_mode(to=DICTATE)
+        self._draft_at_hold = getattr(self.session.draft, "text", "") or ""
+        self._draft_rev_at_hold = getattr(self.session.draft, "revision", None)
+        self._noca_capture = kind
+        self._noca_reply_request_id = request_id
+        self._talk_start()
+        self._click_utterance = True
+        if not (self._press_talking or self._handsfree):
+            self._noca_capture = ""
+            self._noca_reply_request_id = ""
+            self._restore_click_mode()
+
+    def _activate_noca_capsule(self) -> None:
+        if self._noca_capture:
+            if self._press_talking:
+                self._talk_end(send=True)
+            return
+        mgr = self._noca_manager()
+        if mgr is None or not mgr.enabled:
+            return
+        snap = mgr.snapshot()
+        task = snap.get("task")
+        if task and task.get("status") in ("planning", "running", "awaiting_input"):
+            self._noca_notice = ""
+            self._sync_noca_card(force=True)
+            return
+        if not snap.get("installed"):
+            self._noca_notice = f"Install NOCA {snap.get('version', 'v0.0.2')} in Settings → Agents & Models."
+            self._sync_noca_card(force=True)
+            return
+        if snap.get("model") is None:
+            mgr.refresh_sync()
+            snap = mgr.snapshot()
+        if snap.get("model") is None:
+            self._noca_notice = "Start Splash (glimmer) or set a local endpoint in Settings → Agents & Models."
+            self._sync_noca_card(force=True)
+            return
+        self._noca_notice = ""
+        self._start_noca_capture(kind="task")
+
+    def _noca_card_actions(self) -> list[tuple[str, str, bool]]:
+        mgr = self._noca_manager()
+        if self._noca_notice or mgr is None:
+            return [("Dismiss", "noca_done", False), ("Open Settings", "noca_settings", True)]
+        snap = mgr.snapshot()
+        task = snap.get("task") or {}
+        status = task.get("status")
+        if status in ("planning", "running"):
+            return [("Stop", "noca_stop", False)]
+        if status == "awaiting_input":
+            req = task.get("pending_request") or {}
+            if req.get("kind") == "question":
+                return [("Stop", "noca_stop", False), ("Speak reply", "noca_reply", True)]
+            return [
+                ("Stop", "noca_stop", False),
+                ("Deny", "noca_deny", False),
+                ("Approve all", "noca_approve_all", False),
+                ("Approve", "noca_approve", True),
+            ]
+        return [("Done", "noca_done", True)]
+
+    def _sync_noca_card(self, *, force: bool = False) -> None:
+        mgr = self._noca_manager()
+        if mgr is None:
+            return
+        snap = mgr.snapshot()
+        self._noca_revision = snap.get("revision", -1)
+        if self._noca_notice:
+            self._panel_mode = NOCA_TASK
+            self._card_title = "Computer use (NOCA)"
+            self._panel_heard = ""
+            self._panel_result = self._noca_notice
+            self._panel_open = True
+            self._sync_shell()
+            self._draw()
+            return
+        task = snap.get("task")
+        if not task:
+            if force and self._panel_mode == NOCA_TASK:
+                self._close_panel()
+            return
+        status = task.get("status")
+        req = task.get("pending_request") or {}
+        if status == "awaiting_input" and req:
+            self._card_title = req.get("title") or "Approval needed"
+            self._panel_heard = task.get("query") or ""
+            self._panel_result = req.get("detail") or req.get("question") or ""
+        elif status == "succeeded":
+            self._card_title = "Task done"
+            self._panel_heard = task.get("query") or ""
+            self._panel_result = task.get("conclusion") or "Completed."
+            speaker = getattr(self.session, "speaker", None)
+            if mgr.talkback and speaker is not None and mgr.mark_spoken(task.get("task_id", "")):
+                if task.get("conclusion"):
+                    speaker.say(task["conclusion"])
+        elif status == "failed":
+            self._card_title = "Task failed"
+            self._panel_heard = task.get("query") or ""
+            self._panel_result = task.get("error") or task.get("conclusion") or "Task failed."
+        elif status == "stopped":
+            self._card_title = "Task stopped"
+            self._panel_heard = task.get("query") or ""
+            self._panel_result = "Stopped before finishing."
+        else:
+            self._card_title = "Computer task"
+            self._panel_heard = task.get("query") or ""
+            auto = " · Auto-approve on" if task.get("auto_approve_run") else ""
+            self._panel_result = f"{task.get('step_label') or 'Working…'}{auto}"
+        if force or self._panel_mode == NOCA_TASK or status == "awaiting_input":
+            self._panel_mode = NOCA_TASK
+            self._panel_open = True
+            self._sync_shell()
+            self._draw()
+
+    def _pump_noca(self) -> None:
+        mgr = self._noca_manager()
+        if mgr is None or not mgr.enabled:
+            return
+        snap = mgr.snapshot()
+        rev = snap.get("revision", -1)
+        if rev == self._noca_revision:
+            return
+        task = snap.get("task")
+        should_open = bool(task and task.get("status") == "awaiting_input")
+        if self._panel_mode == NOCA_TASK or should_open:
+            self._sync_noca_card(force=should_open)
+        else:
+            self._noca_revision = rev
+            self._draw()
 
     def _on_release(self, e=None) -> None:
         """The button coming up: a hold ends the talk, anything else is a tap.
@@ -7115,12 +7331,20 @@ class CompactPill(tk.Tk):
         part = self._hover_part
         groups = self._split_rects()
         origin = x + groups[0][1][0]
+        noca_shown = self._noca_pill_shown()
+        noca_mgr = self._noca_manager() if noca_shown else None
+        noca_snap = noca_mgr.snapshot() if noca_mgr is not None else {}
+        noca_status = (noca_snap.get("task") or {}).get("status", "")
         for mode, (left, _, right, bottom), _ in groups:
-            ring = self._ring_colour() if self.session.mode == mode else ""
+            if mode == "noca":
+                ring = WAITING if noca_status == "awaiting_input" else (
+                    self._ring_colour() if noca_snap.get("busy") else "")
+            else:
+                ring = self._ring_colour() if self.session.mode == mode else ""
             _capsule(c, x + left, y, x + right, y + bottom, fill=MAC_PILL_FILL, outline="")
             _capsule_ring(c, x + left, y, x + right, y + bottom, ring or "#444444")
 
-        if part in MAC_CONTROL_X:
+        if part in MAC_CONTROL_X and (part != "noca" or noca_shown):
             centre = origin + MAC_CONTROL_X[part]
             radius = 11 if part in ("pin", "draft") else 14
             _capsule(c, centre - radius, y + 17 - radius, centre + radius, y + 17 + radius,
@@ -7138,6 +7362,10 @@ class CompactPill(tk.Tk):
         mid = origin + MAC_CONTROL_X[f"{CONVERSE}-menu"]
         c.create_line(mid - 4, y + 19, mid, y + 15, mid + 4, y + 19, width=1.5, fill=ink)
         glyphs.draft(c, origin + MAC_CONTROL_X["notes"] - 9, y + 8, ink, size=18)
+        if noca_shown:
+            noca_ink = WAITING if noca_status == "awaiting_input" else (
+                self._glyph_tint() if noca_snap.get("busy") else ink)
+            glyphs.agent(c, origin + MAC_CONTROL_X["noca"] - 9, y + 8, noca_ink, size=18)
 
     def _draw_split(self, c, *, sync_shell: bool = True) -> None:
         if sync_shell:
@@ -7713,6 +7941,39 @@ class CompactPill(tk.Tk):
             return
         if action == "restart_dictation":
             self._restart_dictation()
+            return
+        if action.startswith("noca_"):
+            mgr = self._noca_manager()
+            if action == "noca_settings":
+                self._noca_notice = ""
+                self._close_panel()
+                self._open_home("settings/agent")
+                return
+            if action == "noca_done":
+                self._noca_notice = ""
+                if mgr is not None:
+                    mgr.clear_task()
+                self._close_panel()
+                return
+            if mgr is None:
+                self._close_panel()
+                return
+            req = ((mgr.snapshot().get("task") or {}).get("pending_request") or {})
+            req_id = str(req.get("id") or "")
+            if action == "noca_stop":
+                mgr.stop_task()
+                self._sync_noca_card(force=True)
+            elif action == "noca_approve" and req_id:
+                mgr.approve(req_id, approve_all=False)
+                self._sync_noca_card(force=True)
+            elif action == "noca_approve_all" and req_id:
+                mgr.approve(req_id, approve_all=True)
+                self._sync_noca_card(force=True)
+            elif action == "noca_deny" and req_id:
+                mgr.deny(req_id)
+                self._sync_noca_card(force=True)
+            elif action == "noca_reply" and req_id:
+                self._start_noca_capture(kind="reply", request_id=req_id)
 
     def _middle_truncate(self, text: str, spec, max_w: int) -> str:
         if max_w <= 0:
@@ -7840,6 +8101,8 @@ class CompactPill(tk.Tk):
                 _status_icon(c, "ask", 16, 13, TEXT)
             elif self._panel_mode == APP_SETTINGS:
                 _status_icon(c, "app", 16, 13, TEXT)
+            elif self._panel_mode == NOCA_TASK:
+                glyphs.agent(c, 16, 12, TEXT, size=16)
             elif self._panel_mode in (FAILURE, BROKEN_HOLD, HOLD_CEILING) or self._panel_failed or timeout:
                 c.create_line(16, 26, 23, 13, 30, 26, 16, 26, width=1.5, fill=TEXT)
                 c.create_line(23, 18, 23, 21, width=1.5, fill=TEXT)

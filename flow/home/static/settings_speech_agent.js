@@ -207,10 +207,75 @@
   }
   let projectPicker = false;
   let projectQuery = "";
+  let nocaTimer = 0, nocaData = null, nocaReq = 0;
+
+  async function nocaAction(context, action, extra = {}, toastText = "") {
+    clearTimeout(nocaTimer);
+    if (!inSettings(context)) return;
+    const req = ++nocaReq;
+    const result = await context.run(() => context.api("settings/noca", {action, ...extra}), toastText || null, false);
+    if (!result || req !== nocaReq || !nocaData || !inSettings(context) || currentSection !== "agent") return;
+    nocaData.noca = result;
+    context.redraw();
+  }
+
+  function nocaCard(data, context) {
+    nocaData = data;
+    const n = data.noca;
+    clearTimeout(nocaTimer);
+    if (!n || !n.supported) return "";
+    if ((n.installing || n.busy) && inSettings(context)) {
+      nocaTimer = setTimeout(() => nocaAction(context, "status"), 1000);
+    }
+    const status = !n.enabled ? "Off · Show the third pill for computer tasks" :
+      n.installing ? (n.install_status || "Installing…") :
+      !n.installed ? "Not installed · Set up NOCA " + esc(n.version || "v0.0.2") :
+      n.busy ? esc(n.task?.step_label || "Running task…") :
+      n.model ? `${esc(n.model.label || n.model.id)} · Ready` : "Start Splash (glimmer) to connect";
+    const toggleRow = (name, value, key, on) => window.FlowSettings.switchRow({
+      name, value, on: !!on, action: "noca-toggle", disabled: !!n.installing,
+    }).replace('data-act="noca-toggle"', `data-act="noca-toggle" data-key="${key}"`);
+    let html = `<div class="settings-group"><h4>Desktop control (NOCA)</h4><div class="settings-rows noca-setup">` +
+      toggleRow("Third pill (NOCA)", status, "enable", n.enabled);
+    if (!n.enabled) return html + "</div></div>";
+    html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
+    html += toggleRow("Read results aloud", "Speak the finished result after a task completes.", "talkback", n.talkback);
+    const runtimeBtns = n.installed ?
+      `<span class="noca-badge ok">Installed · ${esc(n.version || "v0.0.2")}</span>` :
+      `<button type="button" class="btn btn-primary sm" data-act="noca-cmd" data-cmd="install"${n.installing ? " disabled" : ""}>Install ${esc(n.version || "v0.0.2")}</button>`;
+    const runtimeDetail = n.install_error ? `<span class="settings-detail noca-err">${esc(n.install_error)}</span>` :
+      (n.installing && n.install_status ? `<span class="settings-detail" role="status">${esc(n.install_status)}</span>` : "");
+    html += `<div class="settings-value-row"><span class="settings-name">Runtime</span>` +
+      `<span class="settings-value">${n.installed ? "Local controllers &amp; isolated agent" : "Download verified v0.0.2 bundle"}${runtimeDetail}</span>` +
+      `<span class="noca-actions">${runtimeBtns}</span></div>`;
+    const m = n.model;
+    const modelText = m ? `${esc(m.label || m.id)} · ${esc(m.base_url)}${m.vision ? " · Vision" : ""}` :
+      "No model server found (checks Splash 8095 &amp; 18869)";
+    html += `<div class="settings-value-row"><span class="settings-name">Local AI</span>` +
+      `<span class="settings-value">${modelText}` +
+      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Auto (Splash 8095 / 18869)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button></span></span>` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Refresh</button></div>`;
+    if (n.installed) {
+      const s = n.services || {};
+      const badge = (label, ok) => `<span class="noca-badge ${ok ? "ok" : ""}">${esc(label)} ${ok ? "✓" : "·"}</span>`;
+      const anyUp = s.terminal_ready || s.browser_ready || s.computer_up;
+      const permHint = s.computer_up && !s.computer_ready ?
+        `<span class="settings-detail">For screen clicks &amp; screenshots, allow Accessibility &amp; Screen Recording for <code>${esc(n.computer_binary || "")}</code></span>` : "";
+      html += `<div class="settings-value-row"><span class="settings-name">Services</span>` +
+        `<span class="settings-value"><span class="noca-badges">${badge("Terminal", s.terminal_ready)}${badge("Browser", s.browser_ready)}${badge("Screen", s.computer_ready)}</span>${permHint}</span>` +
+        `<span class="noca-actions">${anyUp ?
+          '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="stop_services">Stop</button>' :
+          '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="start_services">Start</button>'}` +
+        (n.busy ? '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="stop_task">Stop task</button>' : "") +
+        `</span></div>`;
+    }
+    return html + "</div></div>";
+  }
 
   const agent = {
     title: "Agents & Models",
-    leave() { currentSection = ""; clearTimeout(poll); poll=0; generation++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
+    leave() { currentSection = ""; clearTimeout(poll); clearTimeout(nocaTimer); poll=0; nocaTimer=0; generation++; nocaReq++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -252,7 +317,7 @@
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
         `<input id="settings-project-search" type="search" data-project-search aria-label="Search projects" ` +
         `placeholder="Search projects" autocomplete="off" value="${esc(projectQuery)}"></label>` : "";
-      return cards(data.agent,context) + '<div class="settings-group"><div class="settings-rows">' +
+      return cards(data.agent,context) + nocaCard(data, context) + '<div class="settings-group"><div class="settings-rows">' +
         `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +
@@ -279,6 +344,12 @@
       },
       "agent-refresh": (el,c)=>discover(c,{refresh:el.dataset.name}),
       "agent-login": (el,c)=>discover(c,{provider:el.dataset.name},true),
+      "noca-toggle": (el, c) => nocaAction(c, el.dataset.key, {on: el.getAttribute("aria-checked") !== "true"}, "Saved"),
+      "noca-cmd": (el, c) => nocaAction(c, el.dataset.cmd),
+      "noca-save-endpoint": (_el, c) => {
+        const input = document.querySelector("#noca-endpoint");
+        return nocaAction(c, "endpoint", {endpoint: (input?.value || "").trim()}, "Saved");
+      },
       "read-answers": (element, context) => {
         context.run(() => context.api("settings/read_answers", {
           on: element.getAttribute("aria-checked") !== "true",
