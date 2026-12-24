@@ -4818,7 +4818,8 @@ class CompactPill(tk.Tk):
             self._panel_heard = task.get("query") or ""
             self._panel_result = "Stopped before finishing."
         else:
-            self._card_title = "Computer task"
+            model_label = str(task.get("model_label") or "").strip()
+            self._card_title = f"Computer · {model_label}" if model_label else "Computer task"
             self._panel_heard = task.get("query") or ""
             auto = " · Auto-approve on" if task.get("auto_approve_run") else ""
             self._panel_result = f"{task.get('step_label') or 'Working…'}{auto}"
