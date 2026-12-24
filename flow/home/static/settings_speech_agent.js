@@ -271,8 +271,13 @@
       const s = n.services || {};
       const badge = (label, ok) => `<span class="noca-badge ${ok ? "ok" : ""}">${esc(label)} ${ok ? "✓" : "·"}</span>`;
       const anyUp = s.terminal_ready || s.browser_ready || s.computer_up;
-      const permHint = s.computer_up && !s.computer_ready ?
-        `<span class="settings-detail">For screen clicks &amp; screenshots, allow Accessibility &amp; Screen Recording for <code>${esc(n.computer_binary || "")}</code></span>` : "";
+      const permHint = !s.computer_ready ?
+        `<span class="settings-detail">For screen clicks &amp; screenshots, drag <code>computer_controller</code> into Accessibility &amp; Screen Recording, then click Stop → Start.</span>` +
+        `<span class="noca-actions" style="margin-top:6px">` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="reveal">Reveal binary</button>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="accessibility">Accessibility</button>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="screen">Screen Recording</button>` +
+        `</span>` : "";
       html += `<div class="settings-value-row"><span class="settings-name">Services</span>` +
         `<span class="settings-value"><span class="noca-badges">${badge("Terminal", s.terminal_ready)}${badge("Browser", s.browser_ready)}${badge("Screen", s.computer_ready)}</span>${permHint}</span>` +
         `<span class="noca-actions">${anyUp ?
@@ -357,6 +362,7 @@
       "agent-login": (el,c)=>discover(c,{provider:el.dataset.name},true),
       "noca-toggle": (el, c) => nocaAction(c, el.dataset.key, {on: el.getAttribute("aria-checked") !== "true"}, "Saved"),
       "noca-cmd": (el, c) => nocaAction(c, el.dataset.cmd),
+      "noca-privacy": (el, c) => nocaAction(c, "open_privacy", {target: el.dataset.target}),
       "noca-save-endpoint": (_el, c) => {
         const input = document.querySelector("#noca-endpoint");
         return nocaAction(c, "endpoint", {endpoint: (input?.value || "").trim()}, "Saved");

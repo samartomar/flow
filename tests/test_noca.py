@@ -30,24 +30,52 @@ def _wait_until(predicate, timeout: float = 3.0) -> bool:
 
 
 class NocaCoreTest(unittest.TestCase):
+    def test_short_model_label_preserves_ollama_tags(self):
+        self.assertEqual(noca._short_model_label("meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"), "Muse-Glimmer-1.5-30B")
+        self.assertEqual(noca._short_model_label("qwen3-vl:2b"), "qwen3-vl:2b")
+        self.assertEqual(noca._short_model_label("qwen3-vl:30b"), "qwen3-vl:30b")
+
     def test_discover_models_across_local_providers(self):
         def fake_probe_all(base_url, models_url, *, source, timeout):
             if ":18869/" in models_url:
                 return [{"base_url": base_url, "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
-                         "label": "Muse-Glimmer-1.5-30B", "context_window": 131072, "vision": True, "source": source}]
+                         "label": noca._short_model_label("meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"),
+                         "context_window": 131072, "vision": True, "source": source}]
+            if ":18870/" in models_url:
+                return [
+                    {"base_url": base_url, "id": "ukisai/Swift-Qwen4-35B-A3B-MLX-4bit",
+                     "label": noca._short_model_label("ukisai/Swift-Qwen4-35B-A3B-MLX-4bit"),
+                     "context_window": 131072, "vision": True, "source": source},
+                    {"base_url": base_url, "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+                     "label": noca._short_model_label("meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"),
+                     "context_window": 131072, "vision": True, "source": source},
+                ]
             if ":11434/" in models_url:
-                return [{"base_url": base_url, "id": "qwen3-vl:2b",
-                         "label": "qwen3-vl", "context_window": 32768, "vision": True, "source": source}]
+                return [
+                    {"base_url": base_url, "id": "qwen3-vl:2b", "label": "qwen3-vl:2b",
+                     "context_window": 32768, "vision": True, "source": source},
+                    {"base_url": base_url, "id": "qwen3-vl:30b", "label": "qwen3-vl:30b",
+                     "context_window": 32768, "vision": True, "source": source},
+                ]
             if ":1234/" in models_url:
-                return [{"base_url": base_url, "id": "lm-model",
-                         "label": "lm-model", "context_window": 32768, "vision": False, "source": source}]
+                return [{"base_url": base_url, "id": "lm-model", "label": "lm-model",
+                         "context_window": 32768, "vision": False, "source": source}]
             return []
 
         with mock.patch.object(noca, "_probe_all_models_url", side_effect=fake_probe_all):
             models = noca.discover_models("")
             picked = noca.detect_model("", "qwen3-vl:2b")
             default_pick = noca.detect_model("")
-        self.assertEqual([m["source"] for m in models], ["splash", "lmstudio", "ollama"])
+        self.assertEqual(
+            [(m["source"], m["label"], m["base_url"]) for m in models],
+            [
+                ("splash", "Muse-Glimmer-1.5-30B", "http://127.0.0.1:18869/v1"),
+                ("splash", "Swift-Qwen4-35B-A3B-MLX-4bit", "http://127.0.0.1:18870/v1"),
+                ("lmstudio", "lm-model", "http://127.0.0.1:1234/v1"),
+                ("ollama", "qwen3-vl:2b", "http://127.0.0.1:11434/v1"),
+                ("ollama", "qwen3-vl:30b", "http://127.0.0.1:11434/v1"),
+            ],
+        )
         self.assertEqual(default_pick["source"], "splash")
         self.assertEqual(picked["id"], "qwen3-vl:2b")
         self.assertEqual(picked["base_url"], "http://127.0.0.1:11434/v1")
@@ -87,8 +115,8 @@ class NocaCoreTest(unittest.TestCase):
             self.assertIn("repair_json_arguments = true", body)
             self.assertIn('api_key = "local"', body)
             self.assertIn("[limits]", body)
-            self.assertIn("max_steps = 20", body)
-            self.assertIn("max_model_requests = 16", body)
+            self.assertIn("max_steps = 25", body)
+            self.assertIn("max_model_requests = 30", body)
             self.assertNotIn("auth_token", body)
 
     def test_start_task_is_non_blocking(self):
@@ -318,6 +346,17 @@ class NocaIntegrationTest(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(data["endpoint"], "http://127.0.0.1:11434/v1")
                 self.assertEqual(data["selected_model"], "qwen3-vl:2b")
+                with mock.patch.object(noca.subprocess, "Popen") as popen:
+                    status, _ = home.api.handle("POST", "/api/settings/noca", {
+                        "action": "open_privacy", "target": "reveal",
+                    })
+                self.assertEqual(status, 200)
+                if noca.sys.platform == "darwin":
+                    popen.assert_called_once()
+                status, _ = home.api.handle("POST", "/api/settings/noca", {
+                    "action": "open_privacy", "target": "bogus",
+                })
+                self.assertEqual(status, 400)
                 status, data = home.api.handle("POST", "/api/settings/noca", {"action": "bogus"})
                 self.assertEqual(status, 400)
             finally:
@@ -380,7 +419,7 @@ const html = registered.agent.render({{
     model: {{id: 'meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K', label: 'Muse-Glimmer-1.5-30B', base_url: 'http://127.0.0.1:18869/v1', vision: true, source: 'splash'}},
     models: [
       {{id: 'meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K', label: 'Muse-Glimmer-1.5-30B', base_url: 'http://127.0.0.1:18869/v1', vision: true, source: 'splash'}},
-      {{id: 'qwen3-vl:2b', label: 'qwen3-vl', base_url: 'http://127.0.0.1:11434/v1', vision: true, source: 'ollama'}},
+      {{id: 'qwen3-vl:2b', label: 'qwen3-vl:2b', base_url: 'http://127.0.0.1:11434/v1', vision: true, source: 'ollama'}},
     ],
     services: {{terminal_ready: true, browser_ready: true, computer_up: true, computer_ready: false}},
     computer_binary: '/Users/samar/.flow/noca/controllers/computer_controller',
@@ -389,7 +428,9 @@ const html = registered.agent.render({{
 if (!html.includes('Desktop control (NOCA)')) throw new Error('missing card heading');
 if (!html.includes('Auto-approve actions')) throw new Error('missing auto-approve switch');
 if (!html.includes('noca-model-select')) throw new Error('missing model selector');
-if (!html.includes('ollama · qwen3-vl (:11434)')) throw new Error('missing ollama option');
+if (!html.includes('ollama · qwen3-vl:2b (:11434)')) throw new Error('missing ollama option');
+if (!html.includes('Reveal binary')) throw new Error('missing reveal button');
+if (!html.includes('Screen Recording')) throw new Error('missing screen button');
 if (!html.includes('Muse-Glimmer-1.5-30B')) throw new Error('missing model label');
 if (!html.includes('Accessibility')) throw new Error('missing TCC hint');
 console.log('OK');
