@@ -50,6 +50,9 @@ DEFAULT_LIMITS = {
     "max_model_requests": 30,
     "request_timeout_seconds": 60,
 }
+DEFAULT_MAX_IMAGE_WIDTH = 1024
+DEFAULT_IMAGE_JPEG_QUALITY = 82
+DEFAULT_STATE_TTL_MS = 120_000
 PERMISSION_HINT = (
     " (macOS Screen/Accessibility permissions are not yet granted to "
     "computer_controller — check Settings → Agents & Models.)"
@@ -265,6 +268,8 @@ def write_controller_env(controllers_dir: Path, creds_dir: Path) -> Path:
         f'NOCA_SERVICE_TLS_KEY_FILE="{key_file}"',
         f'NOCA_SERVICE_TLS_CA_FILE="{ca_file}"',
         "BROWSER_HEADLESS=false",
+        f"VISUAL_STATE_TTL_MS={DEFAULT_STATE_TTL_MS}",
+        f"SEMANTIC_STATE_TTL_MS={DEFAULT_STATE_TTL_MS}",
     ]
     if sys.platform == "darwin":
         chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -272,6 +277,16 @@ def write_controller_env(controllers_dir: Path, creds_dir: Path) -> Path:
             lines.append(f'BROWSER_EXECUTABLE_PATH="{chrome}"')
     env_path = controllers_dir / ".env"
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # NOCA v0.0.2's run_macos.sh only forwards BROWSER_*, NOCA_*, and
+    # COMPUTER_INTERACTION_* into the launchd plist; extend that allowlist
+    # so VISUAL_STATE_TTL_MS and SEMANTIC_STATE_TTL_MS actually take effect.
+    runner = controllers_dir / "run_macos.sh"
+    if runner.is_file():
+        runner_text = runner.read_text(encoding="utf-8")
+        old_loop = "${!BROWSER_@} ${!NOCA_@} ${!COMPUTER_INTERACTION_@}"
+        new_loop = "${!BROWSER_@} ${!NOCA_@} ${!COMPUTER_INTERACTION_@} ${!VISUAL_STATE_@} ${!SEMANTIC_STATE_@}"
+        if old_loop in runner_text and new_loop not in runner_text:
+            runner.write_text(runner_text.replace(old_loop, new_loop, 1), encoding="utf-8")
     return env_path
 
 
@@ -282,6 +297,7 @@ def write_agent_config(config_path: Path, state_dir: Path, ca_file: Path, model_
     ctx = int(model_info.get("context_window") or 32768)
     ctx = min(131072, max(4096, ctx))
     max_out = min(8192, max(1024, ctx // 4))
+    compact_tokens = min(32_000, max(2_048, (ctx - max_out) // 2))
     text = (
         f'state_dir = {json.dumps(str(state_dir))}\n\n'
         "[models.default]\n"
@@ -290,12 +306,16 @@ def write_agent_config(config_path: Path, state_dir: Path, ca_file: Path, model_
         'api_key = "local"\n'
         f"context_window = {ctx}\n"
         f"max_output_tokens = {max_out}\n"
+        "coordinate_scale = 1000\n"
+        "flat_actions = true\n"
+        "constrained_planner_schema = true\n"
         "repair_json_arguments = true\n\n"
         "[limits]\n"
         f"max_steps = {DEFAULT_LIMITS['max_steps']}\n"
         f"max_substeps = {DEFAULT_LIMITS['max_substeps']}\n"
         f"max_model_requests = {DEFAULT_LIMITS['max_model_requests']}\n"
-        f"request_timeout_seconds = {DEFAULT_LIMITS['request_timeout_seconds']}\n\n"
+        f"request_timeout_seconds = {DEFAULT_LIMITS['request_timeout_seconds']}\n"
+        f"context_compaction_tokens = {compact_tokens}\n\n"
         "[services]\n"
         'base_host = "localhost"\n'
         "computer_use_port = 8000\n"
@@ -305,6 +325,106 @@ def write_agent_config(config_path: Path, state_dir: Path, ca_file: Path, model_
     )
     config_path.write_text(text, encoding="utf-8")
     return config_path
+
+
+_SITECUSTOMIZE_SOURCE = '''"""Downscale oversized images in OpenAI Chat data URIs without mutating stored artifacts."""
+
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+import hashlib
+from io import BytesIO
+import os
+
+
+def _read_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _install_image_downscale_shim() -> None:
+    try:
+        from PIL import Image
+        from pydantic_ai.messages import BinaryContent
+    except Exception:
+        return
+
+    original_prop = BinaryContent.data_uri
+    original_fget = original_prop.fget
+    if original_fget is None or getattr(original_fget, "_flow_noca_patched", False):
+        return
+
+    @lru_cache(maxsize=32)
+    def _encode_resized(data: bytes, digest: bytes, max_width: int, quality: int) -> str | None:
+        del digest
+        with Image.open(BytesIO(data)) as im:
+            if im.width <= max_width:
+                return None
+            new_h = max(1, round(im.height * max_width / im.width))
+            resized = im.convert("RGB").resize((max_width, new_h), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            resized.save(buf, format="JPEG", quality=quality, optimize=False)
+            return f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+
+    def _patched_data_uri(self: BinaryContent) -> str:
+        max_width = _read_int("FLOW_NOCA_MAX_IMAGE_WIDTH", 0)
+        if max_width > 0 and self.media_type in ("image/png", "image/jpeg", "image/webp"):
+            quality = min(95, max(40, _read_int("FLOW_NOCA_IMAGE_JPEG_QUALITY", 82)))
+            try:
+                digest = hashlib.sha256(self.data).digest()
+                encoded = _encode_resized(self.data, digest, max_width, quality)
+                if encoded is not None:
+                    return encoded
+            except Exception:
+                pass
+        return original_fget(self)
+
+    _patched_data_uri._flow_noca_patched = True  # type: ignore[attr-defined]
+    BinaryContent.data_uri = property(_patched_data_uri)  # type: ignore[method-assign]
+
+
+_install_image_downscale_shim()
+'''
+
+_MACOS_DESKTOP_SKILL = """---
+name: macos-desktop
+description: Launch and focus macOS desktop apps reliably before GUI actions.
+kind: planning
+profiles: [terminal_use, computer_use]
+---
+## Planning
+Launch or bring macOS apps to the foreground using a `terminal_use` step (`open -a "App Name"`, for example `open -a Calculator`) BEFORE a `computer_use` step interacts with the app. Do not use Spotlight (`Cmd+Space`) or Launchpad to launch apps on macOS because macOS system overlays do not expose a focusable window root and focused keyboard input is rejected by focus preflight.
+
+## Execution
+- In `terminal_use`, run `open -a "<App Name>"` (and wait ~0.5s if launching fresh).
+- In `computer_use`, before sending focused keyboard input (`type_text`, `key_press`, `hotkey`), capture the specific application window (`root_id` from `accessibility(command="windows")`) or click inside the app window so focus preflight passes.
+- On Calculator, you may also click the visible digit buttons directly.
+"""
+
+
+def write_runtime_shims(runtime_dir: Path) -> Path:
+    """Write `sitecustomize.py` to downscale wide images in model requests only."""
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    shim_path = runtime_dir / "sitecustomize.py"
+    shim_path.write_text(_SITECUSTOMIZE_SOURCE, encoding="utf-8")
+    return shim_path
+
+
+def write_skills(skills_dir: Path, *, platform_name: str | None = None) -> Path:
+    """Write platform-specific NOCA skills into `skills_dir`."""
+    plat = platform_name or sys.platform
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    if plat == "darwin":
+        skill_file = skills_dir / "macos-desktop" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True, exist_ok=True)
+        skill_file.write_text(_MACOS_DESKTOP_SKILL, encoding="utf-8")
+    return skills_dir
 
 
 def _extract_archive(archive: Path, dest: Path) -> None:
@@ -417,6 +537,14 @@ class NocaManager:
     @property
     def state_dir(self) -> Path:
         return self.root / "state"
+
+    @property
+    def runtime_dir(self) -> Path:
+        return self.root / "runtime"
+
+    @property
+    def skills_dir(self) -> Path:
+        return self.root / "skills"
 
     @property
     def config_path(self) -> Path:
@@ -752,6 +880,17 @@ class NocaManager:
             "NOCA_AGENT_SERVICES__AUTH_TOKEN": token,
             "PYDANTIC_AI_NO_BANNER": "1",
         }
+        if (self.runtime_dir / "sitecustomize.py").is_file():
+            existing_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = (
+                f"{self.runtime_dir}{os.pathsep}{existing_pp}"
+                if existing_pp
+                else str(self.runtime_dir)
+            )
+            env["FLOW_NOCA_MAX_IMAGE_WIDTH"] = str(DEFAULT_MAX_IMAGE_WIDTH)
+            env["FLOW_NOCA_IMAGE_JPEG_QUALITY"] = str(DEFAULT_IMAGE_JPEG_QUALITY)
+        if self.skills_dir.is_dir():
+            env["NOCA_SKILLS_DIR"] = str(self.skills_dir)
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1078,6 +1217,8 @@ class NocaManager:
                     self._last_refresh = time.monotonic()
                 ensure_creds(self.creds_dir)
                 write_agent_config(self.config_path, self.state_dir, self.ca_path, model)
+                write_runtime_shims(self.runtime_dir)
+                write_skills(self.skills_dir)
                 self._set_task_step(task_id, "Planning…")
                 args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", text]
                 if effective_auto:
