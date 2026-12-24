@@ -66,7 +66,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -304,7 +304,56 @@ class SettingsService:
             },
             "pill": {"shown": not bool(getattr(self.api.home.surface, "_hidden", False))
                      and getattr(self.api.home.surface, "pill_wanted", True) is not False},
+            "noca": self._noca_snapshot(),
         }
+
+    def _noca_snapshot(self) -> dict:
+        mgr = getattr(self.api.home, "noca", None)
+        if mgr is None:
+            return {"supported": False, "enabled": False}
+        if mgr.enabled:
+            mgr.refresh_async()
+        return mgr.snapshot()
+
+    def noca_action(self, body: dict) -> dict:
+        """Manage the opt-in NOCA third-pill desktop-control runtime."""
+        mgr = getattr(self.api.home, "noca", None)
+        if mgr is None:
+            raise ApiError("Desktop control is not available in this session.")
+        action = str(body.get("action") or "status")
+        if action == "status":
+            return mgr.snapshot()
+        if action == "refresh":
+            return mgr.refresh_sync()
+        if action in ("enable", "auto_approve", "talkback"):
+            self.api._need_profile()
+            want = bool(body.get("on"))
+            key = {"enable": "enabled", "auto_approve": "auto_approve", "talkback": "talkback"}[action]
+            snap = mgr.configure(**{key: want})
+            if action == "enable":
+                surface = self.api.home.surface
+                if surface is not None and callable(getattr(surface, "_sync_noca_pill", None)):
+                    try:
+                        call_mutating(self.api, surface._sync_noca_pill)
+                    except Exception:
+                        pass
+            return snap
+        if action == "endpoint":
+            self.api._need_profile()
+            mgr.configure(endpoint=str(body.get("endpoint") or ""))
+            return mgr.refresh_sync()
+        if action == "install":
+            return mgr.install_async()
+        if action == "start_services":
+            try:
+                return mgr.start_services()
+            except Exception as exc:
+                raise ApiError(str(exc)) from exc
+        if action == "stop_services":
+            return mgr.stop_services()
+        if action == "stop_task":
+            return mgr.stop_task()
+        raise ApiError("Unknown NOCA action.")
 
     def _speech_card(self) -> dict:
         from .settings_speech_agent import speech_card

@@ -72,6 +72,9 @@ class Home:
         #: Models ▸ Better voices: the two speech engines, added with a press, and
         #: Piper's voices downloaded (decisions.md 2026-09-23).
         self.packs = VoicePacks(session)
+        from ..noca import NocaManager
+
+        self.noca = NocaManager(profile=profile)
         self.api = Api(self)
         self._server: HomeServer | None = None
         self._opened_window = False
@@ -191,6 +194,8 @@ class Home:
 
         if getattr(self, "sync", None):
             self.sync.close()
+        if getattr(self, "noca", None) is not None:
+            self.noca.close()
         self.api.catalog.close()
         cancel_pick_folder()
         if getattr(self, "bridge", None) is not None:

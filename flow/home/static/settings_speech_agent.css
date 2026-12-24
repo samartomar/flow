@@ -195,3 +195,29 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
   .agent-editor { padding-left: 0; flex-wrap: wrap; }
   .agent-editor input { flex-basis: 130px; }
 }
+.noca-actions, .noca-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.noca-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sheet-sunken);
+  color: var(--ink-2);
+  font: var(--text-caption);
+  white-space: nowrap;
+}
+.noca-badge.ok { border-color: var(--hearing-mark); color: var(--ink); }
+.noca-endpoint-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.noca-endpoint-row input {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--control-edge);
+  border-radius: 8px;
+  background: var(--sheet-sunken);
+  color: var(--ink);
+  font-size: 14px;
+}
+.noca-err { color: var(--error, #c84b31); }

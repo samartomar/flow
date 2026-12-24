@@ -105,6 +105,9 @@ minimal dependencies (R16), long sessions without drift (R8).
   messages. Symbol-level code dictation ("open paren, self dot") is a different product.
 - **General voice control.** No "open browser", no OS automation. Text in, text out —
   where "out" is a focused window (dictate mode) or the agent CLI (converse mode, P9).
+  *Exception (2026-12-24):* the opt-in **NOCA third pill** launches external NOCA `v0.0.2`
+  controllers against a local OpenAI-compatible model (e.g. Splash Muse-Glimmer 1.5),
+  keeping zero new runtime dependencies and no API keys in Flow. See `docs/decisions.md`.
 - **Being an AI itself.** Flow never generates content on its own; every semantic
   operation — polish, rewrite, conversation reply — is the local agent CLI's work (R9,
   R11). Flow is the microphone, the editor, and the courier.
