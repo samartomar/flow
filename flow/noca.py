@@ -851,6 +851,71 @@ class NocaManager:
             self._revision += 1
         return None
 
+    def _apply_progress_snapshot(self, task_id: str, resp: dict) -> None:
+        if not resp.get("ok"):
+            return
+        data = resp.get("data") or {}
+        status = str(data.get("status") or "")
+        if status not in ("planning", "running"):
+            return
+        used = int(data.get("used_requests") or 0)
+        step = _extract_step_label(data)
+        if not step:
+            step = "Planning…" if status == "planning" else "Working…"
+        if used > 0:
+            unit = "req" if used == 1 else "reqs"
+            label = f"{step} ({used} {unit})"
+        else:
+            label = step
+        changed = False
+        with self._lock:
+            task = self._task
+            if (
+                task
+                and task.get("task_id") == task_id
+                and task.get("status") in ("planning", "running")
+                and (task.get("step_label") != label or task.get("used_requests") != used)
+            ):
+                task["status"] = status
+                task["used_requests"] = used
+                task["step_label"] = label
+                self._revision += 1
+                changed = True
+        if changed and callable(self._on_change):
+            try:
+                self._on_change()
+            except Exception:
+                pass
+
+    def _poll_task_progress(self, task_id: str, done_event: threading.Event, token: str) -> None:
+        env = {
+            **os.environ,
+            "NOCA_AGENT_SERVICES__AUTH_TOKEN": token,
+            "PYDANTIC_AI_NO_BANNER": "1",
+        }
+        kwargs: dict = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        while not done_event.wait(2.0):
+            if self._stop_event.is_set():
+                return
+            try:
+                proc = subprocess.run(
+                    [str(self.agent_bin), "--config", str(self.config_path), "status", "--task-id", task_id],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=5.0,
+                    check=False,
+                    **kwargs,
+                )
+                raw = (proc.stdout or "").strip()
+                if not raw:
+                    continue
+                self._apply_progress_snapshot(task_id, json.loads(raw.splitlines()[-1]))
+            except Exception:
+                continue
+
     def _spawn_loop(self, task_id: str, initial_args: list[str], *, auto_approve_run: bool) -> None:
         def worker() -> None:
             approvals_done = 0
@@ -858,7 +923,18 @@ class NocaManager:
                 token = self.token_path.read_text(encoding="utf-8").strip()
                 args = initial_args
                 while not self._stop_event.is_set():
-                    resp = self._run_cli(args, token)
+                    poll_done = threading.Event()
+                    poller = threading.Thread(
+                        target=self._poll_task_progress,
+                        args=(task_id, poll_done, token),
+                        daemon=True,
+                        name=f"noca-poll-{task_id}",
+                    )
+                    poller.start()
+                    try:
+                        resp = self._run_cli(args, token)
+                    finally:
+                        poll_done.set()
                     if self._stop_event.is_set():
                         return
                     with self._lock:
@@ -959,6 +1035,7 @@ class NocaManager:
             self._task = {
                 "task_id": task_id,
                 "query": text,
+                "model_label": "",
                 "status": "planning",
                 "used_requests": 0,
                 "step_label": "Preparing…",
@@ -984,6 +1061,9 @@ class NocaManager:
                     return
                 with self._lock:
                     self._model = model
+                    if self._task and self._task.get("task_id") == task_id:
+                        self._task["model_label"] = _short_model_label(model["id"])
+                        self._revision += 1
                 services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return

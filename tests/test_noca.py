@@ -166,6 +166,66 @@ class NocaCoreTest(unittest.TestCase):
                 self.assertTrue(started.wait(timeout=2.0))
                 gate.set()
                 self.assertTrue(_wait_until(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
+                self.assertEqual(mgr.snapshot()["task"]["model_label"], "local")
+
+    def test_apply_progress_snapshot_updates_active_only(self):
+        mgr = noca.NocaManager()
+        mgr._task = {
+            "task_id": "flow-1", "query": "open calculator", "model_label": "Muse-Glimmer-1.5-30B",
+            "status": "planning", "used_requests": 0, "step_label": "Planning…",
+            "conclusion": "", "error": "", "pending_request": None, "auto_approve_run": True,
+        }
+        mgr._apply_progress_snapshot("flow-1", {
+            "ok": True,
+            "data": {
+                "status": "running", "used_requests": 3,
+                "steps": [{"step_id": "open-calculator", "profile": "terminal_use", "status": "running"}],
+            },
+        })
+        task = mgr.snapshot()["task"]
+        self.assertEqual(task["used_requests"], 3)
+        self.assertEqual(task["step_label"], "Terminal · open calculator (3 reqs)")
+
+        # Never overwrite a terminal state.
+        mgr._task["status"] = "succeeded"
+        mgr._task["step_label"] = "Done"
+        mgr._apply_progress_snapshot("flow-1", {
+            "ok": True,
+            "data": {"status": "running", "used_requests": 4, "steps": []},
+        })
+        self.assertEqual(mgr.snapshot()["task"]["status"], "succeeded")
+        self.assertEqual(mgr.snapshot()["task"]["step_label"], "Done")
+
+    def test_sync_noca_card_shows_model_label_and_live_progress(self):
+        mgr = SimpleNamespace(
+            enabled=True,
+            talkback=False,
+            snapshot=lambda: {
+                "revision": 7, "version": "v0.0.2", "installed": True, "busy": True,
+                "task": {
+                    "task_id": "flow-1", "query": "Open calculator",
+                    "model_label": "Muse-Glimmer-1.5-30B",
+                    "status": "running", "used_requests": 2,
+                    "step_label": "Terminal · open calculator (2 reqs)",
+                    "auto_approve_run": True, "pending_request": None,
+                },
+            },
+        )
+        pill = SimpleNamespace(
+            _noca_manager=lambda: mgr,
+            _noca_notice="",
+            _noca_revision=-1,
+            _panel_mode=None,
+            _panel_open=False,
+            _card_title="",
+            _panel_heard="",
+            _panel_result="",
+            _sync_shell=lambda: None,
+            _draw=lambda: None,
+        )
+        CompactPill._sync_noca_card(pill, force=True)
+        self.assertEqual(pill._card_title, "Computer · Muse-Glimmer-1.5-30B")
+        self.assertEqual(pill._panel_result, "Terminal · open calculator (2 reqs) · Auto-approve on")
 
     def test_format_approval_summary(self):
         title, detail = noca.format_approval_summary([{
