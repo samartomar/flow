@@ -360,6 +360,11 @@ class SettingsService:
             return mgr.stop_services()
         if action == "stop_task":
             return mgr.stop_task()
+        if action == "open_privacy":
+            try:
+                return mgr.open_privacy(str(body.get("target") or ""))
+            except ValueError as exc:
+                raise ApiError(str(exc)) from exc
         raise ApiError("Unknown NOCA action.")
 
     def _speech_card(self) -> dict:

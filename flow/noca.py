@@ -45,9 +45,9 @@ LOCAL_PROBES: tuple[tuple[str, int], ...] = (
     ("llama-server", 8080),
 )
 DEFAULT_LIMITS = {
-    "max_steps": 20,
-    "max_substeps": 30,
-    "max_model_requests": 16,
+    "max_steps": 25,
+    "max_substeps": 40,
+    "max_model_requests": 30,
     "request_timeout_seconds": 60,
 }
 PERMISSION_HINT = (
@@ -165,8 +165,10 @@ def discover_models(endpoint: str = "", *, timeout: float = 0.35) -> list[dict]:
     deduped: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for item in results:
-        key = (item.get("base_url", ""), item.get("id", ""))
-        if key in seen or not key[1]:
+        source = item.get("source", "")
+        model_id = item.get("id", "")
+        key = ("splash", model_id) if source == "splash" else (item.get("base_url", ""), model_id)
+        if key in seen or not model_id:
             continue
         seen.add(key)
         deduped.append(item)
@@ -352,7 +354,8 @@ def _short_model_label(model_id: str) -> str:
     if not model_id:
         return ""
     name = model_id.rsplit("/", 1)[-1]
-    name = name.split(":", 1)[0]
+    if "-GGUF:" in name:
+        return name.split("-GGUF:", 1)[0]
     return name.removesuffix("-GGUF")
 
 
@@ -721,6 +724,25 @@ class NocaManager:
                                capture_output=True, text=True, timeout=30)
         self._services_started_by_flow = False
         return self.refresh_sync()
+
+    def open_privacy(self, target: str) -> dict:
+        """Open Finder on `computer_controller` or macOS Privacy & Security panes."""
+        if target not in ("reveal", "accessibility", "screen"):
+            raise ValueError("Unknown privacy target.")
+        if sys.platform == "darwin":
+            cmds = {
+                "reveal": ["/usr/bin/open", "-R", str(self.computer_binary)],
+                "accessibility": [
+                    "/usr/bin/open",
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                ],
+                "screen": [
+                    "/usr/bin/open",
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                ],
+            }
+            subprocess.Popen(cmds[target])
+        return self.snapshot()
 
     # -- task runner subprocess ----------------------------------------------
 
