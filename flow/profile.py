@@ -496,6 +496,7 @@ class Profile:
         self.noca_auto_approve: bool = False
         self.noca_talkback: bool = False
         self.noca_endpoint: str = ""
+        self.noca_model: str = ""
         #: Whether a launch asks GitHub whether there is a newer Flow. **Off unless
         #: somebody turns it on**, and that default is the point rather than a shrug:
         #: `flow/version.py` holds the only URL opener in the package so that
@@ -1029,6 +1030,7 @@ class Profile:
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
             self.noca_talkback = take("noca_talkback", _flag, False)
             self.noca_endpoint = take("noca_endpoint", _text, "")[:200]
+            self.noca_model = take("noca_model", _text, "")[:200]
             self.display_name = take("display_name", _text, "")[:60]
             days = take("history_days", _count, HISTORY_DAYS_DEFAULT)
             if days not in HISTORY_DAYS:
@@ -1099,6 +1101,7 @@ class Profile:
             "noca_auto_approve": self.noca_auto_approve,
             "noca_talkback": self.noca_talkback,
             "noca_endpoint": self.noca_endpoint,
+            "noca_model": self.noca_model,
             "check_update": self.check_update,
             "converse_seen": self.converse_seen,
             "split_hint_seen": self.split_hint_seen,

@@ -231,7 +231,7 @@
       n.installing ? (n.install_status || "Installing…") :
       !n.installed ? "Not installed · Set up NOCA " + esc(n.version || "v0.0.2") :
       n.busy ? esc(n.task?.step_label || "Running task…") :
-      n.model ? `${esc(n.model.label || n.model.id)} · Ready` : "Start Splash (glimmer) to connect";
+      n.model ? `${esc(n.model.label || n.model.id)} · Ready` : "Start a local LLM to connect";
     const toggleRow = (name, value, key, on) => window.FlowSettings.switchRow({
       name, value, on: !!on, action: "noca-toggle", disabled: !!n.installing,
     }).replace('data-act="noca-toggle"', `data-act="noca-toggle" data-key="${key}"`);
@@ -249,13 +249,24 @@
       `<span class="settings-value">${n.installed ? "Local controllers &amp; isolated agent" : "Download verified v0.0.2 bundle"}${runtimeDetail}</span>` +
       `<span class="noca-actions">${runtimeBtns}</span></div>`;
     const m = n.model;
+    const discovered = Array.isArray(n.models) ? n.models : [];
+    const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
     const modelText = m ? `${esc(m.label || m.id)} · ${esc(m.base_url)}${m.vision ? " · Vision" : ""}` :
-      "No model server found (checks Splash 8095 &amp; 18869)";
+      "No local model server found (checks Splash, LM Studio, Ollama, llama-server)";
+    const modelOptions = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available local model)"}</option>` +
+      discovered.map((item) => {
+        const val = `${item.base_url || ""}|${item.id || ""}`;
+        const portMatch = String(item.base_url || "").match(/:(\d+)/);
+        const where = portMatch ? `:${portMatch[1]}` : item.base_url || "";
+        const label = `${item.source || "local"} · ${item.label || item.id}${where ? " (" + where + ")" : ""}`;
+        return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
+      }).join("");
     html += `<div class="settings-value-row"><span class="settings-name">Local AI</span>` +
       `<span class="settings-value">${modelText}` +
-      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Auto (Splash 8095 / 18869)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
+      `<span class="noca-endpoint-row"><select id="noca-model-select" data-settings-change="noca-model" aria-label="Local AI model">${modelOptions}</select></span>` +
+      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Custom URL or port (e.g. 11434, 1234, 8095)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
       `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button></span></span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Refresh</button></div>`;
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button></div>`;
     if (n.installed) {
       const s = n.services || {};
       const badge = (label, ok) => `<span class="noca-badge ${ok ? "ok" : ""}">${esc(label)} ${ok ? "✓" : "·"}</span>`;
@@ -393,6 +404,13 @@
         input.select();
       },
       "agent-effort": (el,c)=>saveAgent(c,{provider:el.dataset.name,effort:el.value}),
+      "noca-model": (el, c) => {
+        const raw = String(el.value || "|");
+        const sep = raw.indexOf("|");
+        const endpoint = sep >= 0 ? raw.slice(0, sep) : "";
+        const model = sep >= 0 ? raw.slice(sep + 1) : "";
+        return nocaAction(c, "select_model", {endpoint, model}, "Saved");
+      },
     },
   };
 

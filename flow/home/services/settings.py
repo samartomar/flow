@@ -340,7 +340,14 @@ class SettingsService:
             return snap
         if action == "endpoint":
             self.api._need_profile()
-            mgr.configure(endpoint=str(body.get("endpoint") or ""))
+            new_ep = str(body.get("endpoint") or "").strip()
+            mgr.configure(endpoint=new_ep, model="" if new_ep != mgr.endpoint else None)
+            return mgr.refresh_sync()
+        if action == "select_model":
+            self.api._need_profile()
+            new_ep = str(body.get("endpoint") or "").strip()
+            new_model = str(body.get("model") or "").strip()
+            mgr.configure(endpoint=new_ep, model=new_model)
             return mgr.refresh_sync()
         if action == "install":
             return mgr.install_async()

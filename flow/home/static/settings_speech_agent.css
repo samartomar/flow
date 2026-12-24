@@ -209,7 +209,8 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
 }
 .noca-badge.ok { border-color: var(--hearing-mark); color: var(--ink); }
 .noca-endpoint-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
-.noca-endpoint-row input {
+.noca-endpoint-row input,
+.noca-endpoint-row select {
   flex: 1 1 180px;
   min-width: 0;
   height: 30px;
