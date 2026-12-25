@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import browser_bridge, grounding, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_numbers, privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -347,6 +347,10 @@ _INSTANT_HOTKEYS: dict[str, list[str]] = {
     "prev tab": ["control", "shift", "tab"],
     "new tab": ["command", "t"],
     "close tab": ["command", "w"],
+    "reopen closed tab": ["command", "shift", "t"],
+    "reopen tab": ["command", "shift", "t"],
+    "address bar": ["command", "l"],
+    "location bar": ["command", "l"],
     "back": ["command", "["],
     "go back": ["command", "["],
     "forward": ["command", "]"],
@@ -355,18 +359,69 @@ _INSTANT_HOTKEYS: dict[str, list[str]] = {
     "refresh": ["command", "r"],
     "refresh page": ["command", "r"],
     "find": ["command", "f"],
+    "find on page": ["command", "f"],
     "search page": ["command", "f"],
+    "zoom in": ["command", "equal"],
+    "zoom out": ["command", "minus"],
+    "reset zoom": ["command", "0"],
+    "switch to tab 1": ["command", "1"],
+    "switch to tab 2": ["command", "2"],
+    "switch to tab 3": ["command", "3"],
+    "switch to tab 4": ["command", "4"],
+    "switch to tab 5": ["command", "5"],
+    "switch to tab 6": ["command", "6"],
+    "switch to tab 7": ["command", "7"],
+    "switch to tab 8": ["command", "8"],
+    "last tab": ["command", "9"],
+    "switch apps": ["command", "tab"],
+    "next app": ["command", "tab"],
     "select all": ["command", "a"],
     "copy": ["command", "c"],
+    "copy selection": ["command", "c"],
+    "cut selection": ["command", "x"],
     "paste": ["command", "v"],
     "undo": ["command", "z"],
     "redo": ["command", "shift", "z"],
+    "bold": ["command", "b"],
+    "bold the selection": ["command", "b"],
+    "italic": ["command", "i"],
+    "italicize the selection": ["command", "i"],
+    "underline": ["command", "u"],
+    "underline the selection": ["command", "u"],
+    "start of line": ["command", "left"],
+    "end of line": ["command", "right"],
+    "select to start of line": ["command", "shift", "left"],
+    "select to end of line": ["command", "shift", "right"],
+    "scroll to top": ["command", "up"],
+    "scroll to the top": ["command", "up"],
+    "scroll to bottom": ["command", "down"],
+    "scroll to the bottom": ["command", "down"],
 }
 _INSTANT_SCROLL: dict[str, tuple[str, int]] = {
     "scroll up": ("up", 5),
     "scroll down": ("down", 5),
+    "scroll up a bit": ("up", 2),
+    "scroll up a little": ("up", 2),
+    "scroll down a bit": ("down", 2),
+    "scroll down a little": ("down", 2),
     "page up": ("up", 12),
     "page down": ("down", 12),
+}
+_INSTANT_SCROLL_NUM_RE = re.compile(
+    r"^(?:please\s+)?scroll\s+(?P<dir>up|down)\s+(?P<amt>\d{1,3})[.!?]*$",
+    re.I,
+)
+_INSTANT_FOLDER_RE = re.compile(
+    r"^(?:please\s+)?open\s+(?:my\s+)?(?P<folder>downloads|desktop|documents|pictures|movies|home)(?:\s+folder)?[.!?]*$",
+    re.I,
+)
+_INSTANT_FOLDERS: dict[str, str] = {
+    "downloads": "Downloads",
+    "desktop": "Desktop",
+    "documents": "Documents",
+    "pictures": "Pictures",
+    "movies": "Movies",
+    "home": "",
 }
 _FAST_AX_DISQUALIFIERS = (
     "terminal", "shell", "command line", "script", "bash", "python",
@@ -425,6 +480,19 @@ def match_instant_command(query: str) -> dict | None:
     if phrase in _INSTANT_SCROLL:
         direction, amount = _INSTANT_SCROLL[phrase]
         return {"kind": "scroll", "direction": direction, "amount": amount}
+    sm = _INSTANT_SCROLL_NUM_RE.match(raw)
+    if sm:
+        direction = sm.group("dir").lower()
+        raw_amt = int(sm.group("amt"))
+        # Accept either wheel-step counts (1..25) or pixel-like numbers (e.g. 400 -> ~6 steps).
+        steps = raw_amt if raw_amt <= 25 else max(2, min(25, round(raw_amt / 60)))
+        return {"kind": "scroll", "direction": direction, "amount": steps}
+    fm = _INSTANT_FOLDER_RE.match(raw)
+    if fm:
+        key = fm.group("folder").lower()
+        return {"kind": "open_folder", "folder": key}
+    if phrase in ("a little more", "a bit more"):
+        return {"kind": "scroll_more"}
     return None
 
 
@@ -1935,6 +2003,10 @@ class NocaManager:
         self._vault = vault
         self._undo_stack: list[dict] = []
         self._active_role_models: dict[str, dict] = {}
+        self._last_scroll: tuple[str, float] | None = None
+        self._number_targets: list[dict] = []
+        self._number_root_id: str = ""
+        self._number_expires: float = 0.0
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
             on_trigger=self._notify_watcher_triggered,
@@ -2942,6 +3014,121 @@ class NocaManager:
             except Exception:
                 pass
 
+    def _clear_number_badges(self) -> None:
+        self._number_targets = []
+        self._number_root_id = ""
+        self._number_expires = 0.0
+        self._emit_overlay_cue({"kind": "numbers", "items": []})
+
+    def _handle_number_command(self, task_id: str, cmd: dict) -> str | None:
+        action = cmd.get("action")
+        if action == "hide":
+            self._clear_number_badges()
+            return "Numbers hidden."
+        if action == "show":
+            if not (self.token_path.is_file() and self.ca_path.is_file()):
+                return None
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            chosen = self._pick_target_window(roots, "")
+            if chosen is None:
+                return "No active window found."
+            if privacy_shield.check_target(
+                app=str(chosen.get("app_name") or ""),
+                title=str(chosen.get("title") or ""),
+                enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            ).blocked:
+                return "Privacy Shield blocked this window."
+            root_id = str(chosen.get("root_id") or "")
+            snap = self._computer_request("GET", f"/accessibility/snapshot?root_id={root_id}", timeout=4.0)
+            outline = ((snap.get("data") or {}).get("outline")) or []
+            badges = noca_numbers.layout_number_badges(outline)
+            if not badges:
+                self._clear_number_badges()
+                return "No interactive controls found in the active window."
+            self._number_targets = badges
+            self._number_root_id = root_id
+            self._number_expires = time.monotonic() + 60.0
+            self._emit_overlay_cue({"kind": "numbers", "items": badges})
+            return f"Showing {len(badges)} controls. Say click 1, or hide numbers."
+        if action == "click":
+            n = int(cmd.get("number") or 0)
+            now = time.monotonic()
+            targets = self._number_targets
+            root_id = self._number_root_id
+            expires = self._number_expires
+            self._clear_number_badges()
+            if not targets or now > expires or not (1 <= n <= len(targets)):
+                return "No matching number. Say show numbers first."
+            item = targets[n - 1]
+            if not (self.token_path.is_file() and self.ca_path.is_file()):
+                return None
+            shot = self._computer_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
+            state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
+            if not state_id:
+                return "Could not capture the target window."
+            act_low = {str(a).lower() for a in (item.get("actions") or [])}
+            if item.get("ref") and (act_low & {"press", "invoke", "axpress"}):
+                ax_action: dict = {"action": "press", "target": {"ref": item["ref"]}}
+            else:
+                ax_action = {
+                    "action": "click",
+                    "target": {"point": {"space": "desktop_px", "x": item["cx"], "y": item["cy"]}},
+                }
+            res = self._computer_request(
+                "POST",
+                "/actions",
+                payload={"state_id": state_id, "actions": [ax_action], "deadline_ms": 8000},
+                timeout=8.0,
+            )
+            results = (res.get("data") or {}).get("results") or []
+            if res.get("ok") and results and results[0].get("dispatched"):
+                label = item.get("name") or f"number {n}"
+                self._emit_overlay_cue({
+                    "kind": "press" if ax_action["action"] == "press" else "click",
+                    "x": item["cx"],
+                    "y": item["cy"],
+                    "rect": item.get("rect"),
+                    "label": label,
+                })
+                return f"Clicked {label}."
+            return "Could not click that control."
+        return None
+
+    def _handle_point_command(self, target: str) -> str | None:
+        if not (self.token_path.is_file() and self.ca_path.is_file()):
+            return None
+        try:
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            chosen = self._pick_target_window(roots, target)
+            if chosen is None:
+                return None
+            if privacy_shield.check_target(
+                app=str(chosen.get("app_name") or ""),
+                title=str(chosen.get("title") or ""),
+                enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            ).blocked:
+                return "Privacy Shield blocked this window."
+            root_id = str(chosen.get("root_id") or "")
+            snap = self._computer_request("GET", f"/accessibility/snapshot?root_id={root_id}", timeout=4.0)
+            outline = ((snap.get("data") or {}).get("outline")) or []
+            hit = noca_numbers.match_ax_control_by_name(outline, target)
+            if hit is None:
+                return None
+            self._emit_overlay_cue({
+                "kind": "highlight",
+                "x": hit["cx"],
+                "y": hit["cy"],
+                "rect": hit["rect"],
+                "label": hit["name"] or target,
+            })
+            return f"Highlighted {hit['name'] or target}."
+        except Exception:
+            return None
+
     def _finish_fast_task(
         self,
         task_id: str,
@@ -3187,8 +3374,32 @@ class NocaManager:
         record_undo: bool = True,
     ) -> str | None:
         kind = cmd.get("kind")
+        if kind != "scroll" and kind != "scroll_more":
+            self._last_scroll = None
+        if kind == "scroll_more":
+            last = self._last_scroll
+            if not last or (time.monotonic() - last[1]) > 15.0:
+                return None
+            return self._execute_instant_command(
+                task_id,
+                text,
+                {"kind": "scroll", "direction": last[0], "amount": 2},
+                record_undo=record_undo,
+            )
         if kind == "undo_last":
             return self._execute_undo()
+        if kind == "open_folder":
+            key = str(cmd.get("folder") or "").lower()
+            sub = _INSTANT_FOLDERS.get(key)
+            if sub is None:
+                return None
+            target_path = Path.home() / sub if sub else Path.home()
+            label = sub or "Home"
+            self._set_task_step(task_id, f"Opening {label}…")
+            proc = subprocess.run(["/usr/bin/open", str(target_path)], capture_output=True, text=True, timeout=10, check=False)
+            if proc.returncode == 0:
+                return f"Opened {label}."
+            return None
         if kind == "open_app":
             app = cmd["app"]
             self._set_task_step(task_id, f"Opening {app}…")
@@ -3263,6 +3474,8 @@ class NocaManager:
                 res = self._computer_request("POST", "/actions", payload={"state_id": state_id, "actions": [action], "deadline_ms": 8000}, timeout=8.0)
                 results = (res.get("data") or {}).get("results") or []
                 if res.get("ok") and results and results[0].get("dispatched"):
+                    if kind == "scroll":
+                        self._last_scroll = (cmd["direction"], time.monotonic())
                     if record_undo:
                         if kind == "scroll":
                             opp = "down" if cmd["direction"] == "up" else "up"
@@ -3731,6 +3944,35 @@ class NocaManager:
                     if routine_hit["kind"] == "noca" and routine_hit["expanded_prompt"]:
                         active_text = routine_hit["expanded_prompt"]
                         active_cli_query = self._format_query_with_context(active_text) if include_context else active_text
+                num_active = bool(self._number_targets and time.monotonic() <= self._number_expires)
+                num_cmd = noca_numbers.parse_number_command(active_text, active=num_active)
+                if num_cmd is not None and sys.platform == "darwin":
+                    res = self._handle_number_command(task_id, num_cmd)
+                    if res:
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            res,
+                            model_label="Numbers",
+                            used_requests=0,
+                            log_kind="task_numbers",
+                            number_action=num_cmd["action"],
+                        )
+                        return
+                point_target = noca_numbers.parse_point_command(active_text)
+                if point_target and sys.platform == "darwin":
+                    res = self._handle_point_command(point_target)
+                    if res:
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            res,
+                            model_label="Point",
+                            used_requests=0,
+                            log_kind="task_point",
+                            point_target=point_target,
+                        )
+                        return
                 if sys.platform == "darwin" and effective_auto:
                     instant_cmd = match_instant_command(active_text)
                     if instant_cmd is not None:
@@ -4033,6 +4275,9 @@ class NocaManager:
     def pause_task(self, reason: str = "mouse") -> dict:
         """Pause the active task so the user can resume or redirect it later."""
         self._stop_event.set()
+        self._last_scroll = None
+        if self._number_targets:
+            self._clear_number_badges()
         with self._lock:
             task = self._task
             proc = self._active_proc
@@ -4112,6 +4357,9 @@ class NocaManager:
 
     def stop_task(self) -> dict:
         self._stop_event.set()
+        self._last_scroll = None
+        if self._number_targets:
+            self._clear_number_badges()
         with self._lock:
             self._paused_context = None
             task = self._task
