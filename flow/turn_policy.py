@@ -50,6 +50,13 @@ _EXIT_STOP_PHRASES = frozenset({
     "stop", "stop task", "abort", "quit", "halt", "cancel", "done", "end",
     "stop listening", "end voice", "exit voice", "quit voice", "stop voice",
 })
+_INCOMPLETE_LEAD_VERBS = frozenset({
+    "open", "launch", "start", "close", "quit", "click", "press", "tap",
+    "type", "write", "search", "find", "show", "switch", "select", "delete",
+    "remove", "clear", "create", "make", "send", "move", "drag", "check",
+    "play", "run", "set", "change", "rename", "save", "add", "edit", "tell",
+    "ask", "call", "email", "message", "copy", "paste", "read",
+})
 
 _PRELAUNCH_RE = re.compile(
     r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,48}?)(?:\s+app)?\s+(?:and|then)\b",
@@ -108,7 +115,7 @@ def is_unfinished_sentence(text: str) -> bool:
         return False
     if len(ws) >= 2 and " ".join(ws[-2:]) in _COMPLETE_PHRASAL_COMMANDS:
         return False
-    if ws[-1] in _TRAILING_CONTINUATION:
+    if ws[-1] in _TRAILING_CONTINUATION or ws[-1] in _INCOMPLETE_LEAD_VERBS:
         return True
     return ends_open(raw)
 
@@ -158,10 +165,11 @@ def fused_settle_sec(
         if turn_prob >= 0.85:
             return max(carrier_sec, 2.0)
         return max(base_sec, unfinished_sec)
-    if turn_prob >= 0.72:
+    ws = _tokenize(text)
+    if turn_prob >= 0.72 and len(ws) >= 2:
         if is_carrier_command(text):
-            return max(0.65, carrier_sec * 0.5)
-        return max(0.32, base_sec * 0.45)
+            return max(0.75, carrier_sec * 0.55)
+        return max(0.42, base_sec * 0.50)
     if turn_prob <= 0.25:
         return max(base_sec, 1.8)
     return recommended_settle_sec(

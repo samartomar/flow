@@ -37,6 +37,10 @@ class TurnPolicyTest(unittest.TestCase):
         self.assertFalse(turn_policy.is_unfinished_sentence("go back"))
         self.assertFalse(turn_policy.is_unfinished_sentence("keep going"))
         self.assertFalse(turn_policy.is_unfinished_sentence("stop"))
+        self.assertTrue(turn_policy.is_unfinished_sentence("Open"))
+        self.assertTrue(turn_policy.is_unfinished_sentence("Please open"))
+        self.assertTrue(turn_policy.is_unfinished_sentence("Click"))
+        self.assertFalse(turn_policy.is_unfinished_sentence("scroll down"))
 
     def test_carrier_commands_and_adaptive_timings(self):
         self.assertTrue(turn_policy.is_carrier_command("send a message"))
@@ -300,6 +304,38 @@ class PauseAndResumeTest(unittest.TestCase):
         with mock.patch("flow.ui_compact.time.monotonic", return_value=now):
             CompactPill._pump_noca_continuous(pill_voice)
         self.assertEqual(finished, [True])
+
+        # Path 1 holds bare leading verb ("Open") and carrier commands ("type hello") until settle elapses.
+        for phrase in ("Open", "type hello"):
+            held_fin: list[bool] = []
+            pv = SimpleNamespace(
+                session=SimpleNamespace(
+                    speaking=False, busy=False,
+                    draft=SimpleNamespace(text=phrase, revision=2),
+                    gate=SimpleNamespace(speaking=False, quiet_blocks=0),
+                    worker=SimpleNamespace(results_waiting=False),
+                ),
+                _noca_capture="task",
+                _noca_continuous_capture=True,
+                _noca_continuous_active=True,
+                _press_talking=True,
+                _send_pending=False,
+                _draft_at_hold="",
+                _hold_words=phrase,
+                _noca_last_draft_rev=2,
+                _noca_draft_changed_at=now - 0.5,
+                _noca_partial_text=phrase.lower(),
+                _noca_partial_since=now - 0.5,
+                _noca_prelaunched_app="",
+                _noca_listen_since=now,
+                _noca_was_speaking=False,
+                _noca_speak_ended_at=0.0,
+                _noca_manager=lambda: None,
+                _finish_noca_continuous_capture=lambda send=False, speculative_text="": held_fin.append(send),
+            )
+            with mock.patch("flow.ui_compact.time.monotonic", return_value=now):
+                CompactPill._pump_noca_continuous(pv)
+            self.assertEqual(held_fin, [], phrase)
 
 
 if __name__ == "__main__":

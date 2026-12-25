@@ -130,6 +130,24 @@ class TestNotesApi(unittest.TestCase):
         self.assertEqual(len(window.tabs), 1)
         self.assertEqual(window.current.id, note.id)
 
+    def test_notes_page_exposes_settings_and_refine_kind_persists(self):
+        status, payload = self.pumped.call("GET", "/api/notes")
+        self.assertEqual(status, 200)
+        self.assertIn("cleanup_level", payload)
+        self.assertIn("refine_kind", payload)
+        self.assertIn("styles", payload)
+        self.assertIn("send", payload)
+        self.assertIn("agent", payload)
+        self.assertIn("word", payload["send"])
+        self.assertIn("enter_word", payload["send"])
+
+        status, _res = self.pumped.call("POST", "/api/settings/writing", {"refine_kind": "email"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.pumped.profile.refine_kind, "email")
+        status, after = self.pumped.call("GET", "/api/notes")
+        self.assertEqual(status, 200)
+        self.assertEqual(after["refine_kind"], "email")
+
 
 class TestNotesPresentation(unittest.TestCase):
     def test_styles_use_drawn_geometry_tokens_responsive_columns_and_scalable_text(self):

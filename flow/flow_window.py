@@ -830,6 +830,19 @@ class FlowWindow:
                 self.capture_finishing = False
                 self.new_note(text, YOU_SAID)
 
+    def submit_ask(self) -> str:
+        if self.view is not None and callable(getattr(self.view, "submit_ask", None)):
+            return self.view.submit_ask()
+        if self.capture_mode == "ask":
+            self.end_capture()
+        question = (self.composer_text or "").strip()
+        if not question or question == "/":
+            return ""
+        why = self.ask(question, spoken=True)
+        if not why:
+            self.composer_text = ""
+        return why
+
     def end_capture(self) -> None:
         if self.capture_mode:
             if self.capture_mode == "ask":

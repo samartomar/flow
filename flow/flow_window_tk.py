@@ -2193,7 +2193,7 @@ class TkFlowWindow:
         self.window.composer_text = ""
         return self.window.ask(question)
 
-    def _ask_entry(self, placeholder):
+    def _ask_entry(self, placeholder, *, spoken: bool = False):
         if self._entry is None or self._entry_placeholder:
             return ""
         question = self._entry.get().strip()
@@ -2205,6 +2205,8 @@ class TkFlowWindow:
             self.window.open_conversation()
         if self.window.current.kind == "note":
             why = self.window.ask_about_note(question)
+        elif spoken:
+            why = self.window.ask(question, spoken=True)
         else:
             why = self.window.ask(question)
         self.window.composer_text = "" if not why else question
@@ -2215,7 +2217,7 @@ class TkFlowWindow:
     def submit_ask(self) -> str:
         if self.window.capture_mode == "ask":
             self.end_capture()
-        return self._ask_entry("")
+        return self._ask_entry("", spoken=True)
 
     def _edited(self, event=None):
         if not self.tk.winfo_exists() or self._editor is None or not self._editor.edit_modified():

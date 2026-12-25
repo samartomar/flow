@@ -1381,9 +1381,12 @@ class SettingsService:
         if "fallback" in body and fallback not in REFINE_FALLBACKS:
             raise ApiError("Choose where Refine should put the result.")
         default, name = body.get("default"), body.get("name")
+        refine_kind = body.get("refine_kind")
         mac = sys.platform == "darwin"
         if default is not None and default not in profile.style_keys() and not (
                 mac and default in tuple(kinds.LOCAL_STYLES)):
+            raise ApiError("that is not one of your styles")
+        if refine_kind is not None and refine_kind not in profile.style_keys():
             raise ApiError("that is not one of your styles")
         if name is not None and (not isinstance(name, str) or len(name.strip()) > NAME_MAX):
             raise ApiError(f"keep the name under {NAME_MAX} characters")
@@ -1394,6 +1397,8 @@ class SettingsService:
                     profile.dictate_default = default
                 else:
                     profile.refine_kind = default
+            if refine_kind is not None:
+                profile.refine_kind = refine_kind
             if fallback is not None:
                 profile.refine_fallback = fallback
             if name is not None:

@@ -5454,7 +5454,7 @@ class Session:
             else kinds.PROMPT,
         )
 
-    def take_note_draft(self) -> str:
+    def take_note_draft(self, *, keep_listening: bool = False) -> str:
         """Move local dictation to a note without adding it to the Ask thread."""
         self._post_hoc = None
         self._pending_rescue = None
@@ -5463,11 +5463,15 @@ class Session:
         self._last_decode = None
         self._settled_at = None
         self._last_append = None
-        self.gate.reset()
-        self._utter = []
+        if not keep_listening:
+            self.gate.reset()
+            self._utter = []
         self._request_save()
         self._emit("draft", "")
-        self._settle_state()
+        if keep_listening:
+            self._set_state(State.LISTENING)
+        else:
+            self._settle_state()
         return text
 
     def refine_writing(self, text: str, kind: str = kinds.PROMPT, *, complete=None) -> bool:

@@ -1416,6 +1416,140 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         CompactPill._pump_noca_continuous(pill_tts)
         self.assertEqual(started, [("task", True)])
 
+    def test_ask_bool_property_notes_voice_finish_partial_stream_and_incomplete_drops(self):
+        from flow.flow_window import FlowWindow
+
+        # 1. CompactPill._send handles FlowWindow's boolean `ask_recording` property.
+        events: list[str] = []
+        ask_win = SimpleNamespace(
+            ask_recording=True,
+            capture_mode="ask",
+            submit_ask=lambda: events.append("submit_ask"),
+        )
+        ask_pill = SimpleNamespace(
+            _click_window=ask_win,
+            _handsfree=False,
+            _press_talking=True,
+            armed=True,
+            session=SimpleNamespace(pause=lambda finish=False: events.append(f"pause:{finish}")),
+            _land_in_editor=lambda: events.append("land"),
+            _restore_click_mode=lambda: events.append("restore"),
+        )
+        CompactPill._send(ask_pill, submit=True)
+        self.assertEqual(events, ["land", "pause:False", "restore", "submit_ask"])
+
+        # 2. CompactPill._send finishes Notes dictation on send trigger.
+        note_events: list[str] = []
+        note_win = SimpleNamespace(
+            ask_recording=False,
+            capture_mode="notes",
+            finish_note_dictation=lambda: note_events.append("finish_notes"),
+        )
+        note_pill = SimpleNamespace(
+            _click_window=note_win,
+            _handsfree=True,
+            _press_talking=False,
+            armed=True,
+            session=SimpleNamespace(pause=lambda finish=False: note_events.append(f"pause:{finish}")),
+            _land_in_editor=lambda: note_events.append("land"),
+            _restore_click_mode=lambda: note_events.append("restore"),
+        )
+        CompactPill._send(note_pill, submit=False)
+        self.assertEqual(note_events, ["land", "pause:False", "finish_notes", "restore"])
+
+        # 3. FlowWindow.submit_ask delegates to view or calls ask(..., spoken=True) headless.
+        fw = FlowWindow.__new__(FlowWindow)
+        fw.view = SimpleNamespace(submit_ask=lambda: "from_view")
+        self.assertEqual(fw.submit_ask(), "from_view")
+
+        asked: list[tuple[str, bool]] = []
+        fw.view = None
+        fw.capture_mode = "ask"
+        fw.composer_text = "What is this?"
+        fw.end_capture = lambda: asked.append(("end", True))  # type: ignore[method-assign]
+        fw.ask = lambda q, *, spoken=False: (asked.append((q, spoken)) or "")  # type: ignore[method-assign]
+        self.assertEqual(fw.submit_ask(), "")
+        self.assertEqual(asked, [("end", True), ("What is this?", True)])
+        self.assertEqual(fw.composer_text, "")
+
+        # 4. _pump_events streams partial text into _click_window during BOTH handsfree and press_talking.
+        for hf, pt in ((True, False), (False, True)):
+            previews: list[str] = []
+            ev = SimpleNamespace(kind="partial", text="hello note")
+            pill_ev = SimpleNamespace(
+                session=SimpleNamespace(events=lambda e=ev: [e], mode="dictate", agent_busy=False),
+                _handsfree=hf,
+                _press_talking=pt,
+                _capture_workspace=lambda: True,
+                _capture_wanted=lambda: True,
+                _click_window=SimpleNamespace(preview_dictation=previews.append),
+                panel_flows=True,
+                _noca_capture="",
+                _hold_words="",
+                _handsfree_heard_at=0.0,
+                _panel_open=False,
+                _side_since=None,
+                _mac_workspace=lambda: True,
+                _landing=None,
+            )
+            CompactPill._pump_events(pill_ev)
+            self.assertEqual(previews, ["hello note"])
+
+        # 5. _pump_send drops "Mm-hmm." as filler and lone "Open" as incomplete verb.
+        def _send_noca(text: str):
+            calls: list[tuple] = []
+            logs: list[str] = []
+            mgr = SimpleNamespace(
+                talkback=False,
+                snapshot=lambda: {"busy": False, "task": {"task_id": "t1", "status": "succeeded"}},
+                start_task=lambda msg, **kw: calls.append(("start", msg)),
+            )
+            pill_s = SimpleNamespace(
+                _send_pending=True,
+                _ask_pending=False,
+                _send_since=None,
+                _click_window=None,
+                _noca_capture="task",
+                _noca_reply_request_id="",
+                _noca_continuous_capture=True,
+                _noca_continuous_active=True,
+                _noca_draft_changed_at=None,
+                _noca_last_spoken="",
+                _noca_speak_started_at=0.0,
+                _noca_speak_ended_at=0.0,
+                _noca_was_speaking=False,
+                _noca_continuous_handled="old",
+                _noca_rearm_after=0.0,
+                _noca_notice="",
+                session=SimpleNamespace(
+                    busy=False,
+                    speaking=False,
+                    speaker=None,
+                    worker=SimpleNamespace(results_waiting=False),
+                    last_utterance_was_barge_in=False,
+                ),
+                _take_noca_utterance=lambda: text,
+                _restore_click_mode=lambda: None,
+                _log_noca=lambda event, **_kw: logs.append(event),
+                _say=lambda _msg: None,
+                _noca_manager=lambda: mgr,
+                _sync_noca_card=lambda force=False: None,
+                _sync_noca_overlay=lambda _m, _t: None,
+                _hide_noca_overlay=lambda: None,
+                _show_noca_error_hud=lambda _msg: None,
+                _stop_noca_continuous=lambda _msg="": None,
+            )
+            CompactPill._pump_send(pill_s)
+            return calls, logs
+
+        c_mm, l_mm = _send_noca("Mm-hmm.")
+        self.assertEqual(c_mm, [])
+        self.assertIn("voice_filler_dropped", l_mm)
+
+        c_open, l_open = _send_noca("Open")
+        self.assertEqual(c_open, [])
+        self.assertIn("voice_incomplete_dropped", l_open)
+
 
 if __name__ == "__main__":
     unittest.main()
