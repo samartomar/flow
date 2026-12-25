@@ -795,6 +795,7 @@ class MacSay:
 
         tmp_path = None
         stream = None
+        interrupted = False
         try:
             import numpy as np
             import sounddevice as sd
@@ -839,6 +840,7 @@ class MacSay:
                 for off in range(0, len(pcm), step_bytes):
                     with self._lock:
                         if epoch != self._epoch:
+                            interrupted = True
                             return
                     chunk = pcm[off : off + step_bytes]
                     try:
@@ -875,7 +877,10 @@ class MacSay:
         finally:
             if stream is not None:
                 try:
-                    stream.abort()
+                    if interrupted:
+                        stream.abort()
+                    else:
+                        stream.stop()
                 except Exception:
                     pass
                 try:
@@ -1086,6 +1091,13 @@ class Speaker:
         if live is not None and hasattr(live, "playback_ref"):
             live.playback_ref = self.playback_ref
         return self.playback_ref
+
+    def disable_playback_ref(self) -> None:
+        """Detach PlaybackReferenceRing so Ask replies use instant streaming TTS."""
+        self.playback_ref = None
+        synth = self._synth
+        if synth is not None and hasattr(synth, "playback_ref"):
+            synth.playback_ref = None
 
     @property
     def playback_started(self):

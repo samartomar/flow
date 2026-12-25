@@ -212,6 +212,39 @@ class SessionBargeInIntegrationTest(unittest.TestCase):
         self.assertTrue(s2.last_utterance_was_barge_in)
         self.assertGreaterEqual(len(s2._utter), 2)
 
+    def test_speaker_enable_disable_playback_ref(self):
+        from flow import speak
+
+        fake_synth = SimpleNamespace(playback_ref=None)
+        sp = speak.Speaker.__new__(speak.Speaker)
+        sp.playback_ref = None
+        sp._synth = fake_synth
+        sp._live = lambda: fake_synth
+
+        ring = sp.enable_playback_ref()
+        self.assertIsNotNone(ring)
+        self.assertIs(sp.playback_ref, ring)
+        self.assertIs(fake_synth.playback_ref, ring)
+
+        sp.disable_playback_ref()
+        self.assertIsNone(sp.playback_ref)
+        self.assertIsNone(fake_synth.playback_ref)
+
+    def test_session_send_keep_listening_preserves_utter_and_state(self):
+        from flow.session import State
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s.draft.append("first clause")
+        s._set_state(State.LISTENING)
+        s._utter = [np.zeros(BLOCK, dtype=np.float32)]
+
+        out = s.send(dictate=True, keep_listening=True)
+        self.assertEqual(out, "first clause")
+        self.assertEqual(s.draft.text, "")
+        self.assertIs(s.state, State.LISTENING)
+        self.assertEqual(len(s._utter), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

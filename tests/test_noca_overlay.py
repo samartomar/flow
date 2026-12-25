@@ -1172,6 +1172,113 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
             self.assertIn("Rate limited (429)", db_prog["step_label"])
             self.assertEqual(db_prog["step_speech"], "Launch the Calculator app on macOS")
 
+    def test_barge_in_arms_during_tts_only_when_playback_ref_ready(self):
+        started: list[tuple[str, bool]] = []
+        fake_mgr = SimpleNamespace(
+            enabled=True,
+            installed=True,
+            snapshot=lambda: {
+                "task": {"task_id": "t1", "status": "succeeded", "conclusion": "Done."}
+            },
+        )
+        fake_speaker = SimpleNamespace(playback_ref=object())
+        fake_session = SimpleNamespace(speaking=True, speaker=fake_speaker)
+        pill = SimpleNamespace(
+            session=fake_session,
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            _noca_rearm_after=0.0,
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _noca_continuous_active=True,
+            _noca_continuous_handled="",
+            _press_talking=False,
+            _handsfree=False,
+            _click_utterance=False,
+            _send_pending=False,
+            _noca_manager=lambda: fake_mgr,
+            _start_noca_capture=lambda *, kind="task", request_id="", continuous=False: started.append((kind, continuous)),
+        )
+        # With playback_ref active, continuous capture arms right while TTS is speaking.
+        CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(started, [("task", True)])
+
+        # Without playback_ref (half-duplex fallback), waits until TTS finishes.
+        started.clear()
+        pill._noca_continuous_handled = ""
+        fake_speaker.playback_ref = None
+        CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(started, [])
+
+    def test_stop_noca_continuous_disables_playback_ref(self):
+        disabled = []
+        fake_speaker = SimpleNamespace(
+            stop=lambda: None,
+            disable_playback_ref=lambda: disabled.append(True),
+        )
+        fake_session = SimpleNamespace(
+            speaker=fake_speaker,
+            barge_in=True,
+            capturing=False,
+            _mic_lingering=False,
+        )
+        pill = SimpleNamespace(
+            session=fake_session,
+            _noca_continuous_active=True,
+            _noca_continuous_handled="x",
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _press_talking=False,
+            _click_utterance=False,
+            armed=False,
+            _noca_manager=lambda: None,
+            _say=lambda _m: None,
+            _draw=lambda: None,
+        )
+        CompactPill._stop_noca_continuous(pill)
+        self.assertEqual(disabled, [True])
+        self.assertFalse(fake_session.barge_in)
+
+    def test_handsfree_lands_while_listening_and_ask_submit_trigger(self):
+        from flow.session import State
+
+        landed: list[bool] = []
+        fake_session = SimpleNamespace(
+            draft=SimpleNamespace(text="hello world"),
+            busy=False,
+            state=State.LISTENING,
+        )
+        pill = SimpleNamespace(
+            _handsfree=True,
+            _press_talking=False,
+            _send_pending=False,
+            _ask_pending=False,
+            _dictation_target=None,
+            _click_window=None,
+            _handsfree_heard_at=time.monotonic(),
+            session=fake_session,
+            _land_handsfree=lambda *, keep_listening=False: landed.append(keep_listening),
+        )
+        CompactPill._pump_handsfree(pill)
+        self.assertEqual(landed, [True])
+
+        # _send during Ask capture lands text, exits capture, and submits Ask.
+        events: list[str] = []
+        win = SimpleNamespace(
+            ask_recording=lambda: True,
+            submit_ask=lambda: events.append("submit_ask"),
+        )
+        ask_pill = SimpleNamespace(
+            _click_window=win,
+            _handsfree=True,
+            armed=True,
+            session=SimpleNamespace(pause=lambda finish=False: events.append(f"pause:{finish}")),
+            _land_in_editor=lambda: events.append("land"),
+            _restore_click_mode=lambda: events.append("restore"),
+        )
+        CompactPill._send(ask_pill, submit=True)
+        self.assertEqual(events, ["land", "pause:False", "restore", "submit_ask"])
+
 
 if __name__ == "__main__":
     unittest.main()

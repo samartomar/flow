@@ -1848,7 +1848,7 @@ class CompactPill(tk.Tk):
                     base_blocks=NOCA_QUIET_BLOCKS,
                 )
                 self.session.tick(hang_blocks=hang)
-            elif self._handsfree and not self._press_talking and self._capture_workspace():
+            elif self._handsfree and not self._press_talking:
                 self.session.tick(hang_blocks=HANDSFREE_QUIET_BLOCKS)
             else:
                 self.session.tick()
@@ -3092,7 +3092,16 @@ class CompactPill(tk.Tk):
         and the refusal notes say why when the answer is neither.
         """
         if self._click_window is not None:
+            win = self._click_window
+            is_ask = bool(getattr(win, "ask_recording", lambda: False)())
             self._land_in_editor()
+            if is_ask and callable(getattr(win, "submit_ask", None)):
+                if self._handsfree:
+                    self._handsfree = False
+                    self.armed = False
+                    self.session.pause(finish=False)
+                self._restore_click_mode()
+                win.submit_ask()
             return
         if self._drafting is not None:
             # A held draft goes as it stands: it has been read, changed and kept.
@@ -3112,6 +3121,8 @@ class CompactPill(tk.Tk):
         window = vars(self.session).get("flow_window")
         if window is not None and self.session.mode == CONVERSE:
             self._draft_question(window)
+            if callable(getattr(window, "submit_ask", None)):
+                window.submit_ask()
             return
         if self._send_styled():
             return
@@ -4684,7 +4695,7 @@ class CompactPill(tk.Tk):
         self._send_since = time.perf_counter()
         self._quicken()
 
-    def _land_handsfree(self) -> None:
+    def _land_handsfree(self, *, keep_listening: bool = False) -> None:
         self._handsfree_result = ""
         if self._click_window is not None:
             self._land_in_editor()
@@ -4693,7 +4704,7 @@ class CompactPill(tk.Tk):
         if self._send_styled():
             self._hold_words = ""
             return
-        text = self.session.send(dictate=True)
+        text = self.session.send(dictate=True, keep_listening=keep_listening)
         self._hold_words = ""
         if text:
             # The final decode can arrive after Stop has lowered _handsfree.
@@ -4721,14 +4732,15 @@ class CompactPill(tk.Tk):
             return
         session = self.session
         held = getattr(getattr(session, "draft", None), "text", "")
+        state = getattr(session, "state", None)
         if (isinstance(held, str) and held.strip() and not getattr(session, "busy", False)
-                and getattr(session, "state", None) is State.DRAFT):
+                and state in (State.DRAFT, State.LISTENING)):
             # An agent style needs the entire thought, including pauses.
             if self._dictation_target is not None:
                 if now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
                     self._handsfree_off()
                 return
-            self._land_handsfree()
+            self._land_handsfree(keep_listening=(state is State.LISTENING))
             self._handsfree_heard_at = now
             return
         if self._click_window is None and now - self._handsfree_heard_at >= HANDSFREE_IDLE_SEC:
@@ -5279,6 +5291,12 @@ class CompactPill(tk.Tk):
         if session is not None and hasattr(session, "barge_in"):
             session.barge_in = False
         speaker = getattr(session, "speaker", None)
+        disable_ref = getattr(speaker, "disable_playback_ref", None)
+        if callable(disable_ref):
+            try:
+                disable_ref()
+            except Exception:
+                pass
         if speaker is not None and callable(getattr(speaker, "stop", None)):
             try:
                 speaker.stop()
@@ -5377,6 +5395,13 @@ class CompactPill(tk.Tk):
                 self._noca_continuous_capture = False
                 self._finish_noca_continuous_capture(send=False)
                 self._click_utterance = False
+            if getattr(self, "_noca_continuous_active", False):
+                enable_ref = getattr(speaker, "enable_playback_ref", None)
+                if callable(enable_ref):
+                    try:
+                        enable_ref()
+                    except Exception:
+                        pass
             self._noca_last_spoken = spoken_text
             self._noca_was_speaking = True
             self._noca_speak_ended_at = 0.0
@@ -5758,9 +5783,14 @@ class CompactPill(tk.Tk):
             return
         speak_ended_at = getattr(self, "_noca_speak_ended_at", 0.0)
         rearm_after = getattr(self, "_noca_rearm_after", 0.0)
-        if (speaking
-                or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
-                or (rearm_after > 0.0 and now < rearm_after)):
+        speaker = getattr(getattr(self, "session", None), "speaker", None)
+        barge_ready = bool(getattr(speaker, "playback_ref", None) is not None)
+        if rearm_after > 0.0 and now < rearm_after:
+            return
+        if not barge_ready and (
+            speaking
+            or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
+        ):
             return
         mgr = self._noca_manager()
         if mgr is None or not mgr.enabled or not getattr(mgr, "installed", False):

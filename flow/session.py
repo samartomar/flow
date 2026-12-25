@@ -6186,7 +6186,7 @@ class Session:
             return heard, restyle
         return f"{heard} {text.strip()}".strip(), self.refine_kind
 
-    def send(self, dictate: bool = False, *, writing_style: str = "") -> str:
+    def send(self, dictate: bool = False, *, writing_style: str = "", keep_listening: bool = False) -> str:
         """Hand off the draft and reset.
 
         `dictate` hands the draft back to paste whatever the mode is: hands-free only
@@ -6275,14 +6275,17 @@ class Session:
         # goes after the keystroke rather than in front of it.
         self._request_save()
         self.following_up = False
-        self.gate.reset()
-        self._utter = []
+        preserve_audio = bool(dictate and keep_listening and self.state is State.LISTENING)
+        if not preserve_audio:
+            self.gate.reset()
+            self._utter = []
         self._emit("draft", "")
         if styled:
             self._start_refine("", text=text, polish=True, reply=True, kind=writing_style)
             return ""
         if dictate:
-            self._set_state(State.IDLE)
+            if not preserve_audio:
+                self._set_state(State.IDLE)
             return text
         if self.mode == CONVERSE and text.strip():
             self._start_ask(text)
