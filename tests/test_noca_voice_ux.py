@@ -105,6 +105,11 @@ class NocaSnapTest(unittest.TestCase):
             self.assertEqual(out, unchanged)
             self.assertEqual(out_reps, [])
 
+        # Dissimilar first letter must not snap "notebook" to "Font Book".
+        out_nb, reps_nb = noca_snap.snap_noca_utterance("Open notebook.", app_names=["Font Book", "Notes", "TextEdit"])
+        self.assertEqual(out_nb, "Open notebook.")
+        self.assertEqual(reps_nb, [])
+
 
 class PauseAndResumeTest(unittest.TestCase):
     def test_is_resume_phrase(self):
@@ -150,6 +155,38 @@ class PauseAndResumeTest(unittest.TestCase):
 
             # Second resume without a paused task raises cleanly.
             with self.assertRaises(RuntimeError):
+                mgr.resume_paused_task()
+
+            # Repeated pause/resume cycles never stack the pause NOTE.
+            with mgr._lock:
+                mgr._paused_context = {
+                    "task_id": "t-stack",
+                    "query": (
+                        "Open Notes\n\nNOTE: The user paused to use the mouse, then asked you to continue. "
+                        "Re-check the current screen before acting.\n\n"
+                        "NOTE: The user paused to use the mouse, then asked you to continue. "
+                        "Re-check the current screen before acting."
+                    ),
+                    "completed_steps": [],
+                    "auto_approve": True,
+                    "paused_at": time.monotonic(),
+                }
+            with mock.patch.object(mgr, "start_task", return_value={"ok": True}) as start_mock2:
+                mgr.resume_paused_task()
+            deduped = start_mock2.call_args.args[0]
+            self.assertEqual(deduped.count("NOTE: The user paused to use the mouse"), 1)
+            self.assertTrue(deduped.startswith("Open Notes\n\nNOTE:"))
+
+            # Resuming a bare filler query fails cleanly instead of hitting the LLM.
+            with mgr._lock:
+                mgr._paused_context = {
+                    "task_id": "t-filler",
+                    "query": "Okay.",
+                    "completed_steps": [],
+                    "auto_approve": True,
+                    "paused_at": time.monotonic(),
+                }
+            with self.assertRaisesRegex(RuntimeError, "Nothing to resume"):
                 mgr.resume_paused_task()
 
     def test_overlay_controller_dispatches_pause_and_resume_events(self):

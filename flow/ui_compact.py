@@ -1373,6 +1373,7 @@ class CompactPill(tk.Tk):
     _noca_prelaunched_app = ""
     _smart_turn = None
     _smart_turn_key = 0
+    _noca_speak_started_at = 0.0
     _noca_speak_ended_at = 0.0
     _noca_was_speaking = False
     _noca_approval_retries = 0
@@ -2731,15 +2732,31 @@ class CompactPill(tk.Tk):
                     return
                 from . import noca as noca_mod
                 log_noca = getattr(self, "_log_noca", None)
+                speak_ended_at = getattr(self, "_noca_speak_ended_at", 0.0)
+                speak_started_at = getattr(self, "_noca_speak_started_at", 0.0)
+                still_tts = bool(getattr(getattr(self, "session", None), "speaking", False))
+                now_mono = time.monotonic()
+                if still_tts or (
+                    speak_ended_at <= 0.0
+                    and speak_started_at > 0.0
+                    and (now_mono - speak_started_at) <= 20.0
+                ):
+                    elapsed_since_tts = 0.0
+                elif speak_ended_at > 0.0:
+                    elapsed_since_tts = now_mono - speak_ended_at
+                else:
+                    elapsed_since_tts = 999.0
                 if was_continuous and noca_mod.is_tts_echo(
                     text,
                     getattr(self, "_noca_last_spoken", ""),
-                    time.monotonic() - getattr(self, "_noca_speak_ended_at", 0.0),
+                    elapsed_since_tts,
                 ):
                     if callable(log_noca):
                         log_noca("voice_echo_dropped", capture_kind=kind, text=text)
+                    if not still_tts and speak_ended_at <= 0.0:
+                        self._noca_speak_ended_at = now_mono
                     self._noca_continuous_handled = ""
-                    self._noca_rearm_after = time.monotonic() + 0.35
+                    self._noca_rearm_after = now_mono + 0.35
                     return
                 if callable(log_noca):
                     log_noca("voice_commit", capture_kind=kind, text=text, continuous=was_continuous)
@@ -2769,6 +2786,17 @@ class CompactPill(tk.Tk):
                 snap_cur = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
                 task_cur = (snap_cur.get("task") or {}) if isinstance(snap_cur, dict) else {}
                 is_paused = task_cur.get("status") == "paused"
+                if (
+                    was_continuous
+                    and kind == "task"
+                    and not is_paused
+                    and noca_mod.is_conversational_filler(text)
+                ):
+                    if callable(log_noca):
+                        log_noca("voice_filler_dropped", capture_kind=kind, text=text)
+                    self._noca_continuous_handled = ""
+                    self._noca_rearm_after = time.monotonic() + 0.35
+                    return
                 try:
                     if is_paused and kind == "task":
                         if noca_mod.is_resume_phrase(text):
@@ -2791,6 +2819,7 @@ class CompactPill(tk.Tk):
                             if getattr(mgr, "talkback", False) and speaker is not None:
                                 self._noca_last_spoken = "Redirecting task."
                                 self._noca_was_speaking = True
+                                self._noca_speak_started_at = time.monotonic()
                                 self._noca_speak_ended_at = 0.0
                                 speaker.say("Redirecting task.")
                     elif kind == "approval" and req_id:
@@ -2845,11 +2874,21 @@ class CompactPill(tk.Tk):
                         self._stop_noca_continuous("NOCA voice ended")
                         return
                     else:
-                        include_ctx = bool(getattr(self, "_noca_continuous_active", False))
-                        if include_ctx:
-                            mgr.start_task(text, include_context=True)
+                        if isinstance(snap_cur, dict) and snap_cur.get("busy") is True:
+                            mgr.replan_task(text)
+                            speaker = getattr(getattr(self, "session", None), "speaker", None)
+                            if getattr(mgr, "talkback", False) and speaker is not None:
+                                self._noca_last_spoken = "Redirecting task."
+                                self._noca_was_speaking = True
+                                self._noca_speak_started_at = time.monotonic()
+                                self._noca_speak_ended_at = 0.0
+                                speaker.say("Redirecting task.")
                         else:
-                            mgr.start_task(text)
+                            include_ctx = bool(getattr(self, "_noca_continuous_active", False))
+                            if include_ctx:
+                                mgr.start_task(text, include_context=True)
+                            else:
+                                mgr.start_task(text)
                     self._noca_notice = ""
                     if callable(getattr(self, "_sync_noca_overlay", None)):
                         snap_now = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
@@ -5408,6 +5447,7 @@ class CompactPill(tk.Tk):
                         pass
             self._noca_last_spoken = spoken_text
             self._noca_was_speaking = True
+            self._noca_speak_started_at = time.monotonic()
             self._noca_speak_ended_at = 0.0
             speaker.say(spoken_text)
 
@@ -5789,11 +5829,16 @@ class CompactPill(tk.Tk):
         rearm_after = getattr(self, "_noca_rearm_after", 0.0)
         speaker = getattr(getattr(self, "session", None), "speaker", None)
         barge_ready = bool(getattr(speaker, "playback_ref", None) is not None)
+        last_spoken_words = len((getattr(self, "_noca_last_spoken", "") or "").split())
+        short_tts_speaking = speaking and 0 < last_spoken_words <= 4
         if rearm_after > 0.0 and now < rearm_after:
             return
-        if not barge_ready and (
-            speaking
-            or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
+        if short_tts_speaking or (
+            not barge_ready
+            and (
+                speaking
+                or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
+            )
         ):
             return
         mgr = self._noca_manager()

@@ -163,6 +163,30 @@ class AcousticEchoCancellationTest(unittest.TestCase):
         self.assertTrue(aec.is_safe_barge_in_confirmation("yes", was_barge_in=False, capture_kind="approval"))
         self.assertTrue(aec.is_safe_barge_in_confirmation("yes open notes", was_barge_in=True, capture_kind="task"))
 
+    def test_talk_over_detector_vad_requires_energy_above_residual_floor(self):
+        rng = np.random.default_rng(11)
+        ref = _speech_like(rng, BLOCK, amp=0.25)
+        quiet_leak = _speech_like(np.random.default_rng(12), BLOCK, amp=0.024)
+        loud_voice = _speech_like(np.random.default_rng(13), BLOCK, amp=0.18)
+
+        det = aec.TalkOverDetector(use_vad=True)
+        det._vad_score = lambda _clean: 0.95  # type: ignore[method-assign]
+
+        # Even if Silero VAD hears TTS leakage (0.95), low clean_rms near the residual
+        # floor must NOT falsely trigger barge-in.
+        for i in range(10):
+            ev = det.push(quiet_leak, np.zeros(BLOCK, dtype=np.float32))
+            self.assertFalse(ev.triggered, f"false VAD barge-in on quiet leak at block {i}")
+
+        # Genuine near-end voice rising well above 1.8x the residual floor triggers cleanly.
+        triggered = False
+        for _ in range(5):
+            ev = det.push(loud_voice + ref * 0.0, np.zeros(BLOCK, dtype=np.float32))
+            if ev.triggered:
+                triggered = True
+                break
+        self.assertTrue(triggered)
+
 
 class SessionBargeInIntegrationTest(unittest.TestCase):
     def test_session_barge_in_stops_speaker_and_preserves_default_half_duplex(self):
