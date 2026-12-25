@@ -1143,6 +1143,35 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         self.assertEqual(paused_args, [False])
         self.assertEqual(CompactPill._take_noca_utterance(pill), "open notes")
 
+    def test_numeric_step_ids_and_retry_status_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            plan = {
+                "steps": [
+                    {"id": "1", "description": "Launch the Calculator app on macOS.", "profile": "terminal_use"},
+                    {"id": "2", "description": "Press 789 plus 148 and equals", "profile": "computer_use"},
+                    {"id": "step_3", "description": "Read back the final total", "profile": "computer_use"},
+                ]
+            }
+            _init_tasks_db(db, "t-num", status="running", plan=plan, used=2)
+            _append_event(db, "t-num", "progress", {"started_steps": ["1"]})
+            _append_event(db, "t-num", "audit", {
+                "phase": "executor", "step_id": "1", "event": "model_retry", "status": 429, "attempt": 2,
+            })
+
+            tracker = noca_overlay.NocaOverlayTracker()
+            snap = tracker.poll(db, "t-num")
+            self.assertEqual(snap["steps"][0]["label"], "Launch the Calculator app on macOS")
+            self.assertEqual(snap["steps"][1]["label"], "Press 789 plus 148 and equals")
+            self.assertEqual(snap["steps"][2]["label"], "Read back the final total")
+            self.assertEqual(snap["step_speech"], "Launch the Calculator app on macOS")
+            self.assertIn("Rate limited (429)", snap["step_label"])
+
+            db_prog = noca.read_task_progress_from_db(db, "t-num")
+            self.assertIn("Launch the Calculator app on macOS", db_prog["step_label"])
+            self.assertIn("Rate limited (429)", db_prog["step_label"])
+            self.assertEqual(db_prog["step_speech"], "Launch the Calculator app on macOS")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -276,6 +276,72 @@ console.log('OK');
         proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
         self.assertEqual(proc.stdout.strip(), "OK")
 
+    def test_remote_primary_never_hijacked_onto_local_fast_model(self):
+        remote = {
+            "id": "tencent/hy4.1-flash",
+            "base_url": "https://openrouter.ai/api/v1",
+            "vision": True,
+            "source": "openrouter",
+        }
+        local_fast = {
+            "id": "spark-x2.6-4b",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "vision": False,
+            "source": "splash",
+        }
+        routes = noca.resolve_role_models(remote, [remote, local_fast])
+        for role in noca.NOCA_ROLES:
+            self.assertEqual(routes[role]["id"], "tencent/hy4.1-flash", role)
+            self.assertEqual(routes[role]["base_url"], "https://openrouter.ai/api/v1", role)
+
+        # Also a local primary must never route planner/terminal onto a remote model.
+        local_primary = {
+            "id": "muse-glimmer-30b",
+            "base_url": "http://127.0.0.1:18869/v1",
+            "vision": True,
+            "source": "splash",
+        }
+        remote_fast = {
+            "id": "meta-llama/llama-4b-instruct:free",
+            "base_url": "https://openrouter.ai/api/v1",
+            "vision": False,
+            "source": "openrouter",
+        }
+        routes_local = noca.resolve_role_models(local_primary, [local_primary, remote_fast])
+        self.assertEqual(routes_local["planner"]["id"], "muse-glimmer-30b")
+
+    def test_openrouter_chat_retries_without_reasoning_when_content_empty(self):
+        vault = _FakeVault()
+        vault.save("noca:openrouter.ai", "sk-or-test-key")
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(root=Path(tmp), vault=vault)
+            model = {
+                "id": "tencent/hy4.1-flash",
+                "base_url": "https://openrouter.ai/api/v1",
+                "vision": True,
+                "source": "openrouter",
+            }
+            payloads: list[dict] = []
+            responses = [
+                _FakeResp({"choices": [{"message": {"content": None, "reasoning": "thinking..."}}]}),
+                _FakeResp({"choices": [{"message": {"content": '{"can_do": true}'}}]}),
+            ]
+
+            def fake_post(req, timeout=30.0):
+                payloads.append(json.loads(req.data.decode("utf-8")))
+                return responses.pop(0)
+
+            with mock.patch("urllib.request.urlopen", side_effect=fake_post):
+                reply = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}])
+
+        self.assertEqual(reply, '{"can_do": true}')
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0]["max_tokens"], 1536)
+        self.assertEqual(payloads[0]["reasoning"], {"effort": "minimal"})
+        self.assertNotIn("reasoning_effort", payloads[0])
+        self.assertEqual(payloads[1]["reasoning"], {"effort": "none"})
+        self.assertEqual(payloads[1]["max_tokens"], 2048)
+
 
 if __name__ == "__main__":
     unittest.main()
