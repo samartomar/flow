@@ -4913,6 +4913,33 @@ class CompactPill(tk.Tk):
             from . import sounds
 
             sounds.capture("stop", self.session.profile)
+        if send and getattr(self.session.profile, "voice_id_enabled", False):
+            utter = getattr(self.session, "_utter", None)
+            if isinstance(utter, list) and utter:
+                try:
+                    import numpy as np
+                    from . import voice_id
+
+                    verifier = getattr(self, "_voice_id", None)
+                    if verifier is None:
+                        verifier = voice_id.VoiceIdVerifier(
+                            enabled=True,
+                            threshold=float(getattr(self.session.profile, "voice_id_threshold", voice_id.DEFAULT_THRESHOLD)),
+                        )
+                        self._voice_id = verifier
+                    else:
+                        verifier.enabled = True
+                        verifier.threshold = max(0.45, min(0.85, float(getattr(self.session.profile, "voice_id_threshold", voice_id.DEFAULT_THRESHOLD))))
+                    accepted, score = verifier.should_accept(np.concatenate(utter), manual_hold=False)
+                    if not accepted:
+                        self._log_noca("voice_id_rejected", score=round(score, 3) if score is not None else None)
+                        self.session.pause(finish=False)
+                        self._send_pending = False
+                        self._ask_pending = False
+                        self._send_since = None
+                        return
+                except Exception:
+                    pass
         spec = speculative_text.strip() if send else ""
         if spec:
             self._noca_speculative_text = spec

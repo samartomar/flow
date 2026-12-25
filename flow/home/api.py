@@ -517,6 +517,7 @@ class Api:
             ("POST", "/api/settings/dev_vocab"): self.set_dev_vocab,
             ("POST", "/api/settings/privacy_shield"): self.set_privacy_shield,
             ("POST", "/api/settings/smart_turn"): self.smart_turn_action,
+            ("POST", "/api/settings/voice_id"): self.set_voice_id,
             ("POST", "/api/settings/noca"): self.noca_action,
             ("POST", "/api/settings/hotkey"): self.set_hotkey,
             ("POST", "/api/settings/chord"): self.set_chord,

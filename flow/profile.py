@@ -494,6 +494,10 @@ class Profile:
         #: before Ask screen capture, Dictation history, or NOCA model requests.
         self.privacy_shield: bool = True
         self.privacy_shield_apps: list[str] = []
+        #: Optional Speaker Voice ID gating for hands-free/continuous voice only.
+        #: Manual push-to-talk always bypasses verification.
+        self.voice_id_enabled: bool = False
+        self.voice_id_threshold: float = 0.62
         #: Opt-in NOCA desktop-control third pill (Mac workspace). Zero API keys in
         #: Flow; the local controller bearer token lives only in ~/.flow/noca/creds/.
         self.noca_enabled: bool = False
@@ -1037,6 +1041,9 @@ class Profile:
             self.privacy_shield_apps = [
                 str(item).strip()[:80] for item in raw_shield_apps[:50] if isinstance(item, str) and str(item).strip()
             ]
+            self.voice_id_enabled = take("voice_id_enabled", _flag, False)
+            raw_vid_t = take("voice_id_threshold", lambda v, d: float(v) if isinstance(v, (int, float)) else d, 0.62)
+            self.voice_id_threshold = max(0.45, min(0.85, float(raw_vid_t)))
             self.noca_enabled = take("noca_enabled", _flag, False)
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
             self.noca_talkback = take("noca_talkback", _flag, False)
@@ -1112,6 +1119,8 @@ class Profile:
             "dev_vocab": self.dev_vocab,
             "privacy_shield": self.privacy_shield,
             "privacy_shield_apps": list(self.privacy_shield_apps[:50]),
+            "voice_id_enabled": self.voice_id_enabled,
+            "voice_id_threshold": round(self.voice_id_threshold, 2),
             "noca_enabled": self.noca_enabled,
             "noca_auto_approve": self.noca_auto_approve,
             "noca_talkback": self.noca_talkback,
