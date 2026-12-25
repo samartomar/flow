@@ -748,6 +748,28 @@ class TestTheHomePage(unittest.TestCase):
         self.assertEqual(Path(kwargs["profile"]), h.profile.path)
         self.assertEqual(Path(kwargs["trace"]), h.folder / "diag.jsonl")
 
+    def test_all_saved_minutes_uses_lifetime_counts_only_when_counted(self):
+        h = Pumped(self)
+        reading = stats.Reading(
+            today=stats.Today(words=1174, ms=660_000, since=time.time()),
+            life=stats.Lifetime(words=9908, ms=5_400_000, counted=True),
+        )
+        with mock.patch.object(stats, "read", return_value=reading):
+            code, page = h.call("GET", "/api/home")
+        self.assertEqual(code, 200)
+        self.assertEqual(page["stats"]["saved_minutes"], 18)
+        self.assertEqual(page["stats"]["all_saved_minutes"], 158)
+
+        uncounted = stats.Reading(
+            today=stats.Today(words=100, ms=60_000, since=time.time()),
+            life=stats.Lifetime(words=9908, ms=5_400_000, counted=False),
+        )
+        with mock.patch.object(stats, "read", return_value=uncounted):
+            code, page = h.call("GET", "/api/home")
+        self.assertEqual(code, 200)
+        self.assertIsNone(page["stats"]["all_words"])
+        self.assertIsNone(page["stats"]["all_saved_minutes"])
+
     def test_today_uses_kept_rows_and_counts_egress_without_previewing_content(self):
         h = Pumped(self)
         h.profile.history = "keep"

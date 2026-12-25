@@ -169,10 +169,17 @@
 
   function figures(stats) {
     const number = value => Number(value).toLocaleString();
+    const wpm = Number(stats.typing_wpm) || 40;
+    const saved = minutes => minutes >= 90
+      ? {value: (minutes / 60).toFixed(1), unit: "hrs saved"}
+      : {value: number(minutes), unit: "min saved"};
+    const all = stats.all_words != null && stats.all_saved_minutes != null ? saved(stats.all_saved_minutes) : null;
+    const day = stats.saved_minutes != null ? saved(stats.saved_minutes) : null;
     return `<div class="today-figures">
       ${stats.all_words == null ? "" : `<div><strong class="today-total">${number(stats.all_words)}</strong> total words</div>`}
+      ${all == null ? "" : `<div title="Estimated time saved across all time compared with typing (${wpm} wpm)"><strong class="today-total-saved">${all.value}</strong> ${all.unit} total</div>`}
       <div><strong class="today-words">${number(stats.today_words || 0)}</strong> words today</div>
-      ${stats.saved_minutes == null ? "" : `<div title="Estimated time saved today compared with typing"><strong>${number(stats.saved_minutes)}</strong> min saved</div>`}
+      ${day == null ? "" : `<div title="Estimated time saved today compared with typing (${wpm} wpm)"><strong class="today-saved">${day.value}</strong> ${day.unit} today</div>`}
     </div>`;
   }
 
