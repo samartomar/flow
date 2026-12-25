@@ -22,6 +22,23 @@
 .notes-paper span:last-child { width: 66%; }
 .notes-wave { position: absolute; bottom: 4px; left: -20px; padding: 7px 16px; display: flex; border-radius: 24px; background: var(--ask-text); color: var(--sheet); box-shadow: var(--elev-2); }
 .notes-recent { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 26px 0 10px; }
+.notes-settings {
+  margin-top: 16px; padding: 6px 18px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--sheet); display: grid;
+}
+.notes-setting-row {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font: var(--text-body);
+}
+.notes-setting-row:last-child { border-bottom: 0; }
+.notes-setting-name { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.notes-cleanup-pills { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.notes-setting-control { display: inline-flex; align-items: center; gap: 10px; }
+.notes-setting-control select.input { font-size: 14px; min-width: 140px; padding: 4px 10px; border-radius: 8px; }
+.notes-setting-meta { font-size: 12px; color: var(--ink-3); }
+.notes-setting-meta strong { color: var(--ink-2); font-weight: 600; }
+.notes-setting-link { font-size: 12px; color: var(--ask-text); text-decoration: none; font-weight: 500; }
+.notes-setting-link:hover { text-decoration: underline; }
 .notes-recent h2 { margin: 0 auto 0 0; font: var(--text-title); }
 .notes-search { position: relative; display: flex; align-items: center; color: var(--ink-3); width: min(100%,240px); }
 .notes-search svg { position: absolute; left: 11px; pointer-events: none; }

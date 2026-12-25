@@ -586,8 +586,8 @@ HOLD_CEILING = "hold-ceiling"
 CORRECTION = "correction"
 APP_SETTINGS = "app-settings"
 NOCA_TASK = "noca-task"
-NOCA_QUIET_BLOCKS = 9
-NOCA_PARTIAL_STABLE_SEC = 0.85
+NOCA_QUIET_BLOCKS = 14
+NOCA_PARTIAL_STABLE_SEC = 1.25
 NOCA_SPECULATIVE_STOP_QUIET_BLOCKS = 3
 NOCA_CONTINUOUS_IDLE_SEC = 60.0
 NOCA_SPEAK_TAIL_SEC = 0.75
@@ -2431,7 +2431,7 @@ class CompactPill(tk.Tk):
                     # What is being heard, for the strip above the pill: the only
                     # proof on screen that the words are arriving.
                     self._hold_words = ev.text or ""
-                    if self._handsfree and self._click_window is not None:
+                    if (self._handsfree or getattr(self, "_press_talking", False)) and self._click_window is not None:
                         self._click_window.preview_dictation(self._hold_words)
                     self._handsfree_heard_at = time.monotonic()
                 # Not while a talk-keys hold waits to leave Ask: those words
@@ -2797,6 +2797,20 @@ class CompactPill(tk.Tk):
                     self._noca_continuous_handled = ""
                     self._noca_rearm_after = time.monotonic() + 0.35
                     return
+                from . import turn_policy as tp_mod
+                norm_words = noca_mod._normalize_voice_phrase(text).split()
+                if (
+                    was_continuous
+                    and kind == "task"
+                    and not is_paused
+                    and len(norm_words) == 1
+                    and tp_mod.is_unfinished_sentence(text)
+                ):
+                    if callable(log_noca):
+                        log_noca("voice_incomplete_dropped", capture_kind=kind, text=text)
+                    self._noca_continuous_handled = ""
+                    self._noca_rearm_after = time.monotonic() + 0.35
+                    return
                 try:
                     if is_paused and kind == "task":
                         if noca_mod.is_resume_phrase(text):
@@ -3132,15 +3146,26 @@ class CompactPill(tk.Tk):
         """
         if self._click_window is not None:
             win = self._click_window
-            is_ask = bool(getattr(win, "ask_recording", lambda: False)())
+            ask_attr = getattr(win, "ask_recording", False)
+            is_ask = bool(ask_attr() if callable(ask_attr) else ask_attr) or getattr(win, "capture_mode", "") == "ask"
+            is_notes = getattr(win, "capture_mode", "") == "notes"
             self._land_in_editor()
             if is_ask and callable(getattr(win, "submit_ask", None)):
-                if self._handsfree:
+                if self._handsfree or getattr(self, "_press_talking", False):
                     self._handsfree = False
+                    self._press_talking = False
                     self.armed = False
                     self.session.pause(finish=False)
                 self._restore_click_mode()
                 win.submit_ask()
+            elif is_notes and callable(getattr(win, "finish_note_dictation", None)):
+                if self._handsfree or getattr(self, "_press_talking", False):
+                    self._handsfree = False
+                    self._press_talking = False
+                    self.armed = False
+                    self.session.pause(finish=False)
+                win.finish_note_dictation()
+                self._restore_click_mode()
             return
         if self._drafting is not None:
             # A held draft goes as it stands: it has been read, changed and kept.
@@ -4254,12 +4279,17 @@ class CompactPill(tk.Tk):
                 self._click_window.compact = True
             self._click_window.begin_capture(destination)
 
-    def _land_in_editor(self):
+    def _land_in_editor(self, *, keep_listening: bool = False):
         # Consume only the settled phrase. The editor owns the accumulated
         # text, including anything typed between pauses.
         draft = self.session.draft
         if draft.revision != self._editor_revision and draft.text.strip():
-            self._click_window.append_dictation(self.session.take_note_draft())
+            taken = (
+                self.session.take_note_draft(keep_listening=True)
+                if keep_listening
+                else self.session.take_note_draft()
+            )
+            self._click_window.append_dictation(taken)
             self._editor_revision = draft.revision
 
     def _restore_click_mode(self) -> None:
@@ -4737,7 +4767,10 @@ class CompactPill(tk.Tk):
     def _land_handsfree(self, *, keep_listening: bool = False) -> None:
         self._handsfree_result = ""
         if self._click_window is not None:
-            self._land_in_editor()
+            if keep_listening:
+                self._land_in_editor(keep_listening=True)
+            else:
+                self._land_in_editor()
             self._hold_words = ""
             return
         if self._send_styled():
@@ -5735,13 +5768,36 @@ class CompactPill(tk.Tk):
             )
             from . import turn_policy
             draft_changed_at = getattr(self, "_noca_draft_changed_at", None)
-            # Path 1: fast SpeechGate end-of-speech — hold briefly if syntactically unfinished.
+            qb = getattr(getattr(session, "gate", None), "quiet_blocks", 0)
+            quiet_ok = isinstance(qb, int) and qb >= NOCA_SPECULATIVE_STOP_QUIET_BLOCKS
+            turn_prob = None
+            st_mon = getattr(self, "_smart_turn", None)
+            st_key = int(getattr(self, "_smart_turn_key", 0))
+            if st_mon is not None and getattr(st_mon, "available", False):
+                if quiet_ok:
+                    utter = getattr(session, "_utter", None)
+                    if isinstance(utter, list) and utter:
+                        try:
+                            import numpy as np
+                            st_mon.submit(st_key, np.concatenate(utter))
+                        except Exception:
+                            pass
+                try:
+                    turn_prob = st_mon.latest(st_key)
+                except Exception:
+                    turn_prob = None
+            # Path 1: fast SpeechGate end-of-speech — hold for unfinished/carrier/low-turn-prob utterances.
             if piece and not still_speaking:
-                if (
+                need_hold = (
                     turn_policy.is_unfinished_sentence(piece)
+                    or turn_policy.is_carrier_command(piece)
+                    or (turn_prob is not None and turn_prob <= 0.25)
+                )
+                if (
+                    need_hold
                     and draft_changed_at is not None
-                    and (now - draft_changed_at) < turn_policy.recommended_settle_sec(
-                        piece, base_sec=NOCA_PARTIAL_STABLE_SEC
+                    and (now - draft_changed_at) < turn_policy.fused_settle_sec(
+                        piece, turn_prob=turn_prob, base_sec=NOCA_PARTIAL_STABLE_SEC
                     )
                 ):
                     return
@@ -5776,24 +5832,6 @@ class CompactPill(tk.Tk):
                         snap_live = mgr_live.snapshot() if callable(getattr(mgr_live, "snapshot", None)) else {}
                         self._sync_noca_overlay(mgr_live, snap_live.get("task"))
             partial_since = getattr(self, "_noca_partial_since", None)
-            qb = getattr(getattr(session, "gate", None), "quiet_blocks", 0)
-            quiet_ok = isinstance(qb, int) and qb >= NOCA_SPECULATIVE_STOP_QUIET_BLOCKS
-            turn_prob = None
-            st_mon = getattr(self, "_smart_turn", None)
-            st_key = int(getattr(self, "_smart_turn_key", 0))
-            if st_mon is not None and getattr(st_mon, "available", False):
-                if quiet_ok:
-                    utter = getattr(session, "_utter", None)
-                    if isinstance(utter, list) and utter:
-                        try:
-                            import numpy as np
-                            st_mon.submit(st_key, np.concatenate(utter))
-                        except Exception:
-                            pass
-                try:
-                    turn_prob = st_mon.latest(st_key)
-                except Exception:
-                    turn_prob = None
             if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
                 self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return

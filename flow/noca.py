@@ -740,6 +740,13 @@ _CONVERSATIONAL_FILLERS = frozenset({
     "um",
     "oh",
     "ah",
+    "mm",
+    "mmm",
+    "mm hmm",
+    "mmhmm",
+    "mhm",
+    "uh huh",
+    "uhhuh",
     "right",
     "perfect",
 })

@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import time
 
+from ... import agents, clean
 from ...flow_notes import ASK_LINE, NoteStore
-from ..api import ApiError
+from ..api import ApiError, _writing
 from . import SERVICES, call_mutating
 
 _LABELS = {ASK_LINE: "From Ask"}
@@ -71,6 +72,26 @@ class NotesService:
             note.versions[-1].at if note.versions else note.path.stat().st_mtime,
             note.id,
         ))
+        profile = self.api.profile
+        session = self.api.session
+        styles = (
+            [{"key": row["key"], "label": row["label"]} for row in _writing(profile)["styles"]]
+            if profile is not None
+            else []
+        )
+        send_words = getattr(session, "send_words", None)
+        if not isinstance(send_words, (tuple, list)) or len(send_words) < 2:
+            send_words = ("boom", "go boom")
+        try:
+            route = agents.config(session)
+        except Exception:
+            route = {}
+        cli_obj = route.get("cli") if isinstance(route, dict) else None
+        agent_info = {
+            "name": getattr(cli_obj, "name", "") or "",
+            "model": route.get("model", "") if isinstance(route, dict) else "",
+            "effort": route.get("effort", "") if isinstance(route, dict) else "",
+        }
         return {
             "count": len(notes),
             "notes": [{
@@ -82,6 +103,11 @@ class NotesService:
                 if note.versions else "Not sent",
             } for note in notes],
             "shortcut": (getattr(self.api.home.hotkeys, "chosen", None) or {}).get("open_notes", ""),
+            "cleanup_level": getattr(profile, "cleanup_level", clean.DEFAULT_CLEANUP),
+            "refine_kind": getattr(profile, "refine_kind", "prompt"),
+            "styles": styles,
+            "send": {"word": send_words[0], "enter_word": send_words[1]},
+            "agent": agent_info,
         }
 
     def notes_delete(self, body: dict) -> dict:

@@ -1,6 +1,7 @@
 "use strict";
 (() => {
-  let shown = {count: 0, notes: [], shortcut: ""};
+  let shown = {count: 0, notes: [], shortcut: "", cleanup_level: "medium", refine_kind: "prompt", styles: [], send: {word: "boom", enter_word: "go boom"}, agent: {}};
+  let lastContext = null;
   let query = "";
   const excerptFor = text => {
     const needle = query.trim().toLocaleLowerCase();
@@ -52,6 +53,55 @@
     });
     body.querySelector(".no-notes").hidden = found;
   });
+  window.document?.addEventListener("change", event => {
+    const select = event.target;
+    if (select?.dataset?.notesChange !== "refine-kind" || !lastContext) return;
+    const value = select.value;
+    lastContext.run(async () => {
+      await lastContext.api("settings/writing", {refine_kind: value});
+      return lastContext.api("notes");
+    }, "Default rewrite style saved");
+  });
+
+  const cleanupLabels = [["none", "None"], ["light", "Light"], ["medium", "Medium"]];
+  const agentLabels = {claude: "Claude Code", codex: "Codex", agy: "Antigravity", "kiro-cli": "Kiro CLI"};
+
+  const settingsPanel = (context) => {
+    const styles = Array.isArray(shown.styles) ? shown.styles : [];
+    const send = shown.send || {word: "boom", enter_word: "go boom"};
+    const agent = shown.agent || {};
+    const agentName = agentLabels[agent.name] || agent.name || "Automatic";
+    const agentSummary = agent.model ? `${agentName} · ${agent.model}` : agentName;
+    const cleanup = shown.cleanup_level || "medium";
+    const styleOptions = styles.map(s =>
+      `<option value="${context.esc(s.key)}"${s.key === shown.refine_kind ? " selected" : ""}>${context.esc(s.label)}</option>`
+    ).join("");
+    return `<section class="notes-settings" aria-label="Notes settings">
+      <div class="notes-setting-row">
+        <span class="notes-setting-name">Cleanup</span>
+        <div class="notes-cleanup-pills" role="group" aria-label="Dictation cleanup level">
+          ${cleanupLabels.map(([key, label]) =>
+            `<button type="button" class="btn sm${cleanup === key ? " primary" : " btn-secondary"}" data-act="notes-cleanup" data-level="${key}" aria-pressed="${cleanup === key}">${label}</button>`
+          ).join("")}
+        </div>
+      </div>
+      ${styles.length ? `<div class="notes-setting-row">
+        <label class="notes-setting-name" for="notes-refine-kind">Default rewrite style</label>
+        <span class="notes-setting-control">
+          <select id="notes-refine-kind" class="input" data-notes-change="refine-kind">${styleOptions}</select>
+          <a class="notes-setting-link" href="#/refine">Manage</a>
+        </span>
+      </div>` : ""}
+      <div class="notes-setting-row">
+        <span class="notes-setting-name">Finish by voice</span>
+        <span class="notes-setting-meta">Say <strong>&ldquo;${context.esc(send.word)}&rdquo;</strong> or <strong>&ldquo;${context.esc(send.enter_word)}&rdquo;</strong> · <a class="notes-setting-link" href="#/settings/everyday">Change</a></span>
+      </div>
+      <div class="notes-setting-row">
+        <span class="notes-setting-name">Rewrite agent</span>
+        <span class="notes-setting-meta">${context.esc(agentSummary)} · <a class="notes-setting-link" href="#/settings/agent">Change</a></span>
+      </div>
+    </section>`;
+  };
 
   const hero = context => `<section class="notes-hero">
     <div>
@@ -81,6 +131,7 @@
   window.FlowPages.register("notes", {
     load: "notes",
     render(data, context) {
+      lastContext = context;
       if (Array.isArray(data?.notes)) shown = data;
       // The Notes service returns edits oldest first. Keep its cached response intact.
       const notes = shown.notes.slice().reverse();
@@ -89,7 +140,7 @@
         : `${context.icon("keyboard","currentColor",16)} Set shortcut`;
       return `<div class="page-head notes-head"><h1>Notes</h1>
           <a class="notes-key" href="#/settings/shortcuts" title="Change the Open Notes shortcut">${shortcut}</a></div>
-        <div class="notes-body">${hero(context)}
+        <div class="notes-body">${hero(context)}${settingsPanel(context)}
           <div class="notes-recent"><h2>Recents</h2>
             ${notes.length ? `<label class="notes-search">${context.icon("search","currentColor",16)}
               <input class="input" type="search" id="notes-search" aria-label="Search notes" placeholder="Search notes" aria-keyshortcuts="/" value="${context.esc(query)}">
@@ -102,6 +153,10 @@
            : '<p class="note notes-empty">No notes yet</p>'}</div>`;
     },
     actions: {
+      "notes-cleanup": (element, context) => context.run(async () => {
+        await context.api("dictate/cleanup", {level: element.dataset.level});
+        return context.api("notes");
+      }, "Cleanup updated"),
       "note-refresh": (_element, context) => context.run(() => context.api("notes"), "Notes refreshed"),
       "note-delete": (element, context) => context.askConfirm("Delete this note and all its versions?",
         () => context.run(() => context.api("notes/delete", {id: element.dataset.item, confirmed: true}), "Note deleted")),

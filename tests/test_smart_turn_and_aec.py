@@ -269,6 +269,21 @@ class SessionBargeInIntegrationTest(unittest.TestCase):
         self.assertIs(s.state, State.LISTENING)
         self.assertEqual(len(s._utter), 1)
 
+    def test_session_take_note_draft_keep_listening_preserves_utter_and_state(self):
+        from flow.session import State
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s.draft.append("note clause")
+        s._set_state(State.LISTENING)
+        s._utter = [np.zeros(BLOCK, dtype=np.float32)]
+
+        out = s.take_note_draft(keep_listening=True)
+        self.assertEqual(out, "note clause")
+        self.assertEqual(s.draft.text, "")
+        self.assertIs(s.state, State.LISTENING)
+        self.assertEqual(len(s._utter), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
