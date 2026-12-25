@@ -11,7 +11,7 @@ from ...profile import STYLES_MAX
 from ...refine import NAME_MAX, STYLE_MAX
 from ...shortcuts import parsed_overrides
 from ...version import check_update, version
-from .. import api as _api
+from .. import api as _api, voicepacks as _voicepacks
 from ..api import (
     AGENT_NAMES,
     ASK_CHORD_EXAMPLE,
@@ -66,7 +66,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_privacy_shield', 'smart_turn_action', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -279,6 +279,11 @@ class SettingsService:
                 if profile is not None
                 else bool(getattr(getattr(s, "asr", None), "dev_vocab", True))
             ),
+            "privacy_shield": {
+                "enabled": bool(getattr(profile, "privacy_shield", True)) if profile is not None else True,
+                "extra_apps": list(getattr(profile, "privacy_shield_apps", []) or []) if profile is not None else [],
+            },
+            "smart_turn": _voicepacks.smart_turn_status(),
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
@@ -943,6 +948,47 @@ class SettingsService:
 
         _commit(self.api, profile, apply, snap)
         return self.api.settings({})
+
+    def set_privacy_shield(self, body: dict) -> dict:
+        """Toggle the local Privacy Shield and optionally update custom protected apps."""
+        profile = self.api._need_profile()
+        has_on = "on" in body
+        want = bool(body.get("on")) if has_on else bool(getattr(profile, "privacy_shield", True))
+        raw_apps = body.get("extra_apps")
+        has_apps = isinstance(raw_apps, list)
+        apps = [
+            str(item).strip()[:80] for item in raw_apps[:50]
+            if isinstance(item, str) and str(item).strip()
+        ] if has_apps else list(getattr(profile, "privacy_shield_apps", []) or [])
+
+        def apply() -> None:
+            profile.privacy_shield = want
+            if has_apps:
+                profile.privacy_shield_apps = list(apps)
+
+        def snap():
+            prev_on = bool(getattr(profile, "privacy_shield", True))
+            prev_apps = list(getattr(profile, "privacy_shield_apps", []) or [])
+
+            def restore():
+                profile.privacy_shield = prev_on
+                profile.privacy_shield_apps = prev_apps
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
+        return self.api.settings({})
+
+    def smart_turn_action(self, body: dict) -> dict:
+        """Download, remove, or check status of the optional Smart Turn v3.2 ONNX model."""
+        action = str(body.get("action") or "status")
+        if action == "download":
+            return _voicepacks.download_smart_turn_async()
+        if action == "remove":
+            return _voicepacks.remove_smart_turn()
+        if action == "status":
+            return _voicepacks.smart_turn_status()
+        raise ApiError("Unknown Smart Turn action.")
 
     def set_warm(self, body: dict) -> dict:
         profile = self.api._need_profile()

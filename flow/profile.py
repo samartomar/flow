@@ -490,6 +490,10 @@ class Profile:
         #: window-title guessing), and `~/.flow/lexicon.txt` always takes precedence.
         #: Additive, schema stays 1.
         self.dev_vocab: bool = True
+        #: Local Privacy Shield: block password managers / sensitive tabs and scrub secrets
+        #: before Ask screen capture, Dictation history, or NOCA model requests.
+        self.privacy_shield: bool = True
+        self.privacy_shield_apps: list[str] = []
         #: Opt-in NOCA desktop-control third pill (Mac workspace). Zero API keys in
         #: Flow; the local controller bearer token lives only in ~/.flow/noca/creds/.
         self.noca_enabled: bool = False
@@ -1028,6 +1032,11 @@ class Profile:
                 self.keep_audio_session = False
                 self.faults.append("playback")
             self.dev_vocab = take("dev_vocab", _flag, True)
+            self.privacy_shield = take("privacy_shield", _flag, True)
+            raw_shield_apps = take("privacy_shield_apps", lambda v, _d: v if isinstance(v, list) else [], [], stored=[])
+            self.privacy_shield_apps = [
+                str(item).strip()[:80] for item in raw_shield_apps[:50] if isinstance(item, str) and str(item).strip()
+            ]
             self.noca_enabled = take("noca_enabled", _flag, False)
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
             self.noca_talkback = take("noca_talkback", _flag, False)
@@ -1101,6 +1110,8 @@ class Profile:
             "voice": self.voice,
             "read_answers": self.read_answers,
             "dev_vocab": self.dev_vocab,
+            "privacy_shield": self.privacy_shield,
+            "privacy_shield_apps": list(self.privacy_shield_apps[:50]),
             "noca_enabled": self.noca_enabled,
             "noca_auto_approve": self.noca_auto_approve,
             "noca_talkback": self.noca_talkback,

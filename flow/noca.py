@@ -35,6 +35,8 @@ import urllib.request
 import uuid
 import zipfile
 
+from . import privacy_shield
+
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
 NOCA_RELEASE_BASE = f"https://github.com/NVIDIA/NOCA/releases/download/{NOCA_VERSION}"
@@ -1446,7 +1448,14 @@ def _install_assessment_compaction_shim() -> None:
         ):
             try:
                 compacted = _compact_nested_ax(context)
+                if os.environ.get("FLOW_PRIVACY_SHIELD") == "1":
+                    compacted = _redact_payload_value(compacted)
                 return original(query, compacted, images)
+            except Exception:
+                pass
+        if os.environ.get("FLOW_PRIVACY_SHIELD") == "1":
+            try:
+                return original(query, _redact_payload_value(context), images)
             except Exception:
                 pass
         return original(query, context, images)
@@ -1455,9 +1464,85 @@ def _install_assessment_compaction_shim() -> None:
     noca_planner._prompt = _patched_prompt  # type: ignore[attr-defined]
 
 
+import re as _re
+
+_SHIELD_SECRET_RES = (
+    (_re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED]"),
+    (_re.compile(r"\\bsk-or-v1-[A-Za-z0-9_-]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bsk-ant-[A-Za-z0-9_-]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bgsk_[A-Za-z0-9_-]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bgithub_pat_[A-Za-z0-9_]{20,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bAKIA[0-9A-Z]{16}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b"), "[REDACTED]"),
+    (_re.compile(r"\\bBearer\\s+[A-Za-z0-9._~+/=-]{20,}"), "Bearer [REDACTED]"),
+)
+_SHIELD_SECURE_ROLES = frozenset({"axsecuretextfield", "securetextfield", "secure_text_field", "password", "passwordfield", "password_field"})
+
+
+def _redact_string(text: str) -> str:
+    cleaned = text
+    for rx, repl in _SHIELD_SECRET_RES:
+        cleaned = rx.sub(repl, cleaned)
+    return cleaned
+
+
+def _redact_payload_value(value: object, _depth: int = 0) -> object:
+    if _depth > 14:
+        return value
+    if isinstance(value, str):
+        return _redact_string(value)
+    if isinstance(value, list):
+        return [_redact_payload_value(item, _depth + 1) for item in value]
+    if isinstance(value, dict):
+        role = str(value.get("role") or value.get("subrole") or "").strip().lower().replace("-", "_")
+        secure = role in _SHIELD_SECURE_ROLES or "securetextfield" in role or value.get("protected") is True
+        out: dict = {}
+        for k, v in value.items():
+            if secure and k in ("value", "text", "title", "description") and isinstance(v, (str, dict)):
+                if isinstance(v, str) and v:
+                    out[k] = "[REDACTED]"
+                    continue
+                if isinstance(v, dict) and v.get("status") == "present" and isinstance(v.get("value"), str) and v.get("value"):
+                    out[k] = {**v, "value": "[REDACTED]"}
+                    continue
+            out[k] = _redact_payload_value(v, _depth + 1)
+        return out
+    return value
+
+
+def _install_privacy_shield_shim() -> None:
+    try:
+        from pydantic_ai.messages import ToolReturnPart
+    except Exception:
+        return
+    original = ToolReturnPart.model_response_str
+    if getattr(original, "_flow_noca_shield_patched", False):
+        return
+
+    def _patched_shield_response_str(self: ToolReturnPart, *, wrap_if_error: bool = True) -> str:
+        raw = original(self, wrap_if_error=wrap_if_error)
+        if os.environ.get("FLOW_PRIVACY_SHIELD") == "1" and raw:
+            try:
+                parsed = json.loads(raw)
+                redacted = _redact_payload_value(parsed)
+                return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+            except Exception:
+                try:
+                    return _redact_string(raw)
+                except Exception:
+                    pass
+        return raw
+
+    _patched_shield_response_str._flow_noca_shield_patched = True  # type: ignore[attr-defined]
+    ToolReturnPart.model_response_str = _patched_shield_response_str  # type: ignore[method-assign]
+
+
 _install_image_downscale_shim()
 _install_ax_compaction_shim()
 _install_assessment_compaction_shim()
+_install_privacy_shield_shim()
 '''
 
 _MACOS_DESKTOP_SKILL = """---
@@ -1859,6 +1944,15 @@ class NocaManager:
     def debug_log(self) -> bool:
         return bool(getattr(self.profile, "noca_debug_log", False))
 
+    @property
+    def privacy_shield(self) -> bool:
+        return bool(getattr(self.profile, "privacy_shield", True))
+
+    @property
+    def privacy_shield_apps(self) -> tuple[str, ...]:
+        raw = getattr(self.profile, "privacy_shield_apps", ()) or ()
+        return tuple(str(x).strip() for x in raw if isinstance(x, str) and str(x).strip())
+
     def log_event(self, event: str, /, **fields) -> None:
         """Append one structured JSONL event when the opt-in session debug log is enabled."""
         if not self.debug_log:
@@ -2222,6 +2316,7 @@ class NocaManager:
             env["FLOW_NOCA_MAX_IMAGE_WIDTH"] = str(DEFAULT_MAX_IMAGE_WIDTH)
             env["FLOW_NOCA_IMAGE_JPEG_QUALITY"] = str(DEFAULT_IMAGE_JPEG_QUALITY)
             env["FLOW_NOCA_COMPACT_AX"] = "1"
+            env["FLOW_PRIVACY_SHIELD"] = "1" if self.privacy_shield else "0"
         if self.skills_dir.is_dir():
             env["NOCA_SKILLS_DIR"] = str(self.skills_dir)
         with self._lock:
@@ -2928,6 +3023,15 @@ class NocaManager:
                 return None
             root_id = str(target_win["root_id"])
             app_name = str(target_win.get("app_name") or target_win.get("title") or "app")
+            decision = privacy_shield.check_target(
+                app=app_name,
+                title=str(target_win.get("title") or ""),
+                enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            )
+            if decision.blocked:
+                self._fail_task(task_id, f"Privacy Shield blocked {app_name}: {decision.reason}")
+                return "__PRIVACY_SHIELD_BLOCKED__"
             w_bounds = target_win.get("bounds")
             if isinstance(w_bounds, dict) and float(w_bounds.get("width") or 0) > 0:
                 self._emit_overlay_cue({
@@ -2949,6 +3053,8 @@ class NocaManager:
             outline = state.get("outline") or []
             if not state_id or not isinstance(outline, list) or not outline:
                 return None
+            if self.privacy_shield:
+                outline, _ = privacy_shield.redact_ax_nodes(outline)
             table_text, ref_map = format_compact_ax_table(outline)
             if not table_text or not ref_map:
                 return None
@@ -3179,6 +3285,27 @@ class NocaManager:
                 with self._lock:
                     self._services = services
                     self._last_refresh = time.monotonic()
+                if self.privacy_shield and sys.platform == "darwin" and services.get("computer_ready"):
+                    try:
+                        win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                        roots = ((win_env.get("data") or {}).get("roots")) or []
+                        front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+                        if front is None:
+                            front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+                        if front is not None:
+                            f_app = str(front.get("app_name") or "")
+                            f_title = str(front.get("title") or "")
+                            decision = privacy_shield.check_target(
+                                app=f_app,
+                                title=f_title,
+                                enabled=True,
+                                extra_apps=self.privacy_shield_apps,
+                            )
+                            if decision.blocked:
+                                self._fail_task(task_id, f"Privacy Shield blocked {f_app or 'window'}: {decision.reason}")
+                                return
+                    except Exception:
+                        pass
                 if effective_auto:
                     fast_conclusion = self._try_fast_ax_task(
                         task_id,
@@ -3187,7 +3314,7 @@ class NocaManager:
                         services,
                         include_context=include_context,
                     )
-                    if self._stop_event.is_set():
+                    if fast_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
                         return
                     if fast_conclusion:
                         self._finish_fast_task(

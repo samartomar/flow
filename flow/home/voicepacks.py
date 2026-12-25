@@ -721,3 +721,140 @@ def _why(exc: Exception) -> str:
     if "no space" in lowered:
         return "not enough disk space"
     return text[:200]
+
+
+#: Optional on-device Smart Turn v3.2 prosodic end-of-turn model (BSD-2-Clause, Pipecat).
+SMART_TURN_MODEL = {
+    "id": "smart-turn-v3.2-cpu",
+    "label": "Smart Turn v3.2",
+    "repo": "pipecat-ai/smart-turn-v3",
+    "revision": "f766f81d3cfdf7737ac64aad813d91bbfd56bf93",
+    "filename": "smart-turn-v3.2-cpu.onnx",
+    "size": 8_679_182,
+    "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+}
+
+_SMART_TURN_LOCK = threading.Lock()
+_SMART_TURN_STATE: dict[str, object] = {
+    "downloading": False,
+    "done": 0,
+    "total": int(SMART_TURN_MODEL["size"]),
+    "error": "",
+}
+
+
+def smart_turn_path(models_dir: Path | None = None) -> Path:
+    base = Path(models_dir) if models_dir is not None else (Path.home() / ".flow" / "models")
+    return base / str(SMART_TURN_MODEL["filename"])
+
+
+def smart_turn_status(models_dir: Path | None = None) -> dict:
+    target = smart_turn_path(models_dir)
+    try:
+        installed = target.is_file() and target.stat().st_size > 0
+    except OSError:
+        installed = False
+    with _SMART_TURN_LOCK:
+        downloading = bool(_SMART_TURN_STATE["downloading"])
+        done = int(_SMART_TURN_STATE["done"])
+        total = int(_SMART_TURN_STATE["total"] or SMART_TURN_MODEL["size"])
+        error = str(_SMART_TURN_STATE["error"] or "")
+    return {
+        "id": SMART_TURN_MODEL["id"],
+        "label": SMART_TURN_MODEL["label"],
+        "installed": installed,
+        "downloading": downloading,
+        "done": done,
+        "total": total,
+        "size_text": human(int(SMART_TURN_MODEL["size"])),
+        "error": error,
+        "path": str(target),
+    }
+
+
+def _smart_turn_url() -> str:
+    endpoint = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(endpoint)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        endpoint = "https://huggingface.co"
+    return (
+        f"{endpoint}/{SMART_TURN_MODEL['repo']}/resolve/"
+        f"{SMART_TURN_MODEL['revision']}/{SMART_TURN_MODEL['filename']}"
+    )
+
+
+def download_smart_turn(models_dir: Path | None = None, *, timeout: float = 120.0) -> dict:
+    """Download and SHA-256-verify `smart-turn-v3.2-cpu.onnx` atomically."""
+    target = smart_turn_path(models_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f".{target.name}.part")
+    expected_sha = str(SMART_TURN_MODEL["sha256"]).lower()
+    expected_size = int(SMART_TURN_MODEL["size"])
+    url = _smart_turn_url()
+    with _SMART_TURN_LOCK:
+        _SMART_TURN_STATE.update({"downloading": True, "done": 0, "total": expected_size, "error": ""})
+    hasher = hashlib.sha256()
+    done = 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Flow"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            content_len = resp.headers.get("Content-Length") if getattr(resp, "headers", None) else None
+            total = int(content_len) if (content_len and content_len.isdigit()) else expected_size
+            with _SMART_TURN_LOCK:
+                _SMART_TURN_STATE["total"] = total
+            with open(part, "wb") as handle:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    hasher.update(chunk)
+                    done += len(chunk)
+                    with _SMART_TURN_LOCK:
+                        _SMART_TURN_STATE["done"] = done
+        actual_sha = hasher.hexdigest().lower()
+        if not hmac.compare_digest(actual_sha, expected_sha):
+            raise ValueError("Smart Turn v3.2 checksum mismatch.")
+        os.replace(part, target)
+        with _SMART_TURN_LOCK:
+            _SMART_TURN_STATE.update({"downloading": False, "done": done, "error": ""})
+    except Exception as exc:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        with _SMART_TURN_LOCK:
+            _SMART_TURN_STATE.update({"downloading": False, "error": _why(exc)})
+        raise
+    return smart_turn_status(models_dir)
+
+
+def download_smart_turn_async(models_dir: Path | None = None) -> dict:
+    """Start downloading Smart Turn v3.2 in a background thread if not already running."""
+    with _SMART_TURN_LOCK:
+        if _SMART_TURN_STATE["downloading"]:
+            return smart_turn_status(models_dir)
+        _SMART_TURN_STATE.update({"downloading": True, "done": 0, "total": int(SMART_TURN_MODEL["size"]), "error": ""})
+
+    def _run() -> None:
+        try:
+            download_smart_turn(models_dir)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="smart-turn-download").start()
+    return smart_turn_status(models_dir)
+
+
+def remove_smart_turn(models_dir: Path | None = None) -> dict:
+    """Remove the downloaded Smart Turn v3.2 ONNX file if present."""
+    target = smart_turn_path(models_dir)
+    part = target.with_name(f".{target.name}.part")
+    for path in (target, part):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    with _SMART_TURN_LOCK:
+        _SMART_TURN_STATE.update({"downloading": False, "done": 0, "error": ""})
+    return smart_turn_status(models_dir)
