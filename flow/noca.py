@@ -30,6 +30,7 @@ import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -46,6 +47,18 @@ LOCAL_PROBES: tuple[tuple[str, int], ...] = (
     ("ollama", 11434),
     ("llama-server", 8080),
 )
+BYOK_PROVIDERS: tuple[dict[str, str], ...] = (
+    {"id": "local", "label": "Local (Auto)", "endpoint": ""},
+    {"id": "openrouter", "label": "OpenRouter", "endpoint": "https://openrouter.ai/api/v1"},
+    {"id": "openai", "label": "OpenAI", "endpoint": "https://api.openai.com/v1"},
+    {"id": "groq", "label": "Groq", "endpoint": "https://api.groq.com/openai/v1"},
+)
+_BYOK_PRESET_MAP: dict[str, str] = {p["id"]: p["endpoint"] for p in BYOK_PROVIDERS if p["endpoint"]}
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_OPENROUTER_HEADERS = {
+    "HTTP-Referer": "https://github.com/samartomar/flow",
+    "X-Title": "Flow",
+}
 DEFAULT_LIMITS = {
     "max_steps": 25,
     "max_substeps": 40,
@@ -250,6 +263,32 @@ def _discover_macos_apps(
         with _MACOS_APP_CACHE_LOCK:
             _MACOS_APP_CACHE = (time.monotonic(), by_lower, by_compact)
     return by_lower, by_compact
+
+
+def list_installed_macos_apps(*, search_dirs: tuple[Path, ...] | None = None) -> list[str]:
+    """Return sorted unique display names of discovered installed macOS apps."""
+    by_lower, _by_compact = _discover_macos_apps(search_dirs=search_dirs)
+    return sorted(set(by_lower.values()))
+
+
+_RESUME_FILLERS = frozenset({
+    "ok", "okay", "please", "now", "yes", "yeah", "alright", "hey", "so", "and", "then", "noca",
+})
+_RESUME_PHRASES = frozenset({
+    "continue", "resume", "proceed", "keep going", "go on", "go ahead", "carry on",
+    "continue on", "you can continue", "you may continue", "continue the task",
+    "resume the task", "continue what you were doing", "keep going with that",
+    "pick up where you left off", "continue where you left off",
+})
+
+
+def is_resume_phrase(text: str) -> bool:
+    """Return True when the utterance asks to resume a paused task."""
+    raw = str(text or "").replace("\u2019", "'").lower()
+    tokens = [t for t in re.findall(r"[a-z0-9']+", raw) if t not in _RESUME_FILLERS]
+    if not tokens or len(tokens) > 7:
+        return False
+    return " ".join(tokens) in _RESUME_PHRASES
 
 
 def resolve_macos_app(
@@ -719,11 +758,54 @@ def platform_key() -> str | None:
     return None
 
 
+def endpoint_host(url: str) -> str:
+    """Return lowercased hostname for an endpoint URL, or empty string."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if raw.isdigit():
+        return "127.0.0.1"
+    raw = _BYOK_PRESET_MAP.get(raw.lower(), raw)
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        return (urllib.parse.urlparse(raw).hostname or "").strip().lower()
+    except ValueError:
+        return ""
+
+
+def is_remote_endpoint(url: str) -> bool:
+    """Return True for non-loopback HTTP(S) model endpoints."""
+    host = endpoint_host(url)
+    return bool(host and host not in _LOOPBACK_HOSTS)
+
+
+def _vault_key_for_endpoint(url: str) -> str:
+    host = endpoint_host(url)
+    if not host or host in _LOOPBACK_HOSTS:
+        return ""
+    return f"noca:{host}"
+
+
+def _source_for_endpoint(base_url: str) -> str:
+    host = endpoint_host(base_url)
+    if host == "openrouter.ai":
+        return "openrouter"
+    if host == "api.openai.com":
+        return "openai"
+    if host == "api.groq.com":
+        return "groq"
+    return "custom"
+
+
 def _normalize_models_url(endpoint: str) -> tuple[str, str]:
-    """Return (base_url_for_toml, models_probe_url) for a user-supplied URL or port."""
+    """Return (base_url_for_toml, models_probe_url) for a user-supplied URL, preset, or port."""
     raw = (endpoint or "").strip().rstrip("/")
     if not raw:
         return "", ""
+    preset = _BYOK_PRESET_MAP.get(raw.lower())
+    if preset:
+        raw = preset
     if raw.isdigit():
         base = f"http://127.0.0.1:{raw}/v1"
     elif "://" not in raw:
@@ -741,15 +823,31 @@ def _normalize_models_url(endpoint: str) -> tuple[str, str]:
     return base, models_url
 
 
-def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeout: float) -> list[dict]:
+def _probe_all_models_url(
+    base_url: str,
+    models_url: str,
+    *,
+    source: str,
+    timeout: float,
+    api_key: str = "",
+) -> list[dict]:
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if endpoint_host(base_url) == "openrouter.ai":
+        headers.update(_OPENROUTER_HEADERS)
+    target: str | urllib.request.Request = (
+        urllib.request.Request(models_url, headers=headers) if headers else models_url
+    )
     try:
-        with urllib.request.urlopen(models_url, timeout=timeout) as resp:
+        with urllib.request.urlopen(target, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
         return []
     raw_models = data.get("data") or []
     if not isinstance(raw_models, list):
         return []
+    remote = is_remote_endpoint(base_url)
     found: list[dict] = []
     for entry in raw_models:
         if not isinstance(entry, dict):
@@ -761,12 +859,18 @@ def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeou
         ctx_int = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else 32768
         ctx_int = min(131072, max(4096, ctx_int))
         low_id = model_id.lower()
-        vision_flag = bool(
-            entry.get("vision", False)
-            or "image" in (entry.get("input_modalities") or ())
-        )
-        if not vision_flag and "vision" not in entry and "input_modalities" not in entry:
+        arch = entry.get("architecture") if isinstance(entry.get("architecture"), dict) else {}
+        modalities = entry.get("input_modalities") or arch.get("input_modalities") or ()
+        vision_flag = bool(entry.get("vision", False) or "image" in modalities)
+        if not vision_flag and "vision" not in entry and "input_modalities" not in entry and "input_modalities" not in arch:
             vision_flag = any(h in low_id for h in _VISION_HINTS)
+        pricing = entry.get("pricing") if isinstance(entry.get("pricing"), dict) else {}
+        free_flag = model_id.endswith(":free") or (
+            str(pricing.get("prompt", "")).strip() in ("0", "0.0")
+            and str(pricing.get("completion", "")).strip() in ("0", "0.0")
+        )
+        supported_params = entry.get("supported_parameters")
+        tools_flag = ("tools" in supported_params) if isinstance(supported_params, list) else True
         reasoning = entry.get("reasoning") if isinstance(entry.get("reasoning"), dict) else {}
         raw_efforts = reasoning.get("efforts")
         efforts = [str(e).strip() for e in raw_efforts if str(e).strip()] if isinstance(raw_efforts, list) else None
@@ -777,6 +881,9 @@ def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeou
             "label": _short_model_label(model_id),
             "context_window": ctx_int,
             "vision": vision_flag,
+            "free": free_flag,
+            "tools": tools_flag,
+            "remote": remote,
             "source": source,
         }
         if efforts is not None:
@@ -784,6 +891,16 @@ def _probe_all_models_url(base_url: str, models_url: str, *, source: str, timeou
         if default_effort:
             item["default_reasoning_effort"] = default_effort
         found.append(item)
+    if remote:
+        found.sort(
+            key=lambda m: (
+                0 if (m["free"] and m["vision"] and m["tools"])
+                else 1 if (m["vision"] and m["tools"])
+                else 2 if m["free"]
+                else 3,
+                m["id"],
+            )
+        )
     return found
 
 
@@ -792,22 +909,34 @@ def _probe_models_url(base_url: str, models_url: str, *, source: str, timeout: f
     return models[0] if models else None
 
 
-def discover_models(endpoint: str = "", *, timeout: float = 0.35) -> list[dict]:
-    """Discover OpenAI-compatible local models across Splash, LM Studio, Ollama, llama-server, and custom URL."""
-    targets: list[tuple[str, str, str]] = []
+def discover_models(endpoint: str = "", *, timeout: float = 0.35, api_key: str = "") -> list[dict]:
+    """Discover OpenAI-compatible local models and an explicitly configured BYOK endpoint."""
+    targets: list[tuple[str, str, str, float, str]] = []
     custom_base, custom_models = _normalize_models_url(endpoint)
     if custom_base:
-        targets.append((custom_base, custom_models, "custom"))
+        is_rem = is_remote_endpoint(custom_base)
+        targets.append((
+            custom_base,
+            custom_models,
+            _source_for_endpoint(custom_base),
+            max(timeout, 3.0) if is_rem else timeout,
+            api_key if is_rem else "",
+        ))
     for source, port in LOCAL_PROBES:
         base = f"http://127.0.0.1:{port}/v1"
         if base != custom_base:
-            targets.append((base, f"{base}/models", source))
+            targets.append((base, f"{base}/models", source, timeout, ""))
+
+    def _run_probe(base: str, models_url: str, source: str, tmo: float, key: str) -> list[dict]:
+        if key:
+            return _probe_all_models_url(base, models_url, source=source, timeout=tmo, api_key=key)
+        return _probe_all_models_url(base, models_url, source=source, timeout=tmo)
 
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=len(targets) or 1) as pool:
         futures = [
-            pool.submit(_probe_all_models_url, base, models_url, source=source, timeout=timeout)
-            for base, models_url, source in targets
+            pool.submit(_run_probe, base, models_url, source, tmo, key)
+            for base, models_url, source, tmo, key in targets
         ]
         for fut in futures:
             try:
@@ -923,15 +1052,19 @@ def _format_model_section(role: str, model_info: dict) -> str:
     ctx = int(model_info.get("context_window") or 32768)
     ctx = min(131072, max(4096, ctx))
     max_out = _role_max_output_tokens(role, ctx)
+    base_url = str(model_info["base_url"])
     lines = [
         f"[models.{role}]",
         f'model = {json.dumps(str(model_info["id"]))}',
-        f'base_url = {json.dumps(str(model_info["base_url"]))}',
-        'api_key = "local"',
+        f'base_url = {json.dumps(base_url)}',
+    ]
+    if not is_remote_endpoint(base_url):
+        lines.append('api_key = "local"')
+    lines.extend([
         f"context_window = {ctx}",
         f"max_output_tokens = {max_out}",
         "stream = true",
-    ]
+    ])
     effort = _pick_reasoning_effort(model_info)
     if effort:
         lines.append(f"reasoning_effort = {json.dumps(effort)}")
@@ -1600,11 +1733,14 @@ class NocaManager:
         root: Path | None = None,
         on_change=None,
         on_overlay_event=None,
+        vault=None,
     ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
         self._on_change = on_change
         self._on_overlay_event = on_overlay_event
+        self._vault = vault
+        self._active_role_models: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -1625,6 +1761,7 @@ class NocaManager:
             "missing_components": [],
         }
         self._task: dict | None = None
+        self._paused_context: dict | None = None
         self._revision = 0
         self._spoken_keys: set[str] = set()
         self._recent_turns: list[tuple[str, str]] = []
@@ -1843,8 +1980,52 @@ class NocaManager:
         out["terminal_ready"] = term_code == 200
         return out
 
+    def _get_vault(self):
+        if self._vault is None:
+            from .credentials import Vault
+            self._vault = Vault()
+        return self._vault
+
+    def get_api_key(self, endpoint: str | None = None) -> str:
+        """Read a BYOK API key from the OS vault for the given remote endpoint."""
+        ep = self.endpoint if endpoint is None else str(endpoint or "")
+        key_name = _vault_key_for_endpoint(ep)
+        if not key_name:
+            return ""
+        try:
+            raw = self._get_vault().get(key_name)
+            return raw.strip() if isinstance(raw, str) else ""
+        except Exception:
+            return ""
+
+    def set_api_key(self, api_key: str, endpoint: str | None = None) -> dict:
+        """Save or remove a BYOK API key in the OS vault (never written to disk)."""
+        ep = self.endpoint if endpoint is None else str(endpoint or "")
+        key_name = _vault_key_for_endpoint(ep)
+        if not key_name:
+            raise ValueError("Choose a remote provider endpoint before saving an API key.")
+        cleaned = str(api_key or "").strip()
+        vault = self._get_vault()
+        if cleaned:
+            vault.save(key_name, cleaned)
+        else:
+            vault.delete(key_name)
+        self._bump()
+        return self.refresh_sync()
+
+    def api_key_status(self, endpoint: str | None = None) -> dict:
+        """Return non-secret key status for the active or given endpoint."""
+        ep = self.endpoint if endpoint is None else str(endpoint or "")
+        host = endpoint_host(ep)
+        remote = is_remote_endpoint(ep)
+        if not remote:
+            return {"has_key": False, "key_hint": "", "host": host, "remote": False}
+        secret = self.get_api_key(ep)
+        hint = f"…{secret[-4:]}" if len(secret) >= 6 else ("saved" if secret else "")
+        return {"has_key": bool(secret), "key_hint": hint, "host": host, "remote": True}
+
     def refresh_sync(self) -> dict:
-        models = discover_models(self.endpoint, timeout=0.45)
+        models = discover_models(self.endpoint, timeout=0.45, api_key=self.get_api_key(self.endpoint))
         model = _pick_model(models, endpoint=self.endpoint, model_id=self.selected_model)
         services = self._probe_services(timeout=0.45)
         with self._lock:
@@ -2043,6 +2224,14 @@ class NocaManager:
             env["FLOW_NOCA_COMPACT_AX"] = "1"
         if self.skills_dir.is_dir():
             env["NOCA_SKILLS_DIR"] = str(self.skills_dir)
+        with self._lock:
+            role_models = dict(self._active_role_models)
+        for role, info in role_models.items():
+            base_url = str((info or {}).get("base_url") or "")
+            if is_remote_endpoint(base_url):
+                key = self.get_api_key(base_url)
+                if key:
+                    env[f"NOCA_AGENT_MODELS__{role.upper()}__API_KEY"] = key
         return env
 
     def _run_control_cli(self, args: list[str], token: str, *, timeout: float = 15.0) -> dict:
@@ -2488,13 +2677,18 @@ class NocaManager:
         effort = _pick_reasoning_effort(model)
         if effort:
             body["reasoning_effort"] = effort
+        base_url = str(model.get("base_url") or "")
+        remote = is_remote_endpoint(base_url)
+        token = self.get_api_key(base_url) if remote else "local"
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if endpoint_host(base_url) == "openrouter.ai":
+            headers.update(_OPENROUTER_HEADERS)
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer local",
-            },
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -2893,6 +3087,7 @@ class NocaManager:
         self._stop_event.clear()
         self._overlay_tracker.reset(task_id)
         with self._lock:
+            self._paused_context = None
             self._task = {
                 "task_id": task_id,
                 "query": text,
@@ -2937,7 +3132,7 @@ class NocaManager:
                                 instant_kind=instant_cmd["kind"],
                             )
                             return
-                available = discover_models(self.endpoint, timeout=0.6)
+                available = discover_models(self.endpoint, timeout=0.6, api_key=self.get_api_key(self.endpoint))
                 model = _pick_model(available, endpoint=self.endpoint, model_id=self.selected_model)
                 if self._stop_event.is_set():
                     return
@@ -2947,11 +3142,18 @@ class NocaManager:
                         "No local model server found. Start Splash, Ollama, or LM Studio, or pick one in Settings → Agents & Models.",
                     )
                     return
+                if is_remote_endpoint(str(model.get("base_url") or "")) and not self.get_api_key(str(model.get("base_url") or "")):
+                    self._fail_task(
+                        task_id,
+                        f"Add an API key for {endpoint_host(str(model.get('base_url') or ''))} in Settings → Agents & Models.",
+                    )
+                    return
                 role_models = resolve_role_models(model, available)
                 role_summary = {r: str(m.get("id") or "") for r, m in role_models.items()}
                 with self._lock:
                     self._models = available
                     self._model = model
+                    self._active_role_models = role_models
                     if self._task and self._task.get("task_id") == task_id:
                         self._task["model_label"] = _short_model_label(model["id"])
                         self._task["role_routes"] = role_summary
@@ -3172,9 +3374,82 @@ class NocaManager:
         threading.Thread(target=worker, daemon=True, name=f"noca-replan-{task_id}").start()
         return self.snapshot()
 
+    def pause_task(self, reason: str = "mouse") -> dict:
+        """Pause the active task so the user can resume or redirect it later."""
+        self._stop_event.set()
+        with self._lock:
+            task = self._task
+            proc = self._active_proc
+            task_id = task["task_id"] if task else ""
+            if task and task.get("status") in ACTIVE_STATES:
+                steps = task.get("steps") or []
+                completed = [
+                    str(s.get("label") or s.get("id") or "")
+                    for s in steps
+                    if isinstance(s, dict) and s.get("status") == "completed"
+                ]
+                orig_query = str(task.get("query") or "")
+                auto_run = bool(task.get("auto_approve_run", self.auto_approve))
+                self._paused_context = {
+                    "task_id": task_id,
+                    "query": orig_query,
+                    "completed_steps": completed,
+                    "reason": str(reason or "mouse"),
+                    "paused_at": time.monotonic(),
+                    "auto_approve": auto_run,
+                }
+                task["status"] = "paused"
+                task["step_label"] = "Paused"
+                task["action_label"] = 'Paused — click Resume or say "continue"'
+                task["pending_request"] = None
+                self._revision += 1
+        if task_id:
+            self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
+            def remote_stop() -> None:
+                try:
+                    token = self.token_path.read_text(encoding="utf-8").strip()
+                    self._run_control_cli(["stop", "--task-id", task_id], token)
+                except Exception:
+                    pass
+
+            threading.Thread(target=remote_stop, daemon=True, name=f"noca-pause-{task_id}").start()
+        self._bump()
+        return self.snapshot()
+
+    def resume_paused_task(self, extra_instruction: str = "") -> dict:
+        """Resume a recently paused task from a fresh screen check."""
+        with self._lock:
+            ctx = self._paused_context
+            self._paused_context = None
+        if not ctx or (time.monotonic() - float(ctx.get("paused_at") or 0.0)) > 300.0:
+            raise RuntimeError("No paused task to resume.")
+        saved_auto = bool(ctx.get("auto_approve", self.auto_approve))
+        extra = str(extra_instruction or "").strip()
+        if extra:
+            self.log_event("task_resume", task_id=ctx.get("task_id", ""), mode="redirect")
+            return self.start_task(extra, auto_approve=saved_auto, include_context=True)
+        orig_query = str(ctx.get("query") or "").strip()
+        completed = [s for s in (ctx.get("completed_steps") or []) if s]
+        note = (
+            "NOTE: The user paused to use the mouse, then asked you to continue. "
+            "Re-check the current screen before acting."
+        )
+        if completed:
+            note += f" Already completed: {', '.join(completed[:6])}."
+        resume_query = f"{orig_query}\n\n{note}" if orig_query else note
+        self.log_event("task_resume", task_id=ctx.get("task_id", ""), mode="continue")
+        return self.start_task(resume_query, auto_approve=saved_auto, include_context=True)
+
     def stop_task(self) -> dict:
         self._stop_event.set()
         with self._lock:
+            self._paused_context = None
             task = self._task
             proc = self._active_proc
             task_id = task["task_id"] if task else ""
@@ -3206,8 +3481,9 @@ class NocaManager:
 
     def clear_task(self) -> dict:
         with self._lock:
-            if self._task and self._task.get("status") in TERMINAL_STATES:
+            if self._task and (self._task.get("status") in TERMINAL_STATES or self._task.get("status") == "paused"):
                 self._task = None
+                self._paused_context = None
                 self._spoken_keys.clear()
                 self._recent_turns.clear()
                 self._revision += 1
@@ -3242,6 +3518,8 @@ class NocaManager:
                 "debug_log_path": str(self.debug_log_path),
                 "endpoint": self.endpoint,
                 "selected_model": self.selected_model,
+                "providers": [dict(p) for p in BYOK_PROVIDERS],
+                "api_key": self.api_key_status(),
                 "installed": self.installed,
                 "controllers_installed": self.controllers_installed,
                 "agent_installed": self.agent_installed,

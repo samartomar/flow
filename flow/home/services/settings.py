@@ -347,8 +347,23 @@ class SettingsService:
         if action == "endpoint":
             self.api._need_profile()
             new_ep = str(body.get("endpoint") or "").strip()
-            mgr.configure(endpoint=new_ep, model="" if new_ep != mgr.endpoint else None)
+            new_model = body.get("model")
+            if new_model is None:
+                new_model = "" if new_ep != mgr.endpoint else None
+            mgr.configure(endpoint=new_ep, model=str(new_model).strip() if new_model is not None else None)
             return mgr.refresh_sync()
+        if action == "set_api_key":
+            self.api._need_profile()
+            try:
+                return mgr.set_api_key(str(body.get("api_key") or ""), endpoint=body.get("endpoint"))
+            except (ValueError, OSError) as exc:
+                raise ApiError(str(exc)) from exc
+        if action == "clear_api_key":
+            self.api._need_profile()
+            try:
+                return mgr.set_api_key("", endpoint=body.get("endpoint"))
+            except (ValueError, OSError) as exc:
+                raise ApiError(str(exc)) from exc
         if action == "select_model":
             self.api._need_profile()
             new_ep = str(body.get("endpoint") or "").strip()
