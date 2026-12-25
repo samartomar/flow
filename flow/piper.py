@@ -282,6 +282,7 @@ class Synth:
         self._speaking = False
         self._deadline = 0.0
         self.started_at = None
+        self.playback_ref = None
         # Started here rather than on first `say`, because 3.16 s was measured for the
         # load and a voice is normally chosen from a menu some seconds before anyone
         # speaks. By the time the first reply arrives this has usually finished.
@@ -345,6 +346,12 @@ class Synth:
             from .speak import abort_audio_queue
 
             abort_audio_queue(q)
+        ref = self.playback_ref
+        if ref is not None:
+            try:
+                ref.clear()
+            except Exception:
+                pass
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return False
@@ -456,7 +463,18 @@ class Synth:
                                 with self._lock:
                                     if epoch != self._epoch or state[0]:
                                         return
-                                stream.write(bytes(pending[i:i + CHUNK_FRAMES * 2]))
+                                chunk_bytes = bytes(pending[i:i + CHUNK_FRAMES * 2])
+                                ref = self.playback_ref
+                                if ref is not None:
+                                    try:
+                                        import numpy as np
+                                        ref.push(
+                                            np.frombuffer(chunk_bytes, dtype=np.int16).astype(np.float32) / 32768.0,
+                                            sample_rate=self._voice.sample_rate,
+                                        )
+                                    except Exception:
+                                        pass
+                                stream.write(chunk_bytes)
                             with self._lock:
                                 if self._epoch == epoch and self.started_at is None:
                                     self.started_at = time.monotonic()
@@ -534,6 +552,12 @@ class Synth:
             from .speak import abort_audio_queue
 
             abort_audio_queue(q)
+        ref = self.playback_ref
+        if ref is not None:
+            try:
+                ref.clear()
+            except Exception:
+                pass
         if stream is not None:
             self._close_stream(stream, state, abort=True)
         return True

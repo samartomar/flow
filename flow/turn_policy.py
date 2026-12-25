@@ -138,6 +138,40 @@ def recommended_settle_sec(
     return base_sec
 
 
+def fused_settle_sec(
+    text: str,
+    *,
+    turn_prob: float | None = None,
+    base_sec: float = 0.85,
+    carrier_sec: float = 1.6,
+    unfinished_sec: float = 2.8,
+) -> float:
+    """Fuse linguistic turn rules with Smart Turn v3.2 prosodic completion probability."""
+    if turn_prob is None:
+        return recommended_settle_sec(
+            text,
+            base_sec=base_sec,
+            carrier_sec=carrier_sec,
+            unfinished_sec=unfinished_sec,
+        )
+    if is_unfinished_sentence(text):
+        if turn_prob >= 0.85:
+            return max(carrier_sec, 2.0)
+        return max(base_sec, unfinished_sec)
+    if turn_prob >= 0.72:
+        if is_carrier_command(text):
+            return max(0.65, carrier_sec * 0.5)
+        return max(0.32, base_sec * 0.45)
+    if turn_prob <= 0.25:
+        return max(base_sec, 1.8)
+    return recommended_settle_sec(
+        text,
+        base_sec=base_sec,
+        carrier_sec=carrier_sec,
+        unfinished_sec=unfinished_sec,
+    )
+
+
 def recommended_hang_blocks(
     text: str,
     *,
