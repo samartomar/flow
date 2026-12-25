@@ -453,6 +453,7 @@ class Api:
             ("POST", "/api/dictate/cleanup"): self.dictate_cleanup,
             ("POST", "/api/dictate/cleanup/preview"): self.dictate_cleanup_preview,
             ("POST", "/api/dictate/snippet"): self.dictate_snippet,
+            ("POST", "/api/dictate/routine"): self.dictate_routine,
             ("POST", "/api/dictate/correction"): self.dictate_correction,
             ("POST", "/api/dictate/chain"): self.chain_test,
             ("GET", "/api/voice"): self.voice_page,
