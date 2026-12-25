@@ -2212,6 +2212,11 @@ class TkFlowWindow:
             self._entry.delete(0, "end")
         return why
 
+    def submit_ask(self) -> str:
+        if self.window.capture_mode == "ask":
+            self.end_capture()
+        return self._ask_entry("")
+
     def _edited(self, event=None):
         if not self.tk.winfo_exists() or self._editor is None or not self._editor.edit_modified():
             return
