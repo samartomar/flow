@@ -35,7 +35,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import privacy_shield
+from . import privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -414,6 +414,8 @@ def match_instant_command(query: str) -> dict | None:
         browser = "Safari" if browser_raw == "safari" else "Google Chrome"
         return {"kind": "open_url", "url": url, "browser": browser}
     phrase = low.rstrip(".!?")
+    if phrase in ("undo that", "undo last", "undo last action", "revert that", "scratch that"):
+        return {"kind": "undo_last"}
     if phrase in _INSTANT_VOLUME:
         return {"kind": "volume", "op": _INSTANT_VOLUME[phrase]}
     if phrase in _INSTANT_HOTKEYS:
@@ -1816,16 +1818,29 @@ class NocaManager:
         *,
         profile=None,
         root: Path | None = None,
+        routines_path: Path | None = None,
         on_change=None,
         on_overlay_event=None,
         vault=None,
     ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
+        self.routines_path = Path(routines_path) if routines_path is not None else routines.DEFAULT_PATH
         self._on_change = on_change
         self._on_overlay_event = on_overlay_event
         self._vault = vault
+        self._undo_stack: list[dict] = []
         self._active_role_models: dict[str, dict] = {}
+        self.watchers = watchers.ScreenWatcherManager(
+            probe_fn=self._probe_watcher_window,
+            on_trigger=self._notify_watcher_triggered,
+            privacy_check_fn=lambda app, title: privacy_shield.check_target(
+                app=app,
+                title=title,
+                enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            ).blocked,
+        )
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -2271,6 +2286,7 @@ class NocaManager:
         return self.refresh_sync()
 
     def stop_services(self) -> dict:
+        self.watchers.stop()
         if sys.platform == "darwin":
             runner = self.controllers_dir / "run_macos.sh"
             if runner.is_file():
@@ -2845,19 +2861,228 @@ class NocaManager:
             except Exception:
                 pass
 
-    def _execute_instant_command(self, task_id: str, text: str, cmd: dict) -> str | None:
+    def _record_undo(self, entry: dict) -> None:
+        with self._lock:
+            self._undo_stack.append(dict(entry))
+            if len(self._undo_stack) > 10:
+                self._undo_stack = self._undo_stack[-10:]
+            self._revision += 1
+
+    def _pop_undo(self) -> dict | None:
+        with self._lock:
+            if not self._undo_stack:
+                return None
+            entry = self._undo_stack.pop()
+            self._revision += 1
+            return entry
+
+    def _send_focused_hotkey(self, keys: list[str], *, root_id: str = "") -> bool:
+        if not (self.token_path.is_file() and self.ca_path.is_file()):
+            return False
+        try:
+            if not root_id:
+                win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+                roots = ((win_env.get("data") or {}).get("roots")) or []
+                chosen = next(
+                    (r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and (r.get("focused") or r.get("active"))),
+                    None,
+                )
+                if chosen is None:
+                    return False
+                root_id = str(chosen.get("root_id") or "")
+            if not root_id:
+                return False
+            shot = self._computer_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
+            state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
+            if not state_id:
+                return False
+            res = self._computer_request(
+                "POST",
+                "/actions",
+                payload={
+                    "state_id": state_id,
+                    "actions": [{"action": "hotkey", "target": {"focused": True}, "keys": keys}],
+                    "deadline_ms": 8000,
+                },
+                timeout=8.0,
+            )
+            results = (res.get("data") or {}).get("results") or []
+            return bool(res.get("ok") and results and results[0].get("dispatched"))
+        except Exception:
+            return False
+
+    def _probe_watcher_window(self, root_id: str, app_name: str) -> tuple[str, str] | None:
+        if sys.platform != "darwin" or not (self.token_path.is_file() and self.ca_path.is_file()):
+            return None
+        try:
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            chosen = None
+            if root_id:
+                chosen = next((r for r in roots if isinstance(r, dict) and str(r.get("root_id") or "") == root_id), None)
+            if chosen is None and app_name:
+                chosen = self._match_running_window(
+                    [r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax"],
+                    app_name,
+                )
+            if chosen is None:
+                return None
+            rid = str(chosen.get("root_id") or "")
+            title = str(chosen.get("title") or "")
+            text = ""
+            if rid:
+                snap = self._computer_request(
+                    "POST",
+                    "/accessibility/snapshot",
+                    payload={"scope": {"type": "root", "root_id": rid}, "view": "actionable", "retain": False, "max_nodes": 80},
+                    timeout=5.0,
+                )
+                outline = (((snap.get("data") or {}).get("state") or {}).get("outline")) or []
+                parts = []
+                for n in outline[:80]:
+                    if not isinstance(n, dict):
+                        continue
+                    v = _extract_ax_field(n, "value") or _extract_ax_field(n, "text") or _extract_ax_field(n, "name")
+                    if v:
+                        parts.append(v[:80])
+                text = " ".join(parts)
+            return title, text
+        except Exception:
+            return None
+
+    def _notify_watcher_triggered(self, watcher: dict, message: str) -> None:
+        self.log_event("watcher_triggered", watcher=watcher, message=message)
+        if sys.platform == "darwin":
+            safe_msg = str(message or "").replace("\\", "").replace('"', "'")[:160]
+            try:
+                subprocess.run(
+                    ["/usr/bin/osascript", "-e", f'display notification "{safe_msg}" with title "Flow Watcher"'],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+            except Exception:
+                pass
+        with self._lock:
+            self._task = {
+                **(self._task or {}),
+                "step_label": message,
+                "conclusion": message,
+                "status": "succeeded" if not (self._task and self._task.get("status") in ACTIVE_STATES) else self._task["status"],
+            }
+            self._revision += 1
+        self._bump()
+
+    def _handle_watch_command(self, cmd: dict) -> str:
+        action = cmd.get("action")
+        if action == "clear":
+            n = self.watchers.clear()
+            self._bump()
+            return f"Cleared {n} watcher(s)." if n else "No active watchers."
+        if action == "list":
+            items = self.watchers.snapshot()
+            if not items:
+                return "Not watching any windows right now."
+            desc = ", ".join(f"{w['app_name'] or 'Window'} ({w['condition']})" for w in items[:5])
+            return f"Watching: {desc}."
+        app_hint = str(cmd.get("target_app") or "").strip()
+        condition = str(cmd.get("condition") or "change").strip()
+        root_id = ""
+        app_name = app_hint or "Active window"
+        title = ""
+        text = ""
+        if sys.platform == "darwin" and self.token_path.is_file() and self.ca_path.is_file():
+            try:
+                win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+                roots = [r for r in ((win_env.get("data") or {}).get("roots") or []) if isinstance(r, dict) and r.get("provider") == "macos_ax"]
+                chosen = self._match_running_window(roots, app_hint) if app_hint else next(
+                    (r for r in roots if r.get("focused") or r.get("active")),
+                    roots[0] if roots else None,
+                )
+                if chosen:
+                    root_id = str(chosen.get("root_id") or "")
+                    app_name = str(chosen.get("app_name") or app_name)
+                    title = str(chosen.get("title") or "")
+                    sample = self._probe_watcher_window(root_id, app_name)
+                    if sample is not None:
+                        title, text = sample
+            except Exception:
+                pass
+        self.watchers.add(
+            label=f"{app_name}: {condition}",
+            root_id=root_id,
+            app_name=app_name,
+            condition=condition,
+            baseline_title=title,
+            baseline_text=text,
+        )
+        self._bump()
+        return f"Watching {app_name} for {condition}."
+
+    def _execute_undo(self) -> str | None:
+        entry = self._pop_undo()
+        if entry is None:
+            ok = self._send_focused_hotkey(["command", "z"])
+            return "Pressed undo." if ok else None
+        kind = entry.get("kind")
+        if kind == "volume":
+            op = entry.get("op")
+            if op:
+                res = self._execute_instant_command("undo", f"volume {op}", {"kind": "volume", "op": op}, record_undo=False)
+                return f"Undid {entry.get('label', 'volume change')}." if res else None
+        if kind == "scroll":
+            direction = entry.get("direction", "up")
+            amount = int(entry.get("amount", 5))
+            res = self._execute_instant_command("undo", f"scroll {direction}", {"kind": "scroll", "direction": direction, "amount": amount}, record_undo=False)
+            return f"Undid scroll." if res else None
+        if kind == "close_tab":
+            ok = self._send_focused_hotkey(["command", "w"])
+            return f"Closed tab to undo {entry.get('label', 'open URL')}." if ok else None
+        if kind == "hide_app":
+            app = str(entry.get("app") or "").replace("\\", "").replace('"', "'")
+            if app and sys.platform == "darwin":
+                ok = self._send_focused_hotkey(["command", "h"])
+                return f"Hid {app}." if ok else None
+        if kind == "hotkey":
+            keys = list(entry.get("keys") or [])
+            if keys:
+                ok = self._send_focused_hotkey(keys, root_id=str(entry.get("root_id") or ""))
+                return f"Undid {entry.get('label', 'shortcut')}." if ok else None
+        if kind == "cmd_z":
+            ok = self._send_focused_hotkey(["command", "z"], root_id=str(entry.get("root_id") or ""))
+            return f"Undid {entry.get('label', 'last action')}." if ok else None
+        return None
+
+    def _execute_instant_command(
+        self,
+        task_id: str,
+        text: str,
+        cmd: dict,
+        *,
+        record_undo: bool = True,
+    ) -> str | None:
         kind = cmd.get("kind")
+        if kind == "undo_last":
+            return self._execute_undo()
         if kind == "open_app":
             app = cmd["app"]
             self._set_task_step(task_id, f"Opening {app}…")
             proc = subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, text=True, timeout=10, check=False)
-            return f"Opened {app}." if proc.returncode == 0 else None
+            if proc.returncode == 0:
+                if record_undo:
+                    self._record_undo({"kind": "hide_app", "app": app, "label": f"Opened {app}"})
+                return f"Opened {app}."
+            return None
         if kind == "open_url":
             url = cmd["url"]
             browser = cmd.get("browser", "Google Chrome")
             self._set_task_step(task_id, f"Opening {url}…")
             proc = subprocess.run(["/usr/bin/open", "-a", browser, url], capture_output=True, text=True, timeout=10, check=False)
-            return f"Opened {url} in {browser}." if proc.returncode == 0 else None
+            if proc.returncode == 0:
+                if record_undo:
+                    self._record_undo({"kind": "close_tab", "app": browser, "label": f"Opened {url}"})
+                return f"Opened {url} in {browser}."
+            return None
         if kind == "volume":
             op = cmd["op"]
             scripts = {
@@ -2866,11 +3091,16 @@ class NocaManager:
                 "mute": "set volume with output muted",
                 "unmute": "set volume without output muted",
             }
+            inverse = {"up": "down", "down": "up", "mute": "unmute", "unmute": "mute"}
             script = scripts.get(op)
             if not script:
                 return None
             proc = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=5, check=False)
-            return f"Volume {op}." if proc.returncode == 0 else None
+            if proc.returncode == 0:
+                if record_undo and op in inverse:
+                    self._record_undo({"kind": "volume", "op": inverse[op], "label": f"volume {op}"})
+                return f"Volume {op}."
+            return None
         if kind in ("hotkey", "scroll"):
             if not (self.token_path.is_file() and self.ca_path.is_file()):
                 return None
@@ -2908,6 +3138,19 @@ class NocaManager:
                 res = self._computer_request("POST", "/actions", payload={"state_id": state_id, "actions": [action], "deadline_ms": 8000}, timeout=8.0)
                 results = (res.get("data") or {}).get("results") or []
                 if res.get("ok") and results and results[0].get("dispatched"):
+                    if record_undo:
+                        if kind == "scroll":
+                            opp = "down" if cmd["direction"] == "up" else "up"
+                            self._record_undo({"kind": "scroll", "direction": opp, "amount": int(cmd["amount"]), "label": done_msg})
+                        elif kind == "hotkey":
+                            inv_map = {
+                                ("command", "t"): ["command", "w"],
+                                ("command", "equal"): ["command", "minus"],
+                                ("command", "minus"): ["command", "equal"],
+                            }
+                            inv = inv_map.get(tuple(cmd["keys"]))
+                            if inv:
+                                self._record_undo({"kind": "hotkey", "keys": inv, "root_id": root_id, "label": label})
                     if isinstance(bounds, dict) and bounds.get("width"):
                         self._emit_overlay_cue({
                             "kind": "press" if kind == "hotkey" else "scroll",
@@ -3151,6 +3394,12 @@ class NocaManager:
             results = ((act_env.get("data") or {}).get("results")) or []
             if not act_env.get("ok") or not results or not all(r.get("dispatched") for r in results):
                 return None
+            self._record_undo({
+                "kind": "cmd_z",
+                "app": app_name,
+                "root_id": root_id,
+                "label": summary or text[:40],
+            })
 
             # One local AX diff readback (0 LLM calls!) to report the actual changed value.
             readback_val = ""
@@ -3220,17 +3469,61 @@ class NocaManager:
             self._revision += 1
 
         def prepare_and_run() -> None:
+            active_text = text
+            active_cli_query = cli_query
             try:
+                watch_cmd = watchers.parse_watch_command(active_text)
+                if watch_cmd is not None:
+                    try:
+                        conclusion = self._handle_watch_command(watch_cmd)
+                    except ValueError as exc:
+                        self._fail_task(task_id, str(exc))
+                        return
+                    self._finish_fast_task(
+                        task_id,
+                        active_text,
+                        conclusion,
+                        model_label="Watcher",
+                        used_requests=0,
+                        log_kind="watcher_command",
+                        watch_action=watch_cmd["action"],
+                    )
+                    return
+                routine_hit = routines.match(self.routines_path, active_text, kinds=("macro", "noca"))
+                if routine_hit is not None:
+                    if routine_hit["kind"] == "macro" and sys.platform == "darwin" and effective_auto:
+                        done_steps = []
+                        for step_cmd in routine_hit["expanded_steps"]:
+                            ic = match_instant_command(step_cmd)
+                            if ic is not None:
+                                res = self._execute_instant_command(task_id, step_cmd, ic)
+                                if res:
+                                    done_steps.append(res)
+                                time.sleep(0.15)
+                        conclusion = f"Ran {routine_hit['phrase']} ({len(done_steps)} step(s))."
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            conclusion,
+                            model_label="Routine",
+                            used_requests=0,
+                            log_kind="task_routine",
+                            routine_phrase=routine_hit["phrase"],
+                        )
+                        return
+                    if routine_hit["kind"] == "noca" and routine_hit["expanded_prompt"]:
+                        active_text = routine_hit["expanded_prompt"]
+                        active_cli_query = self._format_query_with_context(active_text) if include_context else active_text
                 if sys.platform == "darwin" and effective_auto:
-                    instant_cmd = match_instant_command(text)
+                    instant_cmd = match_instant_command(active_text)
                     if instant_cmd is not None:
-                        conclusion = self._execute_instant_command(task_id, text, instant_cmd)
+                        conclusion = self._execute_instant_command(task_id, active_text, instant_cmd)
                         if self._stop_event.is_set():
                             return
                         if conclusion:
                             self._finish_fast_task(
                                 task_id,
-                                text,
+                                active_text,
                                 conclusion,
                                 model_label="Instant",
                                 used_requests=0,
@@ -3337,7 +3630,7 @@ class NocaManager:
                 write_runtime_shims(self.runtime_dir)
                 write_skills(self.skills_dir)
                 self._set_task_step(task_id, "Planning…")
-                args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", cli_query]
+                args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", active_cli_query]
                 if effective_auto:
                     args.append("--approve-tools")
                 self._spawn_loop(task_id, args, auto_approve_run=effective_auto)
@@ -3659,9 +3952,12 @@ class NocaManager:
                 "computer_binary": str(self.computer_binary),
                 "busy": bool(task and task.get("status") in ACTIVE_STATES),
                 "task": task,
+                "can_undo": bool(self._undo_stack),
+                "watchers": self.watchers.snapshot(),
             }
 
     def close(self) -> None:
+        self.watchers.stop()
         self.clear_recent_turns()
         self.stop_task()
         if self._services_started_by_flow:

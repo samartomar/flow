@@ -14,8 +14,8 @@ from . import SERVICES, call_mutating
 @SERVICES.register
 class DictateService:
     METHODS = ('dictate_cleanup', 'dictate_cleanup_preview',
-               'dictate_page', 'dictate_snippet', 'dictate_correction', 'chain_test', '_lexicon_path',
-               '_writable_lexicon', 'voice_page',
+               'dictate_page', 'dictate_snippet', 'dictate_routine', 'dictate_correction', 'chain_test', '_lexicon_path',
+               '_writable_lexicon', '_routines_path', 'voice_page',
                'add_correction', 'remove_correction', 'learned', 'tune', 'check')
 
     def __init__(self, api) -> None:
@@ -66,6 +66,7 @@ class DictateService:
         return {
             "cleanup_level": getattr(self.api.profile, "cleanup_level", clean.DEFAULT_CLEANUP),
             "snippets": [{"phrase": p, "text": t} for p, t in saved.items()] if saved is not None else None,
+            "routines": self._read_routines(),
             "corrections": {
                 "enabled": dictionary["enabled"], "pairs": pairs,
                 "learned": dictionary["learned"], "used": dictionary["used"],
@@ -103,6 +104,30 @@ class DictateService:
             return {"cleanup_level": level}
 
         return call_mutating(self.api, save)
+
+    def _routines_path(self) -> Path:
+        from ... import routines
+
+        profile = getattr(self.api, "profile", None)
+        if profile is not None and getattr(profile, "path", None) is not None:
+            return Path(profile.path).with_name("routines.json")
+        return routines.DEFAULT_PATH
+
+    def _read_routines(self) -> list[dict]:
+        from ... import routines
+
+        return routines.read(self._routines_path())
+
+    def dictate_routine(self, body: dict) -> dict:
+        from ... import routines
+
+        try:
+            routines.change(self._routines_path(), body)
+        except (OSError, UnicodeError, RecursionError) as exc:
+            raise ApiError("Could not update your local routines file.") from exc
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return self.api.dictate_page({})
 
     def dictate_snippet(self, body: dict) -> dict:
         from flow import snippets

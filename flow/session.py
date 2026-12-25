@@ -6245,6 +6245,11 @@ class Session:
             lexicon = getattr(self.asr, "lexicon", None)
             if isinstance(lexicon, Lexicon) and from_speech:
                 text = snippets.expand(lexicon.path, text)
+                from . import routines
+
+                r_hit = routines.match(routines.DEFAULT_PATH, text, kinds=("dictate",))
+                if r_hit is not None and r_hit["expanded_text"]:
+                    text = r_hit["expanded_text"]
             if self._playback_revision == self.draft.revision:
                 self._playback_handoff = (text, self.draft.revision + 1, self._playback_ids)
         self.draft.clear()
@@ -6304,6 +6309,11 @@ class Session:
         `ask` for what that changes when the answer lands.
         """
         if not typed:
+            from . import routines
+
+            r_hit = routines.match(routines.DEFAULT_PATH, question, kinds=("ask",))
+            if r_hit is not None and r_hit["expanded_prompt"]:
+                question = r_hit["expanded_prompt"]
             self._picture_if_asked(question)
         if self._screen_taking:
             # The eye was clicked a moment before the release, and the picture is not
