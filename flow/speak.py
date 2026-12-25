@@ -709,6 +709,7 @@ class MacSay:
         self._speaking = False
         self._deadline = 0.0
         self.started_at = None
+        self.playback_ref = None
 
     @property
     def voice(self) -> Voice:
@@ -762,6 +763,16 @@ class MacSay:
             self.started_at = None
             self._speaking = True
             self._deadline = time.monotonic() + ceiling
+            ref = self.playback_ref
+            if ref is not None:
+                self._proc = None
+                threading.Thread(
+                    target=self._run_pcm,
+                    args=(text, epoch, ref),
+                    daemon=True,
+                    name="say-pcm",
+                ).start()
+                return True
             try:
                 proc = subprocess.Popen(
                     self.argv() + ["-i"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -776,6 +787,110 @@ class MacSay:
         threading.Thread(target=self._run, args=(proc, text, epoch), daemon=True,
                          name="say").start()
         return True
+
+    def _run_pcm(self, text: str, epoch: int, ref) -> None:
+        """Render MacSay to 16 kHz PCM so PlaybackReferenceRing gets exact echo samples."""
+        import tempfile
+        import wave
+
+        tmp_path = None
+        stream = None
+        try:
+            import numpy as np
+            import sounddevice as sd
+            from .audio import output_stream_guard
+
+            fd, tmp_name = tempfile.mkstemp(prefix="flow-say-", suffix=".wav")
+            os.close(fd)
+            tmp_path = tmp_name
+            proc = subprocess.Popen(
+                self.argv() + ["--file-format=WAVE", "--data-format=LEI16@16000", "-o", tmp_path],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=dict(os.environ, TERM="xterm"),
+                text=True,
+                encoding="utf-8",
+            )
+            with self._lock:
+                if epoch != self._epoch:
+                    proc.terminate()
+                    return
+                self._proc = proc
+            if proc.stdin is not None:
+                proc.stdin.write(say_safe(text))
+                proc.stdin.close()
+            rc = proc.wait(timeout=15.0)
+            with self._lock:
+                if epoch != self._epoch:
+                    return
+                self._proc = None
+            if rc != 0 or not os.path.isfile(tmp_path):
+                raise RuntimeError("say pcm render failed")
+            with wave.open(tmp_path, "rb") as wf:
+                rate = wf.getframerate()
+                pcm = wf.readframes(wf.getnframes())
+            if not pcm:
+                return
+            with output_stream_guard():
+                stream = sd.RawOutputStream(samplerate=rate, channels=1, dtype="int16", latency="low")
+                stream.start()
+                step_bytes = 1024 * 2
+                for off in range(0, len(pcm), step_bytes):
+                    with self._lock:
+                        if epoch != self._epoch:
+                            return
+                    chunk = pcm[off : off + step_bytes]
+                    try:
+                        ref.push(
+                            np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0,
+                            sample_rate=rate,
+                        )
+                    except Exception:
+                        pass
+                    stream.write(chunk)
+                    with self._lock:
+                        if epoch == self._epoch and self.started_at is None:
+                            self.started_at = time.monotonic()
+        except Exception:
+            # Seamless fallback to standard `say -i` if PCM rendering/output fails.
+            with self._lock:
+                if epoch != self._epoch:
+                    return
+            try:
+                proc = subprocess.Popen(
+                    self.argv() + ["-i"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    env=dict(os.environ, TERM="xterm"),
+                    stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                )
+            except (OSError, ValueError):
+                return
+            with self._lock:
+                if epoch != self._epoch:
+                    proc.terminate()
+                    return
+                self._proc = proc
+            self._run(proc, text, epoch)
+            return
+        finally:
+            if stream is not None:
+                try:
+                    stream.abort()
+                except Exception:
+                    pass
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            with self._lock:
+                if epoch == self._epoch:
+                    self._speaking = False
+                    self._proc = None
 
     def _run(self, proc: subprocess.Popen, text: str, epoch: int) -> None:
         """Hand the text over and wait for the reply to end. Off the caller's thread,
@@ -818,6 +933,12 @@ class MacSay:
             self._epoch += 1
             self._speaking = False
             proc, self._proc = self._proc, None
+        ref = self.playback_ref
+        if ref is not None:
+            try:
+                ref.clear()
+            except Exception:
+                pass
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -877,6 +998,7 @@ class Speaker:
         self._speaking = False
         self._deadline = 0.0
         self.started_at = None
+        self.playback_ref = None
 
     @property
     def available(self) -> bool:
@@ -942,14 +1064,28 @@ class Speaker:
             if match is None or match.engine != "say":
                 match = Voice(name or "", "NotSet", "", engine="say")
             synth = MacSay(match, self._rate)
+            synth.playback_ref = self.playback_ref
             with self._lock:
                 self._synth = synth
             return synth
         module = {"piper": piper, "edge": edge}[match.engine]
         synth = module.Synth(match, self._rate)
+        if hasattr(synth, "playback_ref"):
+            synth.playback_ref = self.playback_ref
         with self._lock:
             self._synth = synth
         return synth
+
+    def enable_playback_ref(self):
+        """Attach a shared PlaybackReferenceRing for full-duplex barge-in AEC."""
+        if self.playback_ref is None:
+            from .aec import PlaybackReferenceRing
+
+            self.playback_ref = PlaybackReferenceRing()
+        live = self._live()
+        if live is not None and hasattr(live, "playback_ref"):
+            live.playback_ref = self.playback_ref
+        return self.playback_ref
 
     @property
     def playback_started(self):

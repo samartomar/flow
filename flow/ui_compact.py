@@ -1371,6 +1371,8 @@ class CompactPill(tk.Tk):
     _noca_partial_since = None
     _noca_speculative_text = ""
     _noca_prelaunched_app = ""
+    _smart_turn = None
+    _smart_turn_key = 0
     _noca_speak_ended_at = 0.0
     _noca_was_speaking = False
     _noca_approval_retries = 0
@@ -2741,6 +2743,15 @@ class CompactPill(tk.Tk):
                     return
                 if callable(log_noca):
                     log_noca("voice_commit", capture_kind=kind, text=text, continuous=was_continuous)
+                from . import aec as aec_mod
+                was_barge = bool(getattr(getattr(self, "session", None), "last_utterance_was_barge_in", False))
+                if not aec_mod.is_safe_barge_in_confirmation(text, was_barge_in=was_barge, capture_kind=kind):
+                    if callable(log_noca):
+                        log_noca("voice_barge_in_approval_blocked", capture_kind=kind, text=text)
+                    self._say("Say approve again after the prompt finishes")
+                    self._noca_continuous_handled = ""
+                    self._noca_rearm_after = time.monotonic() + 0.5
+                    return
                 from . import noca_snap
                 app_names = noca_mod.list_installed_macos_apps() if sys.platform == "darwin" else ()
                 snapped_text, snap_reps = noca_snap.snap_noca_utterance(
@@ -5238,6 +5249,8 @@ class CompactPill(tk.Tk):
         was_cont = bool(getattr(self, "_noca_continuous_capture", False))
         self._noca_continuous_capture = False
         session = getattr(self, "session", None)
+        if session is not None and hasattr(session, "barge_in"):
+            session.barge_in = False
         speaker = getattr(session, "speaker", None)
         if speaker is not None and callable(getattr(speaker, "stop", None)):
             try:
@@ -5370,6 +5383,24 @@ class CompactPill(tk.Tk):
         self._noca_speculative_text = ""
         self._noca_prelaunched_app = ""
         if continuous:
+            session = getattr(self, "session", None)
+            if session is not None:
+                if hasattr(session, "barge_in"):
+                    session.barge_in = True
+                speaker = getattr(session, "speaker", None)
+                enable_ref = getattr(speaker, "enable_playback_ref", None)
+                if callable(enable_ref):
+                    try:
+                        enable_ref()
+                    except Exception:
+                        pass
+            self._smart_turn_key = int(getattr(self, "_smart_turn_key", 0)) + 1
+            if getattr(self, "_smart_turn", None) is None:
+                try:
+                    from .smart_turn import SmartTurnMonitor
+                    self._smart_turn = SmartTurnMonitor()
+                except Exception:
+                    self._smart_turn = None
             gate = getattr(self.session, "gate", None)
             if gate is not None and callable(getattr(gate, "reset", None)):
                 gate.reset()
@@ -5651,10 +5682,26 @@ class CompactPill(tk.Tk):
             partial_since = getattr(self, "_noca_partial_since", None)
             qb = getattr(getattr(session, "gate", None), "quiet_blocks", 0)
             quiet_ok = isinstance(qb, int) and qb >= NOCA_SPECULATIVE_STOP_QUIET_BLOCKS
+            turn_prob = None
+            st_mon = getattr(self, "_smart_turn", None)
+            st_key = int(getattr(self, "_smart_turn_key", 0))
+            if st_mon is not None and getattr(st_mon, "available", False):
+                if quiet_ok:
+                    utter = getattr(session, "_utter", None)
+                    if isinstance(utter, list) and utter:
+                        try:
+                            import numpy as np
+                            st_mon.submit(st_key, np.concatenate(utter))
+                        except Exception:
+                            pass
+                try:
+                    turn_prob = st_mon.latest(st_key)
+                except Exception:
+                    turn_prob = None
             if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
                 self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
-            live_settle = turn_policy.recommended_settle_sec(live, base_sec=NOCA_PARTIAL_STABLE_SEC)
+            live_settle = turn_policy.fused_settle_sec(live, turn_prob=turn_prob, base_sec=NOCA_PARTIAL_STABLE_SEC)
             if (norm_live and partial_since is not None
                     and (now - partial_since) >= live_settle):
                 if piece:
@@ -5663,7 +5710,7 @@ class CompactPill(tk.Tk):
                     self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
             # Path 3: draft-stability fallback — commit if a final draft settled while room noise keeps the gate open.
-            draft_settle = turn_policy.recommended_settle_sec(piece, base_sec=NOCA_PARTIAL_STABLE_SEC)
+            draft_settle = turn_policy.fused_settle_sec(piece, turn_prob=turn_prob, base_sec=NOCA_PARTIAL_STABLE_SEC)
             if (piece and draft_changed_at is not None
                     and (now - draft_changed_at) >= draft_settle):
                 self._finish_noca_continuous_capture(send=True)

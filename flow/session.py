@@ -1093,6 +1093,7 @@ class Session:
         history: object | None = None,
         background_mic: bool = False,
         linger_mic: bool = sys.platform != "darwin",
+        barge_in: bool = False,
     ) -> None:
         if asr is None:
             from .parakeet import default_transcriber
@@ -1289,6 +1290,9 @@ class Session:
         #: rather than logged: it is the one number that says whether the half-duplex
         #: guard is doing anything, and a per-block note would drown the bubble.
         self.echo_blocks = 0
+        self.barge_in = bool(barge_in)
+        self._talk_over = None
+        self.last_utterance_was_barge_in = False
         #: Auto-ask is gone (decisions.md 2026-11-24): it only ever ran while
         #: hands-free, and hands-free only dictates now. Held False rather than deleted
         #: so the retired Classic surface, which still reads it, keeps its shape until
@@ -2894,17 +2898,53 @@ class Session:
 
         # Half-duplex guards before live audio: room audio must NEVER be streamed
         # to OpenAI Live during local TTS playback or hand-editing.
+        # When `barge_in` is enabled with an active PCM playback reference ring,
+        # run PBFDAF echo cancellation + Silero VAD to allow interrupting TTS cleanly.
         if self.speaker is not None and self.speaker.speaking:
-            if self._utter:
-                # Speech already in flight when the answer began is genuinely the
-                # user's. Commit it rather than dropping it on the floor.
-                self._finalise()
-            # Reset rather than leave it half-open: the pre-roll must not keep a tail of
-            # Flow's own voice to prepend to whatever the user says next.
-            self.gate.reset()
-            self.echo_blocks += len(blocks)
-            self._count_discarded_blocks(blocks, "speaking")
-            return
+            ref_ring = getattr(self.speaker, "playback_ref", None)
+            if self.barge_in and ref_ring is not None and ref_ring.active():
+                if self._talk_over is None:
+                    from .aec import TalkOverDetector
+
+                    self._talk_over = TalkOverDetector()
+                triggered = False
+                remaining: list[np.ndarray] = []
+                for idx, block in enumerate(blocks):
+                    ref_block = ref_ring.pop(len(block))
+                    if ref_block is None:
+                        self.echo_blocks += 1
+                        continue
+                    ev = self._talk_over.push(block, ref_block)
+                    if ev.triggered:
+                        self.stop_speaking()
+                        try:
+                            ref_ring.clear()
+                        except Exception:
+                            pass
+                        self._talk_over.reset()
+                        self._utter = list(ev.clean_blocks)
+                        self._decoded_sec = 0.0
+                        self.gate.speaking = True
+                        self.last_utterance_was_barge_in = True
+                        remaining = blocks[idx + 1 :]
+                        triggered = True
+                        break
+                    self.echo_blocks += 1
+                if not triggered:
+                    self._count_discarded_blocks(blocks, "speaking")
+                    return
+                blocks = remaining
+            else:
+                if self._utter:
+                    # Speech already in flight when the answer began is genuinely the
+                    # user's. Commit it rather than dropping it on the floor.
+                    self._finalise()
+                # Reset rather than leave it half-open: the pre-roll must not keep a tail of
+                # Flow's own voice to prepend to whatever the user says next.
+                self.gate.reset()
+                self.echo_blocks += len(blocks)
+                self._count_discarded_blocks(blocks, "speaking")
+                return
 
         # The same half-duplex bargain, for the other reason someone can be at the
         # keyboard rather than at the microphone: whatever the room says while the user
@@ -2939,6 +2979,7 @@ class Session:
             if self.gate.speaking:
                 if not self._utter:
                     self._utter_playback = epoch
+                    self.last_utterance_was_barge_in = False
                 if started:
                     # The gate could only open once it heard something loud, so the
                     # quiet head of that very word is already behind us. Take it back.
