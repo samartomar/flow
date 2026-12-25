@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import difflib
 import hashlib
 import json
 import os
@@ -717,6 +718,46 @@ def format_spoken_feedback(kind: str, text: str) -> str:
     return picked
 
 
+_CONVERSATIONAL_FILLERS = frozenset({
+    "ok",
+    "okay",
+    "thanks",
+    "thank you",
+    "great",
+    "cool",
+    "nice",
+    "alright",
+    "all right",
+    "got it",
+    "sounds good",
+    "yeah",
+    "yep",
+    "yup",
+    "sure",
+    "hmm",
+    "hm",
+    "uh",
+    "um",
+    "oh",
+    "ah",
+    "right",
+    "perfect",
+})
+
+
+def _stem_echo_word(word: str) -> str:
+    w = word.strip().lower()
+    if len(w) >= 6 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) >= 5 and w.endswith("ed"):
+        return w[:-2]
+    if len(w) >= 4 and w.endswith("e"):
+        return w[:-1]
+    if len(w) >= 5 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
 def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
     """Return True when a transcript shortly after TTS looks like acoustic self-echo."""
     if elapsed_since_tts < 0 or elapsed_since_tts > _ECHO_WINDOW_SEC:
@@ -731,12 +772,26 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
         return False
     if norm_heard == norm_spoken:
         return True
+    heard_stems = [_stem_echo_word(w) for w in heard_words]
+    spoken_stems = [_stem_echo_word(w) for w in spoken_words]
+    if len(heard_words) == 1 and len(spoken_words) == 1 and heard_stems[0] == spoken_stems[0]:
+        return True
+    if len(heard_words) >= 3 and norm_heard in norm_spoken:
+        return True
     if len(heard_words) > len(spoken_words) + 2:
         return False
-    spoken_set = set(spoken_words)
-    overlap = sum(1 for w in heard_words if w in spoken_set)
-    ratio = overlap / len(heard_words)
-    return ratio >= 0.7 and (len(heard_words) >= 2 or heard_words[0] == norm_spoken)
+    spoken_stem_set = set(spoken_stems)
+    overlap = sum(1 for w in heard_stems if w in spoken_stem_set) / len(heard_stems)
+    if len(heard_words) >= 2 and overlap >= 0.7:
+        return True
+    seq_ratio = difflib.SequenceMatcher(None, norm_heard, norm_spoken).ratio()
+    return len(heard_words) >= 2 and seq_ratio >= 0.72
+
+
+def is_conversational_filler(text: str) -> bool:
+    """Return True for bare conversational acknowledgements/fillers."""
+    norm = _normalize_voice_phrase(text)
+    return bool(norm and norm in _CONVERSATIONAL_FILLERS)
 
 CONTROLLER_ASSETS: dict[str, tuple[str, str]] = {
     "macos-arm64": (
@@ -4029,6 +4084,14 @@ class NocaManager:
             self.log_event("task_resume", task_id=ctx.get("task_id", ""), mode="redirect")
             return self.start_task(extra, auto_approve=saved_auto, include_context=True)
         orig_query = str(ctx.get("query") or "").strip()
+        orig_query = re.sub(
+            r"\n\s*NOTE:\s*The user paused to use the mouse.*",
+            "",
+            orig_query,
+            flags=re.DOTALL,
+        ).strip()
+        if not orig_query or is_conversational_filler(orig_query):
+            raise RuntimeError("Nothing to resume — say a new task.")
         completed = [s for s in (ctx.get("completed_steps") or []) if s]
         note = (
             "NOTE: The user paused to use the mouse, then asked you to continue. "

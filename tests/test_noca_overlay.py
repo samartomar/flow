@@ -1279,6 +1279,143 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         CompactPill._send(ask_pill, submit=True)
         self.assertEqual(events, ["land", "pause:False", "restore", "submit_ask"])
 
+    def test_echo_loop_filler_busy_steer_and_short_tts_guards(self):
+        # 1. Inflected & substring echoes are detected; distinct commands are not.
+        self.assertTrue(noca.is_tts_echo("Open calculator.", "Opened Calculator.", 0.0))
+        self.assertTrue(noca.is_tts_echo("I don't have a prior task", "I don't have a prior task to continue.", 0.5))
+        self.assertFalse(noca.is_tts_echo("open notes", "Opened Calculator.", 0.1))
+
+        # 2. Conversational fillers are flagged accurately.
+        self.assertTrue(noca.is_conversational_filler("Okay."))
+        self.assertTrue(noca.is_conversational_filler("Thanks!"))
+        self.assertFalse(noca.is_conversational_filler("Open Calculator"))
+
+        # 3. _pump_send helper builder for NOCA continuous voice dispatch.
+        def _run_pump_send(
+            *,
+            kind: str,
+            text: str,
+            last_spoken: str = "",
+            speak_started_at: float = 0.0,
+            speak_ended_at: float = 0.0,
+            speaking: bool = False,
+            busy: bool = False,
+            status: str = "succeeded",
+            req_id: str = "",
+        ):
+            calls: list[tuple] = []
+            logs: list[tuple] = []
+            mgr = SimpleNamespace(
+                talkback=True,
+                snapshot=lambda: {"busy": busy, "task": {"task_id": "t1", "status": status}},
+                start_task=lambda msg, **kw: calls.append(("start", msg, kw)),
+                replan_task=lambda msg: calls.append(("replan", msg)),
+                answer=lambda rid, msg: calls.append(("answer", rid, msg)),
+                stop_task=lambda: calls.append(("stop",)),
+                resume_paused_task=lambda: calls.append(("resume",)),
+            )
+            speaker = SimpleNamespace(say=lambda msg: calls.append(("say", msg)))
+            session = SimpleNamespace(
+                busy=False,
+                speaking=speaking,
+                speaker=speaker,
+                worker=SimpleNamespace(results_waiting=False),
+                last_utterance_was_barge_in=False,
+            )
+            pill = SimpleNamespace(
+                _send_pending=True,
+                _ask_pending=False,
+                _send_since=None,
+                _click_window=None,
+                _noca_capture=kind,
+                _noca_reply_request_id=req_id,
+                _noca_continuous_capture=True,
+                _noca_continuous_active=True,
+                _noca_draft_changed_at=None,
+                _noca_last_spoken=last_spoken,
+                _noca_speak_started_at=speak_started_at,
+                _noca_speak_ended_at=speak_ended_at,
+                _noca_was_speaking=speaking,
+                _noca_continuous_handled="old",
+                _noca_rearm_after=0.0,
+                _noca_notice="",
+                session=session,
+                _take_noca_utterance=lambda: text,
+                _restore_click_mode=lambda: None,
+                _log_noca=lambda event, **kw: logs.append((event, kw)),
+                _say=lambda msg: calls.append(("ui_say", msg)),
+                _noca_manager=lambda: mgr,
+                _sync_noca_card=lambda force=False: None,
+                _sync_noca_overlay=lambda _m, _t: None,
+                _hide_noca_overlay=lambda: None,
+                _show_noca_error_hud=lambda msg: calls.append(("hud_err", msg)),
+                _stop_noca_continuous=lambda _msg="": None,
+            )
+            CompactPill._pump_send(pill)
+            return pill, calls, logs
+
+        # Echo dropped even when _noca_speak_ended_at == 0.0 (interrupted / mid-TTS).
+        now = time.monotonic()
+        pill_echo, calls_echo, logs_echo = _run_pump_send(
+            kind="task",
+            text="Open calculator.",
+            last_spoken="Opened Calculator.",
+            speak_started_at=now - 0.8,
+            speak_ended_at=0.0,
+            speaking=False,
+        )
+        self.assertEqual(calls_echo, [])
+        self.assertEqual([e for e, _ in logs_echo], ["voice_echo_dropped"])
+        self.assertGreater(pill_echo._noca_speak_ended_at, 0.0)
+
+        # Bare filler "Okay." dropped in continuous task mode, allowed in reply mode.
+        _pill_fill, calls_fill, logs_fill = _run_pump_send(kind="task", text="Okay.")
+        self.assertEqual(calls_fill, [])
+        self.assertEqual([e for e, _ in logs_fill], ["voice_commit", "voice_filler_dropped"])
+
+        _pill_reply, calls_reply, _logs_reply = _run_pump_send(
+            kind="reply", text="Okay", req_id="req-1", status="awaiting_input"
+        )
+        self.assertEqual(calls_reply, [("answer", "req-1", "Okay")])
+
+        # Spoken task utterance while busy steers via replan_task instead of failing.
+        _pill_busy, calls_busy, _logs_busy = _run_pump_send(
+            kind="task", text="Open Notes instead", busy=True, status="running"
+        )
+        self.assertEqual(calls_busy, [("replan", "Open Notes instead"), ("say", "Redirecting task.")])
+
+        # 4. Short (<= 4 words) TTS holds off barge-in even with playback_ref active;
+        #    longer (>= 5 words) TTS arms immediately.
+        started: list[tuple[str, bool]] = []
+        fake_mgr = SimpleNamespace(
+            enabled=True,
+            installed=True,
+            snapshot=lambda: {"task": {"task_id": "t1", "status": "succeeded", "conclusion": "Done."}},
+        )
+        pill_tts = SimpleNamespace(
+            session=SimpleNamespace(speaking=True, speaker=SimpleNamespace(playback_ref=object())),
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            _noca_rearm_after=0.0,
+            _noca_last_spoken="Opened Calculator.",
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _noca_continuous_active=True,
+            _noca_continuous_handled="",
+            _press_talking=False,
+            _handsfree=False,
+            _click_utterance=False,
+            _send_pending=False,
+            _noca_manager=lambda: fake_mgr,
+            _start_noca_capture=lambda *, kind="task", request_id="", continuous=False: started.append((kind, continuous)),
+        )
+        CompactPill._pump_noca_continuous(pill_tts)
+        self.assertEqual(started, [])
+
+        pill_tts._noca_last_spoken = "I finished opening Calculator and saved the result for you."
+        CompactPill._pump_noca_continuous(pill_tts)
+        self.assertEqual(started, [("task", True)])
+
 
 if __name__ == "__main__":
     unittest.main()

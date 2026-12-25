@@ -243,10 +243,10 @@ class TalkOverDetector:
         self,
         *,
         aec: EchoPathFilter | None = None,
-        warmup_blocks: int = 2,
-        sustained_blocks: int = 2,
-        min_speech_rms: float = 0.015,
-        vad_threshold: float = 0.65,
+        warmup_blocks: int = 4,
+        sustained_blocks: int = 3,
+        min_speech_rms: float = 0.022,
+        vad_threshold: float = 0.72,
         use_vad: bool = True,
     ) -> None:
         self.aec = aec if aec is not None else EchoPathFilter()
@@ -260,7 +260,7 @@ class TalkOverDetector:
         self._blocks_seen = 0
         self._hits = 0
         self._residual_floor = 0.008
-        self._preroll: deque[np.ndarray] = deque(maxlen=3)
+        self._preroll: deque[np.ndarray] = deque(maxlen=4)
 
     def reset(self) -> None:
         self.aec.reset()
@@ -305,7 +305,10 @@ class TalkOverDetector:
             return BargeInEvent(False, [], vad_prob, res.erle_db)
 
         if vad_prob is not None:
-            is_speech = res.clean_rms >= self.min_speech_rms and vad_prob >= self.vad_threshold
+            is_speech = (
+                res.clean_rms >= max(self.min_speech_rms, self._residual_floor * 1.8)
+                and vad_prob >= self.vad_threshold
+            )
         else:
             is_speech = res.clean_rms >= max(0.025, self._residual_floor * 2.2)
 

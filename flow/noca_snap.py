@@ -108,7 +108,7 @@ def _match_app_name(slot: str, app_names: list[str]) -> str | None:
             all_phonetic = _phonetic_match(slot_compact, app_compact)
         if all_phonetic and ratio >= 0.62:
             score = ratio + 0.15
-        elif ratio >= 0.72:
+        elif ratio >= 0.84 and slot_compact and app_compact and slot_compact[0] == app_compact[0]:
             score = ratio
         else:
             continue
