@@ -914,6 +914,78 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
             res_fb = mgr._try_fast_ax_task("t-fb", "Do something complex in Calculator", model, services)
         self.assertIsNone(res_fb)
 
+    def test_resolve_macos_app_discovers_arbitrary_bundles_dynamically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = Path(tmp) / "Applications"
+            nested = apps / "Utilities"
+            nested.mkdir(parents=True)
+            for name in ("Spotify.app", "Slack.app", "1Password.app", "FaceTime.app", "TextEdit.app", "Google Chrome.app"):
+                (apps / name).mkdir()
+            (nested / "CustomTool.app").mkdir()
+
+            dirs = (apps,)
+            self.assertEqual(noca.resolve_macos_app("Spotify", search_dirs=dirs), "Spotify")
+            self.assertEqual(noca.resolve_macos_app("slack", search_dirs=dirs), "Slack")
+            self.assertEqual(noca.resolve_macos_app("1password", search_dirs=dirs), "1Password")
+            self.assertEqual(noca.resolve_macos_app("face time", search_dirs=dirs), "FaceTime")
+            self.assertEqual(noca.resolve_macos_app("text edit", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.resolve_macos_app("notepad", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.resolve_macos_app("chrome", search_dirs=dirs), "Google Chrome")
+            self.assertEqual(noca.resolve_macos_app("custom tool", search_dirs=dirs), "CustomTool")
+            self.assertIsNone(noca.resolve_macos_app("NonExistentApp", search_dirs=dirs))
+            self.assertIsNone(noca.resolve_macos_app("amazon.co.in", search_dirs=dirs))
+
+            self.assertEqual(noca.match_fast_app_launch("Open Spotify", search_dirs=dirs), "Spotify")
+            self.assertEqual(noca.match_fast_app_launch("Launch 1Password app!", search_dirs=dirs), "1Password")
+            self.assertIsNone(noca.match_fast_app_launch("Open Slack and message Alex", search_dirs=dirs))
+
+    def test_pick_target_window_matches_any_running_app_dynamically(self):
+        mgr = noca.NocaManager()
+        roots = [
+            {"root_id": "r-flow", "provider": "macos_ax", "app_name": "Flow", "focused": True, "active": True},
+            {"root_id": "r-slack", "provider": "macos_ax", "app_name": "Slack", "focused": False, "active": False},
+            {"root_id": "r-spotify", "provider": "macos_ax", "app_name": "Spotify", "focused": True, "active": True},
+        ]
+        # Matches arbitrary running app mentioned directly in the request.
+        picked = mgr._pick_target_window(roots, "Mute the current channel in Slack")
+        self.assertEqual(picked["root_id"], "r-slack")
+
+        # Matches arbitrary running app from recent turn on follow-up request.
+        with mgr._lock:
+            mgr._recent_turns.append(("Open Slack", "Opened Slack."))
+        picked_fu = mgr._pick_target_window(roots, "Scroll down")
+        self.assertEqual(picked_fu["root_id"], "r-slack")
+
+        # Preferred app overrides recents and focus.
+        picked_pref = mgr._pick_target_window(roots, "pause", preferred_app="Spotify")
+        self.assertEqual(picked_pref["root_id"], "r-spotify")
+
+    def test_extract_ax_changed_value_is_generic_diff_based(self):
+        # 1. Editable text_area change wins over secondary static_text.
+        before_doc = [
+            {"ref": "@e1", "role": "static_text", "name": {"status": "present", "value": "Title"}, "value": {"status": "present", "value": "Draft"}, "bounds": {"x": 0, "y": 0, "width": 300, "height": 40}},
+            {"ref": "@e2", "role": "text_area", "name": {"status": "present", "value": "Body"}, "value": {"status": "present", "value": ""}, "bounds": {"x": 0, "y": 50, "width": 300, "height": 120}},
+        ]
+        after_doc = [
+            {"ref": "@e1", "role": "static_text", "name": {"status": "present", "value": "Title"}, "value": {"status": "present", "value": "Draft"}, "bounds": {"x": 0, "y": 0, "width": 300, "height": 40}},
+            {"ref": "@e2", "role": "text_area", "name": {"status": "present", "value": "Body"}, "value": {"status": "present", "value": "Hello world"}, "bounds": {"x": 0, "y": 50, "width": 300, "height": 120}},
+        ]
+        self.assertEqual(noca.extract_ax_changed_value(before_doc, after_doc), "Hello world")
+
+        # 2. Multiple changed static_text nodes: larger primary readout wins over smaller secondary caption.
+        before_readout = [
+            {"ref": "@e10", "role": "static_text", "value": {"status": "present", "value": "prev"}, "bounds": {"x": 10, "y": 10, "width": 120, "height": 16}},
+            {"ref": "@e11", "role": "static_text", "value": {"status": "present", "value": "0"}, "bounds": {"x": 10, "y": 30, "width": 180, "height": 48}},
+        ]
+        after_readout = [
+            {"ref": "@e10", "role": "static_text", "value": {"status": "present", "value": "12+30"}, "bounds": {"x": 10, "y": 10, "width": 120, "height": 16}},
+            {"ref": "@e11", "role": "static_text", "value": {"status": "present", "value": "42"}, "bounds": {"x": 10, "y": 30, "width": 180, "height": 48}},
+        ]
+        self.assertEqual(noca.extract_ax_changed_value(before_readout, after_readout), "42")
+
+        # 3. No changes returns empty string so caller falls back to summary.
+        self.assertEqual(noca.extract_ax_changed_value(after_readout, after_readout), "")
+
 
 if __name__ == "__main__":
     unittest.main()

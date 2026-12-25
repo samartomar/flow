@@ -134,31 +134,120 @@ def parse_voice_decision(text: str) -> str | None:
 
 
 _FAST_APP_LAUNCH_RE = re.compile(
-    r"^(?:please\s+)?(?:open|launch|start|switch to|bring up|show)\s+(?:the\s+)?(?P<app>[a-z ]+?)(?:\s+app)?[.!?]*$",
+    r"^(?:please\s+)?(?:open|launch|start|switch to|bring up|show)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,48}?)(?:\s+app)?[.!?]*$",
     re.I,
 )
-FAST_LAUNCH_APPS: dict[str, str] = {
-    "calculator": "Calculator",
-    "calc": "Calculator",
-    "notes": "Notes",
-    "facetime": "FaceTime",
-    "face time": "FaceTime",
-    "contacts": "Contacts",
-    "textedit": "TextEdit",
-    "text edit": "TextEdit",
-    "notepad": "TextEdit",
-    "safari": "Safari",
+_SPOKEN_APP_ALIASES: dict[str, str] = {
     "chrome": "Google Chrome",
-    "google chrome": "Google Chrome",
-    "messages": "Messages",
-    "calendar": "Calendar",
-    "mail": "Mail",
-    "finder": "Finder",
-    "terminal": "Terminal",
-    "preview": "Preview",
     "settings": "System Settings",
-    "system settings": "System Settings",
+    "system preferences": "System Settings",
+    "notepad": "TextEdit",
+    "vscode": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
 }
+_MACOS_APP_SEARCH_DIRS: tuple[Path, ...] = (
+    Path("/Applications"),
+    Path("/System/Applications"),
+    Path("/System/Applications/Utilities"),
+    Path.home() / "Applications",
+)
+_MACOS_APP_CACHE_LOCK = threading.Lock()
+_MACOS_APP_CACHE: tuple[float, dict[str, str], dict[str, str]] = (0.0, {}, {})
+_MACOS_APP_CACHE_TTL_S = 60.0
+
+_AX_EDITABLE_ROLES = frozenset({"edit", "text_field", "text_area", "search_field", "combo_box"})
+_AX_TEXT_ROLES = frozenset({"text", "static_text"})
+_AX_READABLE_ROLES = _AX_EDITABLE_ROLES | _AX_TEXT_ROLES
+
+
+def _compact_app_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", name.lower())
+
+
+def _discover_macos_apps(
+    search_dirs: tuple[Path, ...] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Discover installed macOS `.app` bundles dynamically via stdlib scandir."""
+    global _MACOS_APP_CACHE
+    use_cache = search_dirs is None
+    if use_cache:
+        now = time.monotonic()
+        with _MACOS_APP_CACHE_LOCK:
+            cached_at, cached_lower, cached_compact = _MACOS_APP_CACHE
+            if cached_lower and (now - cached_at) < _MACOS_APP_CACHE_TTL_S:
+                return cached_lower, cached_compact
+
+    by_lower: dict[str, str] = {}
+    by_compact: dict[str, str] = {}
+
+    def _record(entry_name: str) -> None:
+        if not entry_name.endswith(".app"):
+            return
+        stem = entry_name[:-4].strip()
+        if not stem:
+            return
+        low = " ".join(stem.lower().split())
+        compact = _compact_app_key(stem)
+        by_lower.setdefault(low, stem)
+        if compact:
+            by_compact.setdefault(compact, stem)
+
+    dirs = _MACOS_APP_SEARCH_DIRS if search_dirs is None else search_dirs
+    for base in dirs:
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    if name.endswith(".app"):
+                        _record(name)
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            with os.scandir(entry.path) as sub:
+                                for child in sub:
+                                    if child.name.endswith(".app") and not child.name.startswith("."):
+                                        _record(child.name)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    if search_dirs is None:
+        finder = Path("/System/Library/CoreServices/Finder.app")
+        try:
+            if finder.exists():
+                _record(finder.name)
+        except OSError:
+            pass
+
+    if use_cache:
+        with _MACOS_APP_CACHE_LOCK:
+            _MACOS_APP_CACHE = (time.monotonic(), by_lower, by_compact)
+    return by_lower, by_compact
+
+
+def resolve_macos_app(
+    name: str,
+    *,
+    search_dirs: tuple[Path, ...] | None = None,
+) -> str | None:
+    """Resolve a spoken or written app name to an installed macOS `.app` stem."""
+    low = " ".join(str(name or "").strip().lower().split())
+    if not low:
+        return None
+    compact = _compact_app_key(low)
+    by_lower, by_compact = _discover_macos_apps(search_dirs=search_dirs)
+    hit = by_lower.get(low) or (by_compact.get(compact) if compact else None)
+    if hit:
+        return hit
+    alias = _SPOKEN_APP_ALIASES.get(low)
+    if alias:
+        alias_low = " ".join(alias.lower().split())
+        alias_compact = _compact_app_key(alias)
+        return by_lower.get(alias_low) or (by_compact.get(alias_compact) if alias_compact else None)
+    return None
 
 
 _INSTANT_URL_RE = re.compile(
@@ -168,7 +257,7 @@ _INSTANT_URL_RE = re.compile(
     re.I,
 )
 _OPEN_AND_ACT_RE = re.compile(
-    r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?P<app>[a-z ]+?)(?:\s+app)?\s+(?:and|then)\s+(?P<rest>.+)$",
+    r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,48}?)(?:\s+app)?\s+(?:and|then)\s+(?P<rest>.+)$",
     re.I,
 )
 _INSTANT_VOLUME: dict[str, str] = {
@@ -224,7 +313,11 @@ _FAST_AX_ALLOWED_ACTIONS = frozenset({
 })
 
 
-def match_fast_app_launch(query: str) -> str | None:
+def match_fast_app_launch(
+    query: str,
+    *,
+    search_dirs: tuple[Path, ...] | None = None,
+) -> str | None:
     """Return canonical macOS app name ONLY for clean single-app launch requests."""
     text = " ".join(str(query or "").strip().split())
     if not text:
@@ -232,8 +325,7 @@ def match_fast_app_launch(query: str) -> str | None:
     m = _FAST_APP_LAUNCH_RE.match(text)
     if not m:
         return None
-    app_key = " ".join(m.group("app").lower().split())
-    return FAST_LAUNCH_APPS.get(app_key)
+    return resolve_macos_app(m.group("app"), search_dirs=search_dirs)
 
 
 def match_instant_command(query: str) -> dict | None:
@@ -344,6 +436,75 @@ def format_compact_ax_table(outline: list[dict], *, max_nodes: int = 80) -> tupl
         if len(lines) >= max_nodes:
             break
     return "\n".join(lines), ref_map
+
+
+def extract_ax_changed_value(before_outline: list[dict], after_outline: list[dict]) -> str:
+    """Return the most salient readable AX value that changed after an action."""
+    if not isinstance(after_outline, list):
+        return ""
+
+    by_ref: dict[str, tuple[str, str, str]] = {}
+    by_sig: dict[tuple[str, str, int], str] = {}
+    before_counts: dict[tuple[str, str], int] = {}
+
+    if isinstance(before_outline, list):
+        for n in before_outline:
+            if not isinstance(n, dict):
+                continue
+            role = str(n.get("role") or "").strip().lower()
+            if role not in _AX_READABLE_ROLES:
+                continue
+            label = (_extract_ax_field(n, "name") or _extract_ax_field(n, "description")).lower()
+            val = _extract_ax_field(n, "value") or _extract_ax_field(n, "text")
+            ref = str(n.get("ref") or "").strip()
+            if ref:
+                by_ref[ref] = (role, label, val)
+            sig_base = (role, label)
+            ordinal = before_counts.get(sig_base, 0)
+            before_counts[sig_base] = ordinal + 1
+            by_sig[(role, label, ordinal)] = val
+
+    after_counts: dict[tuple[str, str], int] = {}
+    best_score: tuple[int, int, float, float, int] | None = None
+    best_value = ""
+
+    for idx, n in enumerate(after_outline):
+        if not isinstance(n, dict):
+            continue
+        role = str(n.get("role") or "").strip().lower()
+        if role not in _AX_READABLE_ROLES:
+            continue
+        label = (_extract_ax_field(n, "name") or _extract_ax_field(n, "description")).lower()
+        val = _extract_ax_field(n, "value") or _extract_ax_field(n, "text")
+        sig_base = (role, label)
+        ordinal = after_counts.get(sig_base, 0)
+        after_counts[sig_base] = ordinal + 1
+        if not val:
+            continue
+
+        ref = str(n.get("ref") or "").strip()
+        ref_entry = by_ref.get(ref) if ref else None
+        if ref_entry is not None and ref_entry[0] == role and ref_entry[1] == label:
+            if val == ref_entry[2]:
+                continue
+        elif (role, label, ordinal) in by_sig:
+            if val == by_sig[(role, label, ordinal)]:
+                continue
+
+        rect = _extract_ax_rect(n)
+        width, height = (rect[2], rect[3]) if rect is not None else (0.0, 0.0)
+        score = (
+            1 if role in _AX_EDITABLE_ROLES else 0,
+            1 if n.get("focused") is True else 0,
+            round(height, 1),
+            round(width * height, 1),
+            idx,
+        )
+        if best_score is None or score > best_score:
+            best_score = score
+            best_value = val[:80]
+
+    return best_value
 
 
 def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list[dict], str] | None:
@@ -1087,47 +1248,36 @@ _install_assessment_compaction_shim()
 
 _MACOS_DESKTOP_SKILL = """---
 name: macos-desktop
-description: ALWAYS launch macOS apps (Calculator, FaceTime, Contacts, Notes, TextEdit, Messages, Safari, Chrome, etc.) using a single terminal_use step (`open -a "App Name"`), NEVER computer_use. For launch-only requests, plan only that one terminal_use step. For interactive browser tasks (opening a URL, Chrome/Safari, logged-in sites, shopping, tabs, or continuing in the user's open browser), use terminal_use (`open -a "Google Chrome" "<url>"` or Safari if asked) + computer_use. Use browser_use ONLY for multi-search background research, reading, or comparing multiple public web pages.
+description: ALWAYS launch macOS apps using a single terminal_use step (`open -a "App Name"`), NEVER computer_use. For launch-only requests, plan only that one terminal_use step. For interactive browser tasks (opening a URL, Chrome/Safari, logged-in sites, shopping, tabs, or continuing in the user's open browser), use terminal_use (`open -a "Google Chrome" "<url>"` or Safari if asked) + computer_use. Use browser_use ONLY for multi-search background research, reading, or comparing multiple public web pages.
 kind: planning
 profiles: [terminal_use, computer_use, browser_use]
 ---
 ## Hard Rules
 - NEVER call `osascript` with `"System Events"` (fails with `-25211` because `osascript` lacks Assistive Access).
-- NEVER scan `/Applications`, `/System/Applications`, or run `mdfind` for standard macOS apps (`Calculator`, `FaceTime`, `Contacts`, `Notes`, `TextEdit`, `Messages`, `Mail`, `Calendar`, `Safari`, `Google Chrome`, `Finder`, `Preview`, `Terminal`, `System Settings`).
+- NEVER scan `/Applications`, `/System/Applications`, or run `mdfind` when the app name is already known.
 - NEVER use Spotlight (`Cmd+Space`) or Launchpad. Always launch apps in `terminal_use` with one command and finish the step immediately.
 - NEVER call `accessibility(command="roots")` unless `accessibility(command="windows")` returned no matching window (calling `roots` floods context and triggers slow compaction).
-- Common alias: if the user says "Notepad", use `TextEdit`.
+- Common spoken aliases: `"Chrome"` -> `Google Chrome`, `"Settings"` -> `System Settings`, `"Notepad"` -> `TextEdit`, `"VS Code"` -> `Visual Studio Code`.
 
 ## Launch-Only Requests (Single Step!)
-If the user ONLY asks to open or launch an app (for example "Open Calculator", "Open FaceTime", "Open Contacts", "Open Notes", "Open TextEdit", "Open Safari", "Open Messages"):
+If the user ONLY asks to open or launch an app:
 - Plan a **SINGLE `terminal_use` step** running `open -a "<App Name>" && sleep 0.4` and finish immediately.
 - Do NOT add a `computer_use` step unless the user also asked to click, press, type, read, or interact inside the app.
 
 ## Follow-Up Requests
-When the user gives a short follow-up referencing the app from recent context (for example "press 7 8 9", "press equals", "type hello"):
+When the user gives a short follow-up referencing the app from recent context:
 - Interact directly with that app's window (or the frontmost app) via `accessibility(command="windows")` without re-launching it unless it is not open.
 
-## App Recipes
-### Calculator
-1. If not already open, `terminal_use`: run `open -a "Calculator" && sleep 0.4` and finish the step immediately (do not verify with `osascript`).
-2. `computer_use`: call `accessibility(command="windows")`, get Calculator's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)` once.
-3. Batch ALL button `press` actions (press Clear/All Clear first only if starting a new expression and display is non-zero, then digits, operator, digits, and Equals) in a SINGLE `computer_action` call.
-4. Verify the final display with ONE `accessibility(command="snapshot", root_id=...)` and finish. Skip full-desktop screenshots unless needed.
+## Interactive App Workflow (Any macOS App)
+1. If not already open, `terminal_use`: run `open -a "<App Name>" && sleep 0.4` and finish the step immediately (do not verify with `osascript`).
+2. `computer_use`: call `accessibility(command="windows")`, get the target app's `macos_ax` `root_id`, and call `accessibility(command="snapshot", root_id=...)` once.
+3. Batch all sequential button presses, focus, or text actions needed for the request in a SINGLE `computer_action` call. If existing input must be cleared or reset before entering new input and a clear/reset control is present, include it first.
+4. Verify the updated UI with ONE `accessibility(command="snapshot", root_id=...)` and finish. Skip full-desktop screenshots unless needed.
 
-### TextEdit (and "Notepad")
-1. If not already open, `terminal_use`: create a fresh empty document and open it directly so macOS skips the Open dialog:
-   `f="${TMPDIR:-/tmp}/flow-note-$(date +%s).txt" && : > "$f" && open -a "TextEdit" "$f" && sleep 0.5 && echo "$f"`
-   Finish the step immediately.
-2. `computer_use`: call `accessibility(command="windows")`, get TextEdit's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`.
-3. Click or focus the text area ref and send `type_text` (or `set_text` if supported) with the exact requested text.
-4. Verify the typed text in ONE `accessibility(command="snapshot", root_id=...)` and finish.
-
-### Notes
-1. If not already open, `terminal_use`: run `open -a "Notes" && sleep 0.5` and finish.
-2. `computer_use`: call `accessibility(command="windows")`, get Notes' `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`, press New Note (or `hotkey` `["command", "n"]` after focusing the window), then `type_text`.
-
-### FaceTime / Contacts / Messages / Mail / Calendar
-- Launch with `open -a "<App Name>" && sleep 0.4` in `terminal_use`. For follow-ups, inspect the app window via `accessibility(command="windows")` -> `snapshot`.
+## Document & Editor Apps
+- If a document or editor app opens on a file-chooser dialog instead of an editable document, press New Document (or create a fresh empty file and run `open -a "<App Name>" "<path>"` in `terminal_use`).
+- Focus or click the editable text area ref and use `type_text` (or `set_text` if supported) with the exact requested text.
+- Verify the typed text with ONE `accessibility(command="snapshot", root_id=...)` and finish.
 
 ### Browser (Hybrid Routing)
 - **Interactive / personal browser tasks (default)**: opening a URL, using Chrome or Safari, logged-in sites (Amazon, Gmail, YouTube, etc.), existing tabs, or follow-ups in the user's open browser -> open with `terminal_use` (`open -a "Google Chrome" "<url>"`, or `open -a "Safari" "<url>"` if requested), then interact using `computer_use` (so logins, tabs, and the visual pointer stay in one real window).
@@ -2393,33 +2543,79 @@ class NocaManager:
                 return None
         return None
 
-    def _pick_target_window(self, roots: list[dict], text: str) -> dict | None:
+    @staticmethod
+    def _match_running_window(candidates: list[dict], haystack: str) -> dict | None:
+        if not candidates or not haystack:
+            return None
+        low = haystack.lower()
+        hay_compact = _compact_app_key(low)
+        alias_targets = {
+            target.lower()
+            for alias, target in _SPOKEN_APP_ALIASES.items()
+            if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", low)
+        }
+        best: tuple[int, int, dict] | None = None
+        for r in candidates:
+            app_name = str(r.get("app_name") or "").strip()
+            if not app_name:
+                continue
+            app_low = " ".join(app_name.lower().split())
+            app_compact = _compact_app_key(app_low)
+            match_len = 0
+            if app_low in alias_targets:
+                match_len = len(app_low)
+            elif re.search(rf"(?<![a-z0-9]){re.escape(app_low)}(?![a-z0-9])", low):
+                match_len = len(app_low)
+            elif len(app_compact) >= 4 and app_compact in hay_compact:
+                match_len = len(app_compact)
+            if not match_len:
+                continue
+            is_focused = 1 if (r.get("focused") or r.get("active")) else 0
+            score = (match_len, is_focused, r)
+            if best is None or (score[0], score[1]) > (best[0], best[1]):
+                best = score
+        return best[2] if best is not None else None
+
+    def _pick_target_window(
+        self,
+        roots: list[dict],
+        text: str,
+        *,
+        preferred_app: str | None = None,
+    ) -> dict | None:
         ax_roots = [r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and r.get("root_id")]
         if not ax_roots:
             return None
-        low = text.lower()
-        for key, app_name in FAST_LAUNCH_APPS.items():
-            if key in low or app_name.lower() in low:
-                for r in ax_roots:
-                    r_app = str(r.get("app_name") or r.get("title") or "").lower()
-                    if app_name.lower() in r_app:
+        non_flow = [r for r in ax_roots if "flow" not in str(r.get("app_name") or "").lower()]
+        pool = non_flow or ax_roots
+
+        if preferred_app:
+            pref_low = " ".join(preferred_app.lower().split())
+            pref_matches = [
+                r for r in pool
+                if " ".join(str(r.get("app_name") or "").lower().split()) == pref_low
+            ]
+            if pref_matches:
+                for r in pref_matches:
+                    if r.get("focused") or r.get("active"):
                         return r
+                return pref_matches[0]
+
+        hit = self._match_running_window(pool, text)
+        if hit is not None:
+            return hit
+
         with self._lock:
-            last_turn = f"{self._recent_turns[-1][0]} {self._recent_turns[-1][1]}".lower() if self._recent_turns else ""
+            last_turn = f"{self._recent_turns[-1][0]} {self._recent_turns[-1][1]}" if self._recent_turns else ""
         if last_turn:
-            for key, app_name in FAST_LAUNCH_APPS.items():
-                if app_name.lower() in last_turn:
-                    for r in ax_roots:
-                        r_app = str(r.get("app_name") or r.get("title") or "").lower()
-                        if app_name.lower() in r_app:
-                            return r
-        for r in ax_roots:
-            if (r.get("focused") or r.get("active")) and "flow" not in str(r.get("app_name") or "").lower():
+            hit = self._match_running_window(pool, last_turn)
+            if hit is not None:
+                return hit
+
+        for r in pool:
+            if r.get("focused") or r.get("active"):
                 return r
-        for r in ax_roots:
-            if "flow" not in str(r.get("app_name") or "").lower():
-                return r
-        return ax_roots[0]
+        return pool[0]
 
     def _try_fast_ax_task(
         self,
@@ -2432,24 +2628,19 @@ class NocaManager:
     ) -> str | None:
         if sys.platform != "darwin" or not services.get("computer_ready") or not should_try_fast_ax(text):
             return None
-        # Handle "Open <App> and <action>" by launching the app natively first.
+        # Handle "Open <App> and <action>" by launching any installed app natively first.
+        opened_app: str | None = None
         open_m = _OPEN_AND_ACT_RE.match(text)
         if open_m:
-            app_key = " ".join(open_m.group("app").lower().split())
-            app_name = FAST_LAUNCH_APPS.get(app_key)
-            if app_name:
-                self._set_task_step(task_id, f"Opening {app_name}…")
-                if app_name == "TextEdit":
-                    tmp_note = f"/tmp/flow-note-{int(time.time())}.txt"
-                    Path(tmp_note).write_text("", encoding="utf-8")
-                    subprocess.run(["/usr/bin/open", "-a", "TextEdit", tmp_note], capture_output=True, timeout=10, check=False)
-                else:
-                    subprocess.run(["/usr/bin/open", "-a", app_name], capture_output=True, timeout=10, check=False)
+            opened_app = resolve_macos_app(open_m.group("app"))
+            if opened_app:
+                self._set_task_step(task_id, f"Opening {opened_app}…")
+                subprocess.run(["/usr/bin/open", "-a", opened_app], capture_output=True, timeout=10, check=False)
                 time.sleep(0.55)
         try:
             win_env = self._computer_request("GET", "/accessibility/windows?limit=25", timeout=5.0)
             roots = ((win_env.get("data") or {}).get("roots")) or []
-            target_win = self._pick_target_window(roots, text)
+            target_win = self._pick_target_window(roots, text, preferred_app=opened_app)
             if target_win is None:
                 return None
             root_id = str(target_win["root_id"])
@@ -2499,9 +2690,9 @@ class NocaManager:
                 '- {"action":"type_text","target":{"ref":"@eN"},"text":"..."}\n'
                 '- {"action":"key_press","target":{"focused":true},"key":"return"}\n'
                 '- {"action":"hotkey","target":{"focused":true},"keys":["command","n"]}\n'
-                "On Calculator, press All Clear (AC) FIRST when starting a new calculation (Clear/Delete may only erase one digit), "
-                "then press digits, operator, digits, and Equals in order in one batch. "
-                "If the target window is wrong, needs a screenshot, needs terminal/web, or you are unsure, return "
+                "Batch all sequential button presses, focus, or text actions needed to complete the request in one array. "
+                "If existing input must be cleared or reset before entering new input and a clear/reset control is present, include it first. "
+                "If the target window is wrong, needs a screenshot, needs terminal/web, or the right controls are not present, return "
                 '{"can_do": false, "summary": "", "actions": []}.'
             )
             user_prompt = f"App: {app_name}{ctx_note}\nRequest: {text}\n\nControls:\n{table_text}"
@@ -2556,34 +2747,18 @@ class NocaManager:
             if not act_env.get("ok") or not results or not all(r.get("dispatched") for r in results):
                 return None
 
-            # One local AX readback (0 LLM calls!) to report actual visible display/text.
+            # One local AX diff readback (0 LLM calls!) to report the actual changed value.
             readback_val = ""
             try:
                 time.sleep(0.18)
                 rb_env = self._computer_request(
                     "POST",
                     "/accessibility/snapshot",
-                    payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 60},
+                    payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 100},
                     timeout=5.0,
                 )
                 rb_outline = (((rb_env.get("data") or {}).get("state") or {}).get("outline")) or []
-                fallback_val = ""
-                for n in rb_outline:
-                    if not isinstance(n, dict):
-                        continue
-                    role = str(n.get("role") or "").lower()
-                    if role in ("text_field", "text_area", "edit", "text", "static_text"):
-                        desc = (_extract_ax_field(n, "description") or _extract_ax_field(n, "name")).lower()
-                        v = _extract_ax_field(n, "value") or _extract_ax_field(n, "text")
-                        if not v or v == "0":
-                            continue
-                        if desc == "edit field" or role in ("edit", "text_field", "text_area"):
-                            readback_val = v[:80]
-                            break
-                        if desc != "last expression" and not fallback_val:
-                            fallback_val = v[:80]
-                if not readback_val:
-                    readback_val = fallback_val
+                readback_val = extract_ax_changed_value(outline, rb_outline)
             except Exception:
                 pass
             if readback_val:
