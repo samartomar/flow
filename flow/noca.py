@@ -821,7 +821,7 @@ _install_ax_compaction_shim()
 
 _MACOS_DESKTOP_SKILL = """---
 name: macos-desktop
-description: ALWAYS launch macOS apps (Calculator, FaceTime, Contacts, Notes, TextEdit, Messages, Safari, Chrome, etc.) using a single terminal_use step (`open -a "App Name"`), NEVER computer_use. For launch-only requests, plan only that one terminal_use step. Use computer_use only after launch (or for follow-ups) to click, press, or type inside the app.
+description: ALWAYS launch macOS apps (Calculator, FaceTime, Contacts, Notes, TextEdit, Messages, Safari, Chrome, etc.) using a single terminal_use step (`open -a "App Name"`), NEVER computer_use. For launch-only requests, plan only that one terminal_use step. For interactive browser tasks (opening a URL, Chrome/Safari, logged-in sites, shopping, tabs, or continuing in the user's open browser), use terminal_use (`open -a "Google Chrome" "<url>"` or Safari if asked) + computer_use. Use browser_use ONLY for multi-search background research, reading, or comparing multiple public web pages.
 kind: planning
 profiles: [terminal_use, computer_use, browser_use]
 ---
@@ -863,9 +863,9 @@ When the user gives a short follow-up referencing the app from recent context (f
 ### FaceTime / Contacts / Messages / Mail / Calendar
 - Launch with `open -a "<App Name>" && sleep 0.4` in `terminal_use`. For follow-ups, inspect the app window via `accessibility(command="windows")` -> `snapshot`.
 
-### Browser (Chrome / Safari / web)
-- Prefer `browser_use` for web navigation, reading, and form filling.
-- If asked explicitly to open a URL in a desktop browser, run `open -a "Google Chrome" "<url>"` or `open -a "Safari" "<url>"` in `terminal_use`.
+### Browser (Hybrid Routing)
+- **Interactive / personal browser tasks (default)**: opening a URL, using Chrome or Safari, logged-in sites (Amazon, Gmail, YouTube, etc.), existing tabs, or follow-ups in the user's open browser -> open with `terminal_use` (`open -a "Google Chrome" "<url>"`, or `open -a "Safari" "<url>"` if requested), then interact using `computer_use` (so logins, tabs, and the visual pointer stay in one real window).
+- **Multi-search / background research**: when asked to run multiple web searches, gather facts, or read/compare several public pages without needing the user's logins or open tabs -> use `browser_use` for faster DOM navigation.
 """
 
 

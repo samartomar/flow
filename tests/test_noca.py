@@ -321,7 +321,9 @@ class NocaCoreTest(unittest.TestCase):
             self.assertIn("Follow-Up Requests", text)
             self.assertIn("FaceTime", text)
             self.assertIn("Contacts", text)
-            self.assertIn("### Browser", text)
+            self.assertIn("### Browser (Hybrid Routing)", text)
+            self.assertIn("logged-in sites", text)
+            self.assertIn("Multi-search / background research", text)
             self.assertIn("open -a", text)
 
             win_dir = noca.write_skills(Path(tmp) / "win-skills", platform_name="win32")
