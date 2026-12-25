@@ -237,7 +237,7 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
   border-top: 1px solid var(--line);
   background: var(--canvas);
 }
-.noca-callout strong { display: block; color: var(--ink); font: 500 13px/18px var(--font-ui); }
+.noca-callout strong { display: block; color: var(--ink); font: 500 14px/20px var(--font-ui); }
 .noca-callout.warn { border-left: 3px solid var(--accent-warn, #d97706); }
 
 .noca-panel {
@@ -285,7 +285,7 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
   border-radius: 7px;
   background: transparent;
   color: var(--ink-2);
-  font: 500 12.5px/16px var(--font-ui);
+  font: 500 12px/16px var(--font-ui);
   white-space: nowrap;
   cursor: pointer;
 }
