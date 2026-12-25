@@ -4704,7 +4704,11 @@ class CompactPill(tk.Tk):
         if self._send_styled():
             self._hold_words = ""
             return
-        text = self.session.send(dictate=True, keep_listening=keep_listening)
+        text = (
+            self.session.send(dictate=True, keep_listening=True)
+            if keep_listening
+            else self.session.send(dictate=True)
+        )
         self._hold_words = ""
         if text:
             # The final decode can arrive after Stop has lowered _handsfree.
