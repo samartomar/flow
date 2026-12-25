@@ -502,6 +502,7 @@ class Profile:
         #: Flow; the local controller bearer token lives only in ~/.flow/noca/creds/.
         self.noca_enabled: bool = False
         self.noca_auto_approve: bool = False
+        self.noca_approval_mode: str = ""
         self.noca_talkback: bool = False
         self.noca_continuous: bool = False
         self.noca_debug_log: bool = False
@@ -1046,6 +1047,8 @@ class Profile:
             self.voice_id_threshold = max(0.45, min(0.85, float(raw_vid_t)))
             self.noca_enabled = take("noca_enabled", _flag, False)
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
+            raw_am = take("noca_approval_mode", _text, "")
+            self.noca_approval_mode = raw_am if raw_am in ("sensitive", "always", "auto") else ""
             self.noca_talkback = take("noca_talkback", _flag, False)
             self.noca_continuous = take("noca_continuous", _flag, False)
             self.noca_debug_log = take("noca_debug_log", _flag, False)
@@ -1123,6 +1126,7 @@ class Profile:
             "voice_id_threshold": round(self.voice_id_threshold, 2),
             "noca_enabled": self.noca_enabled,
             "noca_auto_approve": self.noca_auto_approve,
+            "noca_approval_mode": self.noca_approval_mode,
             "noca_talkback": self.noca_talkback,
             "noca_continuous": self.noca_continuous,
             "noca_debug_log": self.noca_debug_log,

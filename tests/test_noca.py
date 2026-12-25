@@ -735,7 +735,11 @@ const html = registered.agent.render({{
   }},
 }}, {{HERE: 'this Mac', icon: () => '', C: {{text: '#fff', soft: '#999'}}, current: () => 'settings', api: () => Promise.resolve({{}})}});
 if (!html.includes('Desktop control (NOCA)')) throw new Error('missing card heading');
-if (!html.includes('Auto-approve actions')) throw new Error('missing auto-approve switch');
+if (!html.includes('Action approval')) throw new Error('missing approval policy');
+if (!html.includes('Sensitive only')) throw new Error('missing sensitive tier');
+if (!html.includes('Every step')) throw new Error('missing always tier');
+if (!html.includes('Test model')) throw new Error('missing test model button');
+if (!html.includes('ChatGPT (Codex)')) throw new Error('missing codex preset');
 if (!html.includes('Continuous voice')) throw new Error('missing continuous voice switch');
 if (!html.includes('Voice feedback')) throw new Error('missing voice feedback switch');
 if (!html.includes('noca-model-select')) throw new Error('missing model selector');

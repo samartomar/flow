@@ -229,6 +229,7 @@
   let projectQuery = "";
   let nocaTimer = 0, nocaData = null, nocaReq = 0;
   let nocaModelFilter = "", nocaModelChip = "all", nocaCustomOpen = false;
+  let nocaTesting = false, nocaTestResult = null;
 
   function renderNocaModelOptions(n) {
     const m = n.model;
@@ -316,6 +317,7 @@
     const m = n.model;
     const presets = Array.isArray(n.providers) && n.providers.length ? n.providers : [
       {id: "local", label: "Local (Auto)", endpoint: ""},
+      {id: "codex", label: "ChatGPT (Codex)", endpoint: "codex://local"},
       {id: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1"},
       {id: "openai", label: "OpenAI", endpoint: "https://api.openai.com/v1"},
       {id: "groq", label: "Groq", endpoint: "https://api.groq.com/openai/v1"},
@@ -354,10 +356,21 @@
       `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button>` +
       `</div></details>`;
 
+    const testRes = n.model_test || nocaTestResult;
+    const testBadge = nocaTesting
+      ? `<span class="noca-badge">Testing vision…</span>`
+      : testRes
+        ? (testRes.ok && testRes.vision_ok
+          ? `<span class="noca-badge ok">Vision OK · ${Number(testRes.latency_ms) || 0} ms</span>`
+          : `<span class="noca-badge noca-err-badge">${esc(testRes.error || "Vision check failed")}</span>`)
+        : "";
     html += `<div class="noca-panel">` +
       `<div class="noca-panel-head">` +
-      `<div class="noca-panel-title"><strong>AI Model</strong><span class="noca-active-meta">${activeMeta}</span></div>` +
+      `<div class="noca-panel-title"><strong>AI Model</strong><span class="noca-active-meta">${activeMeta}</span>${testBadge}</div>` +
+      `<span class="noca-actions">` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-test-model"${nocaTesting ? " disabled" : ""}>${nocaTesting ? "Testing…" : "Test model"}</button>` +
       `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button>` +
+      `</span>` +
       `</div>` +
       segmented +
       keyBox +
@@ -377,7 +390,25 @@
       on: data.privacy_shield?.enabled !== false,
       action: "privacy-shield-toggle",
     });
-    html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
+    const approvalMode = n.approval_mode || (n.auto_approve ? "auto" : "always");
+    const amBtn = (id, label) => `<button type="button" class="noca-seg-btn${approvalMode === id ? " on" : ""}" role="radio" aria-checked="${approvalMode === id}" data-act="noca-approval-mode" data-mode="${id}">${label}</button>`;
+    const approvalBar = `<div class="noca-approval-row">` +
+      `<div><span class="settings-name">Action approval</span><span class="settings-detail">Sensitive asks before send, pay, delete, or submit.</span></div>` +
+      `<div class="noca-segmented noca-approval-seg" role="radiogroup" aria-label="Action approval mode">` +
+      `${amBtn("sensitive", "Sensitive only")}${amBtn("always", "Every step")}${amBtn("auto", "Auto")}` +
+      `</div></div>`;
+    const locked = n.locked_window;
+    const lockRow = `<div class="settings-value-row">` +
+      `<span class="settings-name">Window lock</span>` +
+      `<span class="settings-value">${locked
+        ? `Locked to ${esc(locked.app_name || "active window")}`
+        : `All windows · Say “use this window” to restrict`}</span>` +
+      (locked
+        ? `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="unlock_window">Unlock</button>`
+        : `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="lock_window">Lock active</button>`) +
+      `</div>`;
+    html += approvalBar;
+    html += lockRow;
     html += toggleRow("Continuous voice", "Auto-send after a pause, answer prompts by voice, and stay ready for your next task.", "continuous", n.continuous);
     html += toggleRow("Voice feedback", "Speak questions, approval prompts, and finished results aloud.", "talkback", n.talkback);
 
@@ -402,7 +433,7 @@
 
   const agent = {
     title: "Agents & Models",
-    leave() { currentSection = ""; clearTimeout(poll); clearTimeout(nocaTimer); poll=0; nocaTimer=0; generation++; nocaReq++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; nocaModelFilter = ""; nocaModelChip = "all"; nocaCustomOpen = false; },
+    leave() { currentSection = ""; clearTimeout(poll); clearTimeout(nocaTimer); poll=0; nocaTimer=0; generation++; nocaReq++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; nocaModelFilter = ""; nocaModelChip = "all"; nocaCustomOpen = false; nocaTesting = false; nocaTestResult = null; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -511,6 +542,23 @@
         return nocaAction(c, "set_api_key", {api_key: apiKey}, "Key saved");
       },
       "noca-clear-key": (_el, c) => nocaAction(c, "clear_api_key", {}, "Key removed"),
+      "noca-approval-mode": (el, c) => nocaAction(c, "approval_mode", {mode: el.dataset.mode || "sensitive"}, "Saved"),
+      "noca-test-model": async (_el, c) => {
+        if (nocaTesting) return;
+        nocaTesting = true;
+        nocaTestResult = null;
+        c.redraw();
+        try {
+          const result = await c.run(() => c.api("settings/noca", {action: "test_model"}), null, false);
+          if (result && nocaData) {
+            nocaData.noca = result;
+            nocaTestResult = result.model_test || null;
+          }
+        } finally {
+          nocaTesting = false;
+          if (inSettings(c) && currentSection === "agent") c.redraw();
+        }
+      },
       "privacy-shield-toggle": (el, c) => {
         c.run(() => c.api("settings/privacy_shield", {
           on: el.getAttribute("aria-checked") !== "true",
