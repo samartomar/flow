@@ -46,6 +46,7 @@ SOURCE = REPO / "native" / "flow_app.swift"
 #: re-sign and so risk the grants. Flow uses the bundled copy only while its recorded
 #: source hash matches the repo's (`keys_mac.bundled`), and compiles its own otherwise.
 KEYS_SOURCE = REPO / "native" / "flow_keys.swift"
+HUD_SOURCE = REPO / "native" / "flow_noca_hud.swift"
 ICON = REPO / "flow" / "assets" / "flow.ico"
 DEST = Path.home() / "Applications" / "Flow.app"
 CONFIG = Path.home() / ".flow" / "flow-app.json"
@@ -265,6 +266,23 @@ def build(dest: Path, force: bool) -> bool:
             else:
                 print("The key helper did not build into Flow.app; Flow will compile it "
                       "on first launch instead.", file=sys.stderr)
+            hud_bin = app / "Contents" / "MacOS" / "flow-noca-hud"
+            hud = subprocess.run(
+                ["xcrun", "swiftc", "-O", "-warnings-as-errors", "-swift-version", "5",
+                 "-parse-as-library", "-o", str(hud_bin), str(HUD_SOURCE)])
+            if hud.returncode == 0:
+                subprocess.run(
+                    ["codesign", "--force", *sign_args(), "--identifier",
+                     f"{BUNDLE_ID}.noca-hud", str(hud_bin)], check=True)
+                (app / "Contents" / "Resources" / "flow-noca-hud.sha256").write_text(
+                    hashlib.sha256(HUD_SOURCE.read_bytes()).hexdigest() + "\n",
+                    encoding="utf-8")
+                (app / "Contents" / "Resources" / "flow-noca-hud-bin.sha256").write_text(
+                    hashlib.sha256(hud_bin.read_bytes()).hexdigest() + "\n",
+                    encoding="utf-8")
+            else:
+                print("The NOCA HUD helper did not build into Flow.app; Flow will compile it "
+                      "on first use instead.", file=sys.stderr)
             (app / "Contents" / "Info.plist").write_bytes(
                 plistlib.dumps(info_plist(version())))
             icns = make_icns(work)

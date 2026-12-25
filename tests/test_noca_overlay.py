@@ -1,0 +1,1148 @@
+"""Unit tests for NOCA overlay event parsing, per-role config routing, replan steering, takeover, and voice hardening."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from flow import noca, noca_overlay
+from flow.ui_compact import CompactPill, NOCA_PARTIAL_STABLE_SEC, NOCA_SPEAK_TAIL_SEC
+
+
+def _init_tasks_db(db_path: Path, task_id: str, *, status: str = "running", plan: dict | None = None, used: int = 3) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, query TEXT NOT NULL, mode TEXT NOT NULL, "
+        "status TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '[]', used_requests INTEGER NOT NULL DEFAULT 0, "
+        "revision INTEGER NOT NULL DEFAULT 0, final TEXT, owner TEXT)"
+    )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS steps (task_id TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, "
+        "result TEXT NOT NULL, PRIMARY KEY(task_id, id, revision))"
+    )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, "
+        "kind TEXT NOT NULL, payload TEXT NOT NULL)"
+    )
+    con.execute(
+        "INSERT OR REPLACE INTO tasks(id, query, mode, status, plan, used_requests) VALUES(?,?,?,?,?,?)",
+        (task_id, "Open Calculator and compute 789 + 146", "sequential", status, json.dumps(plan or {}), used),
+    )
+    con.commit()
+    con.close()
+
+
+def _append_event(db_path: Path, task_id: str, kind: str, payload: dict) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "INSERT INTO events(task_id, kind, payload) VALUES(?,?,?)",
+        (task_id, kind, json.dumps(payload)),
+    )
+    con.commit()
+    con.close()
+
+
+def _mark_step_completed(db_path: Path, task_id: str, step_id: str, revision: int = 1) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "INSERT OR REPLACE INTO steps(task_id, id, revision, result) VALUES(?,?,?,?)",
+        (task_id, step_id, revision, json.dumps({"status": "completed"})),
+    )
+    con.commit()
+    con.close()
+
+
+class NocaOverlayTrackerTest(unittest.TestCase):
+    def test_checklist_and_ax_ref_batch_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            plan = {
+                "steps": [
+                    {"id": "launch_calculator", "profile": "terminal_use"},
+                    {"id": "enter_expression", "profile": "computer_use"},
+                    {"id": "verify_result", "profile": "computer_use"},
+                ]
+            }
+            _init_tasks_db(db, "t1", status="running", plan=plan, used=4)
+            _mark_step_completed(db, "t1", "launch_calculator", revision=2)
+            _append_event(db, "t1", "progress", {"started_steps": ["enter_expression"]})
+            _append_event(db, "t1", "audit", {
+                "phase": "executor", "step_id": "enter_expression", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-ax",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s-ax-1"},
+                            "outline": [
+                                {
+                                    "ref": "@e1", "role": "window",
+                                    "name": {"status": "present", "value": "Calculator"},
+                                    "bounds": {"x": 0.0, "y": 100.0, "width": 230.0, "height": 400.0},
+                                    "focused": False,
+                                },
+                                {
+                                    "ref": "@e20", "role": "button",
+                                    "name": {"status": "present", "value": "7"},
+                                    "bounds": {"x": 10.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                                    "focused": False,
+                                },
+                                {
+                                    "ref": "@e21", "role": "button",
+                                    "name": {"status": "present", "value": "8"},
+                                    "bounds": {"x": 65.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                                    "focused": False,
+                                },
+                            ],
+                        }
+                    },
+                },
+            })
+            _append_event(db, "t1", "audit", {
+                "phase": "executor", "step_id": "enter_expression", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-act-1",
+                "arguments": {
+                    "state_id": "s-ax-1",
+                    "actions": [
+                        {"action": "press", "target": {"ref": "@e20"}},
+                        {"action": "press", "target": {"ref": "@e21"}},
+                    ],
+                },
+            })
+
+            tracker = noca_overlay.NocaOverlayTracker()
+            snap = tracker.poll(db, "t1")
+            self.assertIsNotNone(snap)
+            self.assertEqual([s["status"] for s in snap["steps"]], ["completed", "active", "pending"])
+            self.assertEqual(snap["steps"][0]["label"], "Launch calculator")
+            self.assertEqual(len(snap["actions"]), 1)
+            cue = snap["actions"][0]
+            self.assertEqual(cue["kind"], "press")
+            self.assertEqual(cue["x"], 35.0)
+            self.assertEqual(cue["y"], 220.0)
+            self.assertEqual(cue["rect"], [10.0, 200.0, 50.0, 40.0])
+            self.assertEqual(cue["label"], 'Press "7"')
+            self.assertEqual(len(cue["sequence"]), 2)
+            self.assertEqual(cue["sequence"][1]["x"], 90.0)
+
+            # Second poll with no new events returns empty actions list (incremental cursor).
+            snap2 = tracker.poll(db, "t1")
+            self.assertEqual(snap2["actions"], [])
+
+    def test_visual_grid_transform_region_focused_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t2", status="running", used=2)
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer", "call_id": "c-shot",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s-vis-1"},
+                            "geometry": {
+                                "image_width_px": 2000,
+                                "image_height_px": 1000,
+                                "display_scale": 2.0,
+                                "capture_to_desktop_transform": {
+                                    "a": 0.5, "b": 0.0, "c": 0.0, "d": 0.5, "tx": 0.0, "ty": 0.0,
+                                },
+                            },
+                        }
+                    },
+                },
+            })
+            # 1) capture_px point on 0..1000 grid -> (1000, 500) px -> (500, 250) desktop
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-pt",
+                "arguments": {
+                    "state_id": "s-vis-1",
+                    "actions": [{"action": "click", "target": {"point": {"space": "capture_px", "x": 500, "y": 500}}}],
+                },
+            })
+            # 2) region target
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-reg",
+                "arguments": {
+                    "state_id": "s-vis-1",
+                    "actions": [{"action": "click", "target": {"region": {
+                        "space": "desktop_px", "x": 100, "y": 200, "width": 80, "height": 40, "anchor": "center",
+                    }}}],
+                },
+            })
+            # 3) window bounds + focused typing
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "roots": [{
+                            "root_id": "r1", "focused": True, "active": True,
+                            "bounds": {"x": 200.0, "y": 100.0, "width": 400.0, "height": 300.0},
+                        }]
+                    },
+                },
+            })
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-type",
+                "arguments": {
+                    "state_id": "s-ax-missing",
+                    "actions": [{"action": "type_text", "target": {"focused": True}, "text": "Hello"}],
+                },
+            })
+            # 4) tool_finished fallback with desktop_coordinates when tool_started wasn't emitted
+            _append_event(db, "t2", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer_action", "call_id": "c-fb",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "results": [{
+                            "action": "click",
+                            "execution": {"desktop_coordinates": {"x": 321, "y": 654}},
+                        }]
+                    },
+                },
+            })
+
+            snap = noca_overlay.NocaOverlayTracker().poll(db, "t2")
+            self.assertEqual(len(snap["actions"]), 5)
+            pt_cue, reg_cue, win_move_cue, type_cue, fb_cue = snap["actions"]
+            self.assertEqual(win_move_cue["kind"], "move")
+            self.assertEqual((pt_cue["x"], pt_cue["y"]), (500.0, 250.0))
+            self.assertEqual((reg_cue["x"], reg_cue["y"]), (140.0, 220.0))
+            self.assertEqual(reg_cue["rect"], [100.0, 200.0, 80.0, 40.0])
+            self.assertEqual(type_cue["label"], 'Type "Hello"')
+            self.assertEqual((type_cue["x"], type_cue["y"]), (400.0, 250.0))
+            self.assertEqual((fb_cue["x"], fb_cue["y"]), (321.0, 654.0))
+
+
+class NocaRoleConfigTest(unittest.TestCase):
+    def test_resolve_role_models_routes_separate_fast_model_only(self):
+        splash_vision = {
+            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": True,
+            "source": "splash",
+            "reasoning_efforts": ["low", "medium", "high"],
+        }
+        same_splash_small = {
+            "id": "spark-x2.6-4b",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 65536,
+            "vision": False,
+            "source": "splash",
+        }
+        ollama_small = {
+            "id": "qwen3-4b:q4_k",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "context_window": 32768,
+            "vision": False,
+            "source": "ollama",
+        }
+
+        # Guardrail: same Splash broker port MUST NOT split roles (prevents model eviction!).
+        same_port_routes = noca.resolve_role_models(splash_vision, [splash_vision, same_splash_small])
+        self.assertEqual(set(m["id"] for m in same_port_routes.values()), {splash_vision["id"]})
+
+        # Distinct endpoint fast model IS routed to planner / terminal_use / browser_use.
+        split_routes = noca.resolve_role_models(splash_vision, [splash_vision, same_splash_small, ollama_small])
+        self.assertEqual(split_routes["computer_use"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["vision"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["default"]["id"], splash_vision["id"])
+        self.assertEqual(split_routes["planner"]["id"], ollama_small["id"])
+        self.assertEqual(split_routes["terminal_use"]["id"], ollama_small["id"])
+        self.assertEqual(split_routes["browser_use"]["id"], ollama_small["id"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ca = root / "ca.pem"
+            ca.write_text("ca", encoding="utf-8")
+            cfg = root / "agent.toml"
+            noca.write_agent_config(cfg, root / "state", ca, splash_vision, role_models=split_routes)
+            body = cfg.read_text(encoding="utf-8")
+            self.assertIn('[models.terminal_use]\nmodel = "qwen3-4b:q4_k"', body)
+            self.assertIn('[models.computer_use]\nmodel = "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K"', body)
+            self.assertIn("stream = true", body)
+            self.assertIn("request_timeout_seconds = 180", body)
+            self.assertIn("context_compaction_tokens = 91422", body)
+
+
+class NocaReplanAndVoiceTest(unittest.TestCase):
+    def test_replan_task_retries_invalid_state_and_resumes_awaiting_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "creds").mkdir(parents=True)
+            (root / "creds" / "service-auth-token").write_text("tok\n", encoding="utf-8")
+            mgr = noca.NocaManager(root=root)
+            mgr._task = {
+                "task_id": "flow-steer1",
+                "query": "open calculator",
+                "status": "awaiting_input",
+                "auto_approve_run": True,
+                "pending_request": {"id": "req-1"},
+                "revision": 1,
+            }
+            calls = []
+            resumed = threading.Event()
+
+            def fake_ctrl(args, _token, timeout=15.0):
+                calls.append(args)
+                if len(calls) == 1:
+                    return {"ok": False, "error": {"code": "invalid_control_state", "message": "planning"}}
+                return {"ok": True, "data": {}}
+
+            def fake_spawn(task_id, args, *, auto_approve_run):
+                calls.append(("spawn", task_id, args, auto_approve_run))
+                resumed.set()
+
+            with (
+                mock.patch.object(mgr, "_run_control_cli", side_effect=fake_ctrl),
+                mock.patch.object(mgr, "_spawn_loop", side_effect=fake_spawn),
+                mock.patch.object(noca.time, "sleep", return_value=None),
+            ):
+                mgr.replan_task("Use Notes instead")
+                self.assertTrue(resumed.wait(timeout=2.0))
+
+            self.assertEqual(calls[0][:4], ["replan", "--task-id", "flow-steer1", "--message"])
+            self.assertEqual(calls[1], ["replan", "--task-id", "flow-steer1", "--message", "Use Notes instead"])
+            self.assertEqual(calls[2], ("spawn", "flow-steer1", ["resume", "--task-id", "flow-steer1"], True))
+
+    def test_spoken_feedback_and_echo_suppression(self):
+        self.assertEqual(
+            noca.format_spoken_feedback("step", "launch_calculator_app_and_focus_window_now_please"),
+            "launch_calculator_app_and_focus_window_now_please",
+        )
+        self.assertEqual(
+            noca.format_spoken_feedback("step", "one two three four five six seven eight nine ten"),
+            "one two three four five six seven eight",
+        )
+        self.assertEqual(
+            noca.format_spoken_feedback("result", "Opened `/Users/samar/tmp/note.txt` and **typed** Hello. Everything verified."),
+            "Opened note.txt and typed Hello. Everything verified.",
+        )
+        self.assertTrue(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 0.5))
+        self.assertFalse(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 4.0))
+        self.assertFalse(noca.is_tts_echo("stop", "Say approve, approve all, deny, or stop.", 0.4))
+        self.assertFalse(noca.is_tts_echo("open calculator", "Task completed.", 0.3))
+        self.assertGreaterEqual(NOCA_SPEAK_TAIL_SEC, 0.5)
+
+    def test_draft_stability_fallback_and_escape_takeover_and_steer(self):
+        # 1) Path 3: final draft settled under room noise while gate stays open -> auto-sends.
+        sent = []
+        pill = SimpleNamespace(
+            _noca_capture="task",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _press_talking=True,
+            _send_pending=False,
+            _hold_words="",
+            _draft_at_hold="",
+            _noca_last_draft_rev=1,
+            _noca_listen_since=time.monotonic(),
+            _noca_draft_changed_at=time.monotonic() - (NOCA_PARTIAL_STABLE_SEC + 0.1),
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            session=SimpleNamespace(
+                speaking=False,
+                busy=True,
+                draft=SimpleNamespace(revision=1, text="open textedit"),
+                gate=SimpleNamespace(speaking=True),
+                worker=SimpleNamespace(results_waiting=False),
+            ),
+            _finish_noca_continuous_capture=lambda send: sent.append(send),
+        )
+        CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(sent, [True])
+
+        # 2) Escape aborts active NOCA task even when mic is NOT capturing.
+        events = []
+        mgr = SimpleNamespace(
+            snapshot=lambda: {"busy": True},
+            stop_task=lambda: events.append("stop_task"),
+        )
+        esc_pill = SimpleNamespace(
+            transform_job=None,
+            _dictation_target=None,
+            _clear_landing=lambda: None,
+            _press_talking=False,
+            _click_utterance=False,
+            _noca_continuous_active=False,
+            _noca_manager=lambda: mgr,
+            _stop_noca_continuous=lambda msg="": events.append(("stop_cont", msg)),
+            _hide_noca_overlay=lambda: events.append("hide_overlay"),
+            _sync_noca_card=lambda force=False: events.append(("sync", force)),
+            _close_panel=lambda: events.append("close_panel"),
+        )
+        CompactPill._cancel(esc_pill)
+        self.assertEqual(events, [("stop_cont", "NOCA stopped"), "stop_task", "hide_overlay", ("sync", False)])
+
+        # 3) Steer voice utterance calls mgr.replan_task instead of start_task.
+        steer_calls = []
+        steer_mgr = SimpleNamespace(
+            talkback=True,
+            replan_task=lambda msg: steer_calls.append(("replan", msg)),
+            stop_task=lambda: steer_calls.append("stop"),
+            snapshot=lambda: {"busy": True},
+        )
+        steer_pill = SimpleNamespace(
+            _send_pending=True,
+            _ask_pending=False,
+            _send_since=None,
+            _click_window=None,
+            _handsfree_tail=False,
+            _noca_capture="steer",
+            _noca_reply_request_id="",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _noca_last_spoken="",
+            _noca_speak_ended_at=0.0,
+            _noca_was_speaking=False,
+            _noca_notice="",
+            panel_flows=True,
+            session=SimpleNamespace(
+                busy=False,
+                worker=SimpleNamespace(results_waiting=False),
+                speaker=SimpleNamespace(say=lambda t: steer_calls.append(("say", t))),
+            ),
+            _take_noca_utterance=lambda: "use notes instead",
+            _restore_click_mode=lambda: None,
+            _noca_manager=lambda: steer_mgr,
+            _sync_noca_card=lambda force=False: None,
+            _stop_noca_continuous=lambda msg="": steer_calls.append(("stop_cont", msg)),
+            _hide_noca_overlay=lambda: steer_calls.append("hide"),
+        )
+        CompactPill._pump_send(steer_pill)
+        self.assertEqual(steer_calls, [("replan", "use notes instead"), ("say", "Redirecting task.")])
+
+    def test_fast_text_regex_and_same_base_url_guardrail(self):
+        splash_vision = {
+            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": True,
+            "source": "custom",  # reproduces Samar's live profile.noca_endpoint bug!
+        }
+        qwen_4bit = {
+            "id": "ukisai/Swift-Qwen4-35B-A3B-MLX-4bit",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": False,
+            "source": "custom",
+        }
+        spark_same_port = {
+            "id": "spark-x2.6-4b",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 65536,
+            "vision": False,
+            "source": "custom",
+        }
+        qwen_4bit_other_port = {**qwen_4bit, "base_url": "http://127.0.0.1:11434/v1"}
+
+        self.assertFalse(noca._is_fast_text_model(qwen_4bit))
+        self.assertTrue(noca._is_fast_text_model(spark_same_port))
+        # Must NEVER split across same base_url even when source="custom".
+        same_port = noca.resolve_role_models(splash_vision, [splash_vision, qwen_4bit, spark_same_port])
+        self.assertEqual({m["id"] for m in same_port.values()}, {splash_vision["id"]})
+        # Even on another port, MLX-4bit is NOT mistaken for a 4B small model.
+        other_port = noca.resolve_role_models(splash_vision, [splash_vision, qwen_4bit_other_port])
+        self.assertEqual({m["id"] for m in other_port.values()}, {splash_vision["id"]})
+
+    def test_native_hud_suppresses_bottom_pill_card_except_notices_and_approvals(self):
+        closed = []
+        drawn = []
+
+        def run_sync(*, task=None, notice=""):
+            mgr = SimpleNamespace(
+                snapshot=lambda: {"revision": 2, "task": task},
+                talkback=False,
+            )
+            pill = SimpleNamespace(
+                _noca_manager=lambda: mgr,
+                _noca_revision=-1,
+                _noca_notice=notice,
+                _panel_mode="noca-task",
+                _panel_open=True,
+                _card_title="",
+                _panel_heard="",
+                _panel_result="",
+                _speak_noca_event=lambda *_a: None,
+                _uses_native_noca_hud=lambda: True,
+                _close_panel=lambda: closed.append(True),
+                _sync_shell=lambda: None,
+                _draw=lambda: drawn.append(True),
+            )
+            CompactPill._sync_noca_card(pill, force=True)
+            return pill
+
+        # Running -> suppressed (closes panel, no redundant bottom card)
+        run_sync(task={"task_id": "t1", "status": "running", "query": "Open Calculator", "step_label": "Launching"})
+        self.assertEqual(len(closed), 1)
+
+        # Succeeded -> suppressed
+        run_sync(task={"task_id": "t1", "status": "succeeded", "query": "Open Calculator", "conclusion": "Done."})
+        self.assertEqual(len(closed), 2)
+
+        # Awaiting input -> STILL opens approval/question card
+        p_wait = run_sync(task={
+            "task_id": "t1", "status": "awaiting_input", "query": "Send email",
+            "pending_request": {"id": "r1", "kind": "approval", "title": "Approve click", "detail": "Click Send"},
+        })
+        self.assertEqual(len(closed), 2)
+        self.assertEqual(p_wait._card_title, "Approve click")
+
+        # Notice (e.g. Install NOCA) -> STILL opens card
+        p_notice = run_sync(task=None, notice="Install NOCA first.")
+        self.assertEqual(len(closed), 2)
+        self.assertEqual(p_notice._panel_result, "Install NOCA first.")
+
+    def test_debug_log_writes_and_rotates_only_when_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=False, noca_talkback=False,
+                noca_continuous=False, noca_debug_log=False,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            mgr.log_event("voice_commit", text="should not be written")
+            self.assertFalse(mgr.debug_log_path.exists())
+
+            mgr.configure(debug_log=True)
+            self.assertTrue(mgr.debug_log_path.is_file())
+            mgr.log_event("voice_commit", kind_detail="task", text="open calculator")
+            lines = mgr.debug_log_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertGreaterEqual(len(lines), 2)
+            last = json.loads(lines[-1])
+            self.assertEqual(last["kind"], "voice_commit")
+            self.assertEqual(last["text"], "open calculator")
+
+            # Verify rotation past DEBUG_LOG_MAX_BYTES
+            with mock.patch.object(noca, "DEBUG_LOG_MAX_BYTES", 50):
+                mgr.log_event("hud_takeover", reason="escape")
+            self.assertTrue(mgr.debug_log_path.with_name("flow-noca.jsonl.1").is_file())
+
+    def test_real_log_noca_accepts_kind_kwarg_and_dispatches_start_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=False, noca_talkback=False,
+                noca_continuous=True, noca_debug_log=True,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            started = []
+            mgr.start_task = lambda text, **kw: started.append((text, kw))
+            pill = SimpleNamespace(
+                _send_pending=True,
+                _ask_pending=False,
+                _send_since=None,
+                _click_window=None,
+                _handsfree_tail=False,
+                _noca_capture="task",
+                _noca_reply_request_id="",
+                _noca_continuous_capture=True,
+                _noca_continuous_active=True,
+                _noca_last_spoken="",
+                _noca_speak_ended_at=0.0,
+                _noca_notice="",
+                panel_flows=False,
+                session=SimpleNamespace(busy=False, worker=SimpleNamespace(results_waiting=False)),
+                _take_noca_utterance=lambda: "open calculator",
+                _restore_click_mode=lambda: None,
+                _noca_manager=lambda: mgr,
+                _sync_noca_card=lambda force=False: None,
+                _sync_noca_overlay=lambda *_a, **_kw: None,
+                _stop_noca_continuous=lambda *_a: None,
+                _hide_noca_overlay=lambda: None,
+                _say=lambda *_a: None,
+            )
+            # Bind the REAL CompactPill._log_noca (regression for TypeError on `kind`).
+            pill._log_noca = lambda event, /, **fields: CompactPill._log_noca(pill, event, **fields)
+            CompactPill._pump_send(pill)
+            self.assertEqual(started, [("open calculator", {"include_context": True})])
+            log_lines = [json.loads(ln) for ln in mgr.debug_log_path.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(ln.get("kind") == "voice_commit" and ln.get("capture_kind") == "task" for ln in log_lines))
+
+    def test_fatal_failure_shows_failed_hud_and_stop_hides_listening_hud(self):
+        states = []
+        hidden = []
+        fake_overlay = SimpleNamespace(
+            update_state=lambda **kw: states.append(kw),
+            hide=lambda: hidden.append(True),
+        )
+        mgr = SimpleNamespace(snapshot=lambda: {"busy": False}, clear_recent_turns=lambda: None)
+        pill = SimpleNamespace(
+            _noca_continuous_active=True,
+            _noca_continuous_handled="",
+            _noca_draft_changed_at=None,
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_approval_retries=0,
+            _noca_rearm_after=0.0,
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _hold_words="",
+            armed=False,
+            _press_talking=False,
+            _click_utterance=False,
+            session=SimpleNamespace(capturing=False, _mic_lingering=False, speaker=None),
+            _noca_manager=lambda: mgr,
+            _uses_native_noca_hud=lambda: True,
+            _ensure_noca_overlay=lambda: fake_overlay,
+            _hide_noca_overlay=lambda: hidden.append(True),
+            _noca_pill_frame=lambda: None,
+            _say=lambda *_a: None,
+            _draw=lambda: None,
+        )
+        # Fatal local model error stops continuous mode and displays crimson `failed` HUD.
+        CompactPill._sync_noca_overlay(pill, mgr, {
+            "task_id": "t1",
+            "status": "failed",
+            "error": "No local model server found. Start Splash, Ollama, or LM Studio.",
+        })
+        self.assertFalse(pill._noca_continuous_active)
+        self.assertEqual(states[-1]["status"], "failed")
+        self.assertTrue(states[-1]["summary_is_error"])
+        self.assertFalse(states[-1]["glow"])
+
+        # Stopping continuous voice while idle hides the listening HUD immediately.
+        pill._noca_continuous_active = True
+        CompactPill._stop_noca_continuous(pill)
+        self.assertFalse(pill._noca_continuous_active)
+        self.assertEqual(len(hidden), 1)
+
+
+class NocaSpeedAndCursorTest(unittest.TestCase):
+    def test_match_fast_app_launch_matches_clean_and_rejects_compound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = Path(tmp) / "Applications"
+            apps.mkdir()
+            for name in (
+                "Calculator.app",
+                "FaceTime.app",
+                "Notes.app",
+                "TextEdit.app",
+                "Contacts.app",
+                "Google Chrome.app",
+            ):
+                (apps / name).mkdir()
+            dirs = (apps,)
+            self.assertEqual(noca.match_fast_app_launch("Open Calculator", search_dirs=dirs), "Calculator")
+            self.assertEqual(noca.match_fast_app_launch("please open face time.", search_dirs=dirs), "FaceTime")
+            self.assertEqual(noca.match_fast_app_launch("Launch the Notes app!", search_dirs=dirs), "Notes")
+            self.assertEqual(noca.match_fast_app_launch("switch to notepad", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.match_fast_app_launch("Open Contacts", search_dirs=dirs), "Contacts")
+            # Compound requests must go to full NOCA, never fast-launch!
+            self.assertIsNone(noca.match_fast_app_launch("Open Calculator and press 7 8 9", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Open Notes and write hello", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Open Chrome and go to example.com", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Press 7 8 9", search_dirs=dirs))
+
+    def test_fast_app_launch_succeeds_instantly_and_records_recent_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=True, noca_talkback=False,
+                noca_continuous=True, noca_debug_log=True,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            (root / "controllers").mkdir(parents=True)
+            suffix = ".exe" if noca.sys.platform == "win32" else ""
+            for name in ("computer_controller", "browser_controller", "terminal_controller"):
+                (root / "controllers" / f"{name}{suffix}").write_bytes(b"x")
+            mgr.agent_bin.parent.mkdir(parents=True, exist_ok=True)
+            mgr.agent_bin.write_bytes(b"x")
+
+            with (
+                mock.patch.object(noca.sys, "platform", "darwin"),
+                mock.patch.object(noca.NocaManager, "installed", new_callable=mock.PropertyMock, return_value=True),
+                mock.patch.object(noca, "_discover_macos_apps", return_value=({"calculator": "Calculator"}, {"calculator": "Calculator"})),
+                mock.patch.object(noca.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run_mock,
+            ):
+                mgr.start_task("Open Calculator", auto_approve=True, include_context=True)
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if (mgr.snapshot().get("task") or {}).get("status") == "succeeded" and mgr.debug_log_path.is_file():
+                        break
+                    time.sleep(0.02)
+                time.sleep(0.05)
+
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/open", "-a", "Calculator"])
+            task = mgr.snapshot()["task"]
+            self.assertEqual(task["status"], "succeeded")
+            self.assertEqual(task["used_requests"], 0)
+            self.assertEqual(task["model_label"], "Instant")
+            self.assertEqual(task["conclusion"], "Opened Calculator.")
+            self.assertIn("Opened Calculator.", mgr._format_query_with_context("press 7 8 9"))
+
+    def test_sitecustomize_ax_compaction_preserves_refs_and_shrinks_payload(self):
+        ns: dict = {}
+        exec(noca._SITECUSTOMIZE_SOURCE, ns)
+        compact = ns["_compact_ax_payload"]
+        raw = json.dumps({
+            "ok": True,
+            "request_id": "req_12345",
+            "data": {
+                "retained": True,
+                "state": {
+                    "header": {
+                        "state_id": "state_abc",
+                        "lane": "semantic",
+                        "root_id": "root_1",
+                        "root_generation": 1,
+                        "resource_key": "window:test",
+                        "created_at": "2026-12-25T00:00:00Z",
+                        "expires_at": "2026-12-25T00:02:00Z",
+                    },
+                    "outline": [
+                        {
+                            "ref": "@e1", "depth": 0, "role": "group",
+                            "name": {"status": "not_supported"},
+                            "description": {"status": "not_collected"},
+                            "value": {"status": "not_supported"},
+                            "text": {"status": "not_supported"},
+                            "states": ["visible"], "actions": [],
+                            "bounds": {"x": 0.0, "y": 0.0, "width": 200.0, "height": 300.0},
+                            "child_count": 1, "returned_child_refs": ["@e2"],
+                            "has_retained_children": True, "selected": False, "focused": False, "enabled": False,
+                        },
+                        {
+                            "ref": "@e20", "depth": 3, "role": "button",
+                            "name": {"status": "present", "value": "7"},
+                            "description": {"status": "not_collected"},
+                            "value": {"status": "not_supported"},
+                            "text": {"status": "not_supported"},
+                            "states": ["visible"], "actions": ["press"],
+                            "bounds": {"x": 10.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                            "child_count": 0, "returned_child_refs": [],
+                            "has_retained_children": False, "selected": False, "focused": False, "enabled": True,
+                        },
+                    ],
+                },
+            },
+        })
+        out = compact(raw)
+        self.assertIsNotNone(out)
+        self.assertLess(len(out), len(raw) // 2)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["data"]["state"]["header"]["state_id"], "state_abc")
+        outline = parsed["data"]["state"]["outline"]
+        self.assertEqual(len(outline), 1)  # empty wrapper group dropped!
+        self.assertEqual(outline[0]["ref"], "@e20")
+        self.assertEqual(outline[0]["name"], "7")
+        self.assertEqual(outline[0]["actions"], ["press"])
+        self.assertEqual(outline[0]["b"], [10, 200, 50, 40])
+
+    def test_tracker_emits_window_inspect_move_cue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t-move", status="running", used=1)
+            _append_event(db, "t-move", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "roots": [{
+                            "root_id": "r1", "app_name": "Calculator", "focused": True, "active": True,
+                            "bounds": {"x": 20.0, "y": 120.0, "width": 230.0, "height": 408.0},
+                        }]
+                    },
+                },
+            })
+            snap = noca_overlay.NocaOverlayTracker().poll(db, "t-move")
+            self.assertEqual(len(snap["actions"]), 1)
+            cue = snap["actions"][0]
+            self.assertEqual(cue["kind"], "move")
+            self.assertEqual(cue["label"], "Inspecting Calculator")
+            self.assertEqual(cue["rect"], [20.0, 120.0, 230.0, 408.0])
+
+    def test_sitecustomize_compacts_assessment_context_preserving_observation_ids(self):
+        ns: dict = {}
+        exec(noca._SITECUSTOMIZE_SOURCE, ns)
+        compact_nested = ns["_compact_nested_ax"]
+        ctx = {
+            "eligible_evidence": [{"step_id": "s1", "observation_id": "obs-1"}],
+            "results": {
+                "s1": {
+                    "conclusion": "Pressed 7",
+                    "observations": [{
+                        "id": "obs-1",
+                        "tool": "accessibility",
+                        "result": {
+                            "ok": True,
+                            "data": {
+                                "state": {
+                                    "header": {"state_id": "st-9", "created_at": "2026-12-25T00:00:00Z"},
+                                    "outline": [
+                                        {
+                                            "ref": "@e1", "role": "group",
+                                            "name": {"status": "not_supported"},
+                                            "description": {"status": "not_collected"},
+                                            "states": ["visible"], "actions": [],
+                                            "child_count": 1, "returned_child_refs": ["@e2"],
+                                        },
+                                        {
+                                            "ref": "@e2", "role": "button",
+                                            "name": {"status": "present", "value": "7"},
+                                            "description": {"status": "not_collected"},
+                                            "value": {"status": "not_supported"},
+                                            "text": {"status": "not_supported"},
+                                            "actions": ["press"],
+                                            "bounds": {"x": 10, "y": 20, "width": 40, "height": 40},
+                                        },
+                                    ],
+                                }
+                            },
+                        },
+                    }],
+                }
+            },
+        }
+        out = compact_nested(ctx)
+        self.assertLess(len(json.dumps(out)), len(json.dumps(ctx)))
+        self.assertEqual(out["eligible_evidence"], ctx["eligible_evidence"])
+        obs = out["results"]["s1"]["observations"][0]
+        self.assertEqual(obs["id"], "obs-1")
+        self.assertEqual(obs["result"]["data"]["state"]["header"]["state_id"], "st-9")
+        self.assertEqual(len(obs["result"]["data"]["state"]["outline"]), 1)
+        self.assertEqual(obs["result"]["data"]["state"]["outline"][0]["ref"], "@e2")
+
+    def test_match_instant_command_urls_volume_hotkeys_and_scroll(self):
+        self.assertEqual(
+            noca.match_instant_command("open amazon.co.in"),
+            {"kind": "open_url", "url": "https://amazon.co.in", "browser": "Google Chrome"},
+        )
+        self.assertEqual(
+            noca.match_instant_command("Open https://youtube.com in Safari"),
+            {"kind": "open_url", "url": "https://youtube.com", "browser": "Safari"},
+        )
+        self.assertEqual(noca.match_instant_command("next tab")["keys"], ["control", "tab"])
+        self.assertEqual(noca.match_instant_command("scroll down"), {"kind": "scroll", "direction": "down", "amount": 5})
+        self.assertEqual(noca.match_instant_command("volume up"), {"kind": "volume", "op": "up"})
+        # Compound commands must NOT match instant router.
+        self.assertIsNone(noca.match_instant_command("open amazon.co.in and search for shoes"))
+        self.assertIsNone(noca.match_instant_command("scroll down, then click buy"))
+
+    def test_fast_ax_table_and_plan_validation(self):
+        outline = [
+            {"ref": "@e1", "role": "group", "name": {"status": "not_supported"}, "actions": []},
+            {"ref": "@e20", "role": "button", "name": {"status": "present", "value": "7"}, "actions": ["press"], "bounds": {"x": 10, "y": 20, "width": 40, "height": 40}},
+            {"ref": "@e4", "role": "edit", "value": {"status": "present", "value": "0"}, "actions": [], "bounds": {"x": 10, "y": 5, "width": 200, "height": 30}},
+        ]
+        table, ref_map = noca.format_compact_ax_table(outline)
+        self.assertIn('[1] button "7" [press]', table)
+        self.assertIn('[2] edit val="0"', table)
+        self.assertEqual(ref_map["1"]["real_ref"], "@e20")
+        self.assertEqual(ref_map["2"]["real_ref"], "@e4")
+        self.assertNotIn("@e1", [v["real_ref"] for v in ref_map.values()])
+
+        # Sequential numeric IDs (int, string, bracketed) and raw real refs all translate to @e20.
+        for ref_expr in ('1', '"1"', '"[1]"', '"@e20"'):
+            ok = noca.parse_fast_ax_plan(
+                f'```json\n{{"can_do": true, "summary": "Pressed 7", "actions": [{{"action":"press","target":{{"ref":{ref_expr}}}}}]}}\n```',
+                ref_map,
+            )
+            self.assertIsNotNone(ok, f"failed for {ref_expr}")
+            self.assertEqual(ok[0][0]["target"]["ref"], "@e20")
+
+        # Hallucinated ref rejected -> falls back to NOCA
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": true, "actions": [{"action":"press","target":{"ref":"999"}}]}',
+            ref_map,
+        ))
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": true, "actions": [{"action":"press","target":{"ref":"@e999"}}]}',
+            ref_map,
+        ))
+        # Explicit can_do: false rejected -> falls back to NOCA
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": false, "actions": []}',
+            ref_map,
+        ))
+        self.assertTrue(noca.should_try_fast_ax("Open Calculator and press 7 8 9"))
+        self.assertFalse(noca.should_try_fast_ax("Research the best laptops and compare prices"))
+
+    def test_fast_ax_table_prioritizes_controls_over_unlabeled_rows(self):
+        outline = [{"ref": "@e1", "role": "window", "name": {"status": "present", "value": "Directory"}, "actions": []}]
+        for i in range(100):
+            outline.append({"ref": f"@r{i}", "role": "row", "actions": ["select"]})
+        outline.append({
+            "ref": "@search", "role": "search_field", "name": {"status": "present", "value": "Search"},
+            "actions": ["focus"], "bounds": {"x": 100, "y": 10, "width": 220, "height": 28},
+        })
+        outline.append({
+            "ref": "@new", "role": "button", "name": {"status": "present", "value": "New"},
+            "actions": ["press"], "bounds": {"x": 340, "y": 10, "width": 60, "height": 28},
+        })
+        table, ref_map = noca.format_compact_ax_table(outline, max_nodes=80)
+        real_refs = [v["real_ref"] for v in ref_map.values()]
+        self.assertIn("@search", real_refs)
+        self.assertIn("@new", real_refs)
+        self.assertIn('search_field "Search"', table)
+        self.assertIn('button "New"', table)
+        # Unnamed structural rows must be capped so they never crowd out named controls.
+        unnamed_rows = [v for v in ref_map.values() if v["role"] == "row" and not v["name"]]
+        self.assertLessEqual(len(unnamed_rows), 8)
+
+    def test_fast_ax_end_to_end_mocked_and_fallback(self):
+        cues = []
+        mgr = noca.NocaManager(on_overlay_event=cues.append)
+        model = {"id": "test-model", "base_url": "http://127.0.0.1:18870/v1"}
+        services = {"computer_ready": True}
+
+        snap_calls = 0
+
+        def fake_comp(method, route, payload=None, timeout=10.0):
+            nonlocal snap_calls
+            if route.startswith("/accessibility/windows"):
+                return {"ok": True, "data": {"roots": [{
+                    "root_id": "r1", "provider": "macos_ax", "app_name": "Calculator",
+                    "focused": True, "active": True, "bounds": {"x": 0, "y": 100, "width": 230, "height": 400},
+                }]}}
+            if route == "/accessibility/snapshot":
+                snap_calls += 1
+                if snap_calls == 1:
+                    return {"ok": True, "data": {"state": {
+                        "header": {"state_id": "s1"},
+                        "outline": [
+                            {"ref": "@e20", "role": "button", "name": {"status": "present", "value": "7"}, "actions": ["press"], "bounds": {"x": 10, "y": 200, "width": 40, "height": 40}},
+                        ],
+                    }}}
+                # Readback snapshot
+                return {"ok": True, "data": {"state": {
+                    "header": {"state_id": "s2"},
+                    "outline": [
+                        {"ref": "@e4", "role": "edit", "value": {"status": "present", "value": "7"}},
+                    ],
+                }}}
+            if route == "/actions":
+                return {"ok": True, "data": {"results": [{"dispatched": True}]}}
+            return {"ok": False}
+
+        with (
+            mock.patch.object(noca.sys, "platform", "darwin"),
+            mock.patch.object(mgr, "_computer_request", side_effect=fake_comp),
+            mock.patch.object(mgr, "_llm_chat_once", return_value='{"can_do":true,"summary":"Pressed 7","actions":[{"action":"press","target":{"ref":"@e20"}}]}'),
+        ):
+            res = mgr._try_fast_ax_task("t-fast", "Press 7 in Calculator", model, services)
+        self.assertEqual(res, "Calculator: 7")
+        self.assertEqual([c["kind"] for c in cues], ["move", "press"])
+
+        # Fallback to full NOCA when model answers can_do: false
+        snap_calls = 0
+        with (
+            mock.patch.object(noca.sys, "platform", "darwin"),
+            mock.patch.object(mgr, "_computer_request", side_effect=fake_comp),
+            mock.patch.object(mgr, "_llm_chat_once", return_value='{"can_do":false,"actions":[]}'),
+        ):
+            res_fb = mgr._try_fast_ax_task("t-fb", "Do something complex in Calculator", model, services)
+        self.assertIsNone(res_fb)
+
+    def test_resolve_macos_app_discovers_arbitrary_bundles_dynamically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = Path(tmp) / "Applications"
+            nested = apps / "Utilities"
+            nested.mkdir(parents=True)
+            for name in ("Spotify.app", "Slack.app", "1Password.app", "FaceTime.app", "TextEdit.app", "Google Chrome.app"):
+                (apps / name).mkdir()
+            (nested / "CustomTool.app").mkdir()
+
+            dirs = (apps,)
+            self.assertEqual(noca.resolve_macos_app("Spotify", search_dirs=dirs), "Spotify")
+            self.assertEqual(noca.resolve_macos_app("slack", search_dirs=dirs), "Slack")
+            self.assertEqual(noca.resolve_macos_app("1password", search_dirs=dirs), "1Password")
+            self.assertEqual(noca.resolve_macos_app("face time", search_dirs=dirs), "FaceTime")
+            self.assertEqual(noca.resolve_macos_app("text edit", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.resolve_macos_app("notepad", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.resolve_macos_app("chrome", search_dirs=dirs), "Google Chrome")
+            self.assertEqual(noca.resolve_macos_app("custom tool", search_dirs=dirs), "CustomTool")
+            self.assertIsNone(noca.resolve_macos_app("NonExistentApp", search_dirs=dirs))
+            self.assertIsNone(noca.resolve_macos_app("amazon.co.in", search_dirs=dirs))
+
+            self.assertEqual(noca.match_fast_app_launch("Open Spotify", search_dirs=dirs), "Spotify")
+            self.assertEqual(noca.match_fast_app_launch("Launch 1Password app!", search_dirs=dirs), "1Password")
+            self.assertIsNone(noca.match_fast_app_launch("Open Slack and message Alex", search_dirs=dirs))
+
+    def test_pick_target_window_matches_any_running_app_dynamically(self):
+        mgr = noca.NocaManager()
+        roots = [
+            {"root_id": "r-flow", "provider": "macos_ax", "app_name": "Flow", "focused": True, "active": True},
+            {"root_id": "r-slack", "provider": "macos_ax", "app_name": "Slack", "focused": False, "active": False},
+            {"root_id": "r-spotify", "provider": "macos_ax", "app_name": "Spotify", "focused": True, "active": True},
+        ]
+        # Matches arbitrary running app mentioned directly in the request.
+        picked = mgr._pick_target_window(roots, "Mute the current channel in Slack")
+        self.assertEqual(picked["root_id"], "r-slack")
+
+        # Matches arbitrary running app from recent turn on follow-up request.
+        with mgr._lock:
+            mgr._recent_turns.append(("Open Slack", "Opened Slack."))
+        picked_fu = mgr._pick_target_window(roots, "Scroll down")
+        self.assertEqual(picked_fu["root_id"], "r-slack")
+
+        # Preferred app overrides recents and focus.
+        picked_pref = mgr._pick_target_window(roots, "pause", preferred_app="Spotify")
+        self.assertEqual(picked_pref["root_id"], "r-spotify")
+
+    def test_extract_ax_changed_value_is_generic_diff_based(self):
+        # 1. Editable text_area change wins over secondary static_text.
+        before_doc = [
+            {"ref": "@e1", "role": "static_text", "name": {"status": "present", "value": "Title"}, "value": {"status": "present", "value": "Draft"}, "bounds": {"x": 0, "y": 0, "width": 300, "height": 40}},
+            {"ref": "@e2", "role": "text_area", "name": {"status": "present", "value": "Body"}, "value": {"status": "present", "value": ""}, "bounds": {"x": 0, "y": 50, "width": 300, "height": 120}},
+        ]
+        after_doc = [
+            {"ref": "@e1", "role": "static_text", "name": {"status": "present", "value": "Title"}, "value": {"status": "present", "value": "Draft"}, "bounds": {"x": 0, "y": 0, "width": 300, "height": 40}},
+            {"ref": "@e2", "role": "text_area", "name": {"status": "present", "value": "Body"}, "value": {"status": "present", "value": "Hello world"}, "bounds": {"x": 0, "y": 50, "width": 300, "height": 120}},
+        ]
+        self.assertEqual(noca.extract_ax_changed_value(before_doc, after_doc), "Hello world")
+
+        # 2. Multiple changed static_text nodes: larger primary readout wins over smaller secondary caption.
+        before_readout = [
+            {"ref": "@e10", "role": "static_text", "value": {"status": "present", "value": "prev"}, "bounds": {"x": 10, "y": 10, "width": 120, "height": 16}},
+            {"ref": "@e11", "role": "static_text", "value": {"status": "present", "value": "0"}, "bounds": {"x": 10, "y": 30, "width": 180, "height": 48}},
+        ]
+        after_readout = [
+            {"ref": "@e10", "role": "static_text", "value": {"status": "present", "value": "12+30"}, "bounds": {"x": 10, "y": 10, "width": 120, "height": 16}},
+            {"ref": "@e11", "role": "static_text", "value": {"status": "present", "value": "42"}, "bounds": {"x": 10, "y": 30, "width": 180, "height": 48}},
+        ]
+        self.assertEqual(noca.extract_ax_changed_value(before_readout, after_readout), "42")
+
+        # 3. No changes returns empty string so caller falls back to summary.
+        self.assertEqual(noca.extract_ax_changed_value(after_readout, after_readout), "")
+
+    def test_background_ax_tracker_and_controller_forwarding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t-bg", status="running", used=1)
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {"ok": True, "data": {"roots": [{
+                    "root_id": "r1", "app_name": "Notes", "focused": True, "active": True,
+                    "bounds": {"x": 40.0, "y": 80.0, "width": 500.0, "height": 420.0},
+                }]}},
+            })
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-ax",
+                "arguments": {"state_id": "s1", "actions": [{"action": "press", "target": {"ref": "@e5"}}]},
+            })
+            tracker = noca_overlay.NocaOverlayTracker()
+            snap1 = tracker.poll(db, "t-bg")
+            self.assertTrue(snap1["background_ax"])
+            self.assertEqual(snap1["target_window_rect"], [40.0, 80.0, 500.0, 420.0])
+
+            # If system pointer actually moved, background_ax flips off.
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer_action", "call_id": "c-ax",
+                "result": {"ok": True, "data": {"results": [{"dispatched": True, "execution": {"system_pointer_moved": True}}]}},
+            })
+            snap2 = tracker.poll(db, "t-bg")
+            self.assertFalse(snap2["background_ax"])
+
+            # Pixel point action is also NOT background-safe.
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-pt",
+                "arguments": {"state_id": "s1", "actions": [{"action": "click", "target": {"point": {"x": 100, "y": 200, "space": "desktop_px"}}}]},
+            })
+            snap3 = tracker.poll(db, "t-bg")
+            self.assertFalse(snap3["background_ax"])
+
+        sent: list[dict] = []
+        ctrl = noca_overlay.NocaOverlayController(enabled=True)
+        ctrl._ensure_started = lambda: True  # type: ignore[method-assign]
+        ctrl._send = sent.append  # type: ignore[method-assign]
+        ctrl.update_state(
+            active=True,
+            status="running",
+            takeover_mode="background_ax",
+            target_window_rect=[40.0, 80.0, 500.0, 420.0],
+        )
+        self.assertEqual(sent[-1]["takeover_mode"], "background_ax")
+        self.assertEqual(sent[-1]["target_window_rect"], [40.0, 80.0, 500.0, 420.0])
+
+    def test_speculative_continuous_voice_stop_and_partial_commit(self):
+        paused_args: list[bool] = []
+        draft = SimpleNamespace(text="", revision=0, clear=lambda: setattr(draft, "text", ""))
+        gate = SimpleNamespace(speaking=True, quiet_blocks=3)
+        session = SimpleNamespace(
+            speaking=False,
+            busy=True,
+            draft=draft,
+            gate=gate,
+            worker=SimpleNamespace(results_waiting=False),
+            profile=SimpleNamespace(),
+            pause=lambda finish=False: paused_args.append(finish),
+        )
+        pill = SimpleNamespace(
+            session=session,
+            _noca_capture="task",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _press_talking=True,
+            _send_pending=False,
+            _ask_pending=False,
+            _send_since=None,
+            _draft_at_hold="",
+            _hold_words="stop",
+            _noca_last_draft_rev=0,
+            _noca_draft_changed_at=None,
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_speculative_text="",
+            _noca_listen_since=time.monotonic(),
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            _quicken=lambda: None,
+            _noca_manager=lambda: None,
+        )
+        pill._finish_noca_continuous_capture = (
+            lambda *, send, speculative_text="": CompactPill._finish_noca_continuous_capture(
+                pill, send=send, speculative_text=speculative_text
+            )
+        )
+        with mock.patch("flow.sounds.capture"):
+            # Fast "stop" cutoff fires at quiet_blocks >= 3 without waiting for final decode.
+            CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(paused_args, [False])
+        self.assertTrue(pill._send_pending)
+        self.assertEqual(CompactPill._take_noca_utterance(pill), "stop")
+        self.assertEqual(pill._noca_speculative_text, "")
+
+        # Path 2 speculative commit skips redundant final decode when piece is still empty.
+        paused_args.clear()
+        pill._press_talking = True
+        pill._send_pending = False
+        pill._hold_words = "open notes"
+        pill._noca_partial_text = "open notes"
+        pill._noca_partial_since = time.monotonic() - (NOCA_PARTIAL_STABLE_SEC + 0.1)
+        gate.quiet_blocks = 0
+        with mock.patch("flow.sounds.capture"):
+            CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(paused_args, [False])
+        self.assertEqual(CompactPill._take_noca_utterance(pill), "open notes")
+
+
+if __name__ == "__main__":
+    unittest.main()

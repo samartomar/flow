@@ -309,6 +309,8 @@ RECENT_ANSWERED = "answer"
 #: worker-idle check below, this is what bounds partial latency.
 PARTIAL_MIN_GROWTH_SEC = 0.7
 HANDSFREE_PARTIAL_SEC = 0.384  # six 64 ms blocks
+SPECULATIVE_QUIET_BLOCKS = 3  # ~192 ms trailing silence triggers early pause decode
+SPECULATIVE_MIN_GROWTH_SEC = 0.064  # at least one undecoded 64 ms block
 # Accept a shorter natural gap once speech has accumulated. Continuous
 # sound still uses the decoder limit, never an arbitrary mid-word cut.
 HANDSFREE_LONG_SEC = 6.0
@@ -2991,11 +2993,19 @@ class Session:
         # Ask for a partial only when the worker is free. Combined with latest-wins,
         # this is what stops partial latency from drifting behind live speech.
         interval = HANDSFREE_PARTIAL_SEC if hang_blocks is not None else PARTIAL_MIN_GROWTH_SEC
+        growth = self._utter_sec() - self._decoded_sec
+        qb = getattr(self.gate, "quiet_blocks", 0)
+        pause_ready = (
+            hang_blocks is not None
+            and isinstance(qb, int)
+            and qb >= SPECULATIVE_QUIET_BLOCKS
+            and growth >= SPECULATIVE_MIN_GROWTH_SEC
+        )
         if (
             self.gate.speaking
             and self._utter
             and not self.worker.busy
-            and self._utter_sec() - self._decoded_sec >= interval
+            and (growth >= interval or pause_ready)
         ):
             self._decoded_sec = self._utter_sec()
             if type(self.worker).submit_partial is DecodeWorker.submit_partial:

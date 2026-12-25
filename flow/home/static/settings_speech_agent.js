@@ -239,7 +239,9 @@
       toggleRow("Third pill (NOCA)", status, "enable", n.enabled);
     if (!n.enabled) return html + "</div></div>";
     html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
-    html += toggleRow("Read results aloud", "Speak the finished result after a task completes.", "talkback", n.talkback);
+    html += toggleRow("Continuous voice", "Auto-send after a pause, answer prompts by voice, and stay ready for your next task.", "continuous", n.continuous);
+    html += toggleRow("Voice feedback", "Speak questions, approval prompts, and finished results aloud.", "talkback", n.talkback);
+    html += toggleRow("Session debug log", "Record voice turns, model routing, actions, and takeover events to ~/.flow/noca/flow-noca.jsonl.", "debug_log", n.debug_log);
     const runtimeBtns = n.installed ?
       `<span class="noca-badge ok">Installed · ${esc(n.version || "v0.0.2")}</span>` :
       `<button type="button" class="btn btn-primary sm" data-act="noca-cmd" data-cmd="install"${n.installing ? " disabled" : ""}>Install ${esc(n.version || "v0.0.2")}</button>`;

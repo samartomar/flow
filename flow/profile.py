@@ -495,6 +495,8 @@ class Profile:
         self.noca_enabled: bool = False
         self.noca_auto_approve: bool = False
         self.noca_talkback: bool = False
+        self.noca_continuous: bool = False
+        self.noca_debug_log: bool = False
         self.noca_endpoint: str = ""
         self.noca_model: str = ""
         #: Whether a launch asks GitHub whether there is a newer Flow. **Off unless
@@ -1029,6 +1031,8 @@ class Profile:
             self.noca_enabled = take("noca_enabled", _flag, False)
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
             self.noca_talkback = take("noca_talkback", _flag, False)
+            self.noca_continuous = take("noca_continuous", _flag, False)
+            self.noca_debug_log = take("noca_debug_log", _flag, False)
             self.noca_endpoint = take("noca_endpoint", _text, "")[:200]
             self.noca_model = take("noca_model", _text, "")[:200]
             self.display_name = take("display_name", _text, "")[:60]
@@ -1100,6 +1104,8 @@ class Profile:
             "noca_enabled": self.noca_enabled,
             "noca_auto_approve": self.noca_auto_approve,
             "noca_talkback": self.noca_talkback,
+            "noca_continuous": self.noca_continuous,
+            "noca_debug_log": self.noca_debug_log,
             "noca_endpoint": self.noca_endpoint,
             "noca_model": self.noca_model,
             "check_update": self.check_update,
