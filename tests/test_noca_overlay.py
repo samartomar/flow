@@ -760,6 +760,160 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
             self.assertEqual(cue["label"], "Inspecting Calculator")
             self.assertEqual(cue["rect"], [20.0, 120.0, 230.0, 408.0])
 
+    def test_sitecustomize_compacts_assessment_context_preserving_observation_ids(self):
+        ns: dict = {}
+        exec(noca._SITECUSTOMIZE_SOURCE, ns)
+        compact_nested = ns["_compact_nested_ax"]
+        ctx = {
+            "eligible_evidence": [{"step_id": "s1", "observation_id": "obs-1"}],
+            "results": {
+                "s1": {
+                    "conclusion": "Pressed 7",
+                    "observations": [{
+                        "id": "obs-1",
+                        "tool": "accessibility",
+                        "result": {
+                            "ok": True,
+                            "data": {
+                                "state": {
+                                    "header": {"state_id": "st-9", "created_at": "2026-12-25T00:00:00Z"},
+                                    "outline": [
+                                        {
+                                            "ref": "@e1", "role": "group",
+                                            "name": {"status": "not_supported"},
+                                            "description": {"status": "not_collected"},
+                                            "states": ["visible"], "actions": [],
+                                            "child_count": 1, "returned_child_refs": ["@e2"],
+                                        },
+                                        {
+                                            "ref": "@e2", "role": "button",
+                                            "name": {"status": "present", "value": "7"},
+                                            "description": {"status": "not_collected"},
+                                            "value": {"status": "not_supported"},
+                                            "text": {"status": "not_supported"},
+                                            "actions": ["press"],
+                                            "bounds": {"x": 10, "y": 20, "width": 40, "height": 40},
+                                        },
+                                    ],
+                                }
+                            },
+                        },
+                    }],
+                }
+            },
+        }
+        out = compact_nested(ctx)
+        self.assertLess(len(json.dumps(out)), len(json.dumps(ctx)))
+        self.assertEqual(out["eligible_evidence"], ctx["eligible_evidence"])
+        obs = out["results"]["s1"]["observations"][0]
+        self.assertEqual(obs["id"], "obs-1")
+        self.assertEqual(obs["result"]["data"]["state"]["header"]["state_id"], "st-9")
+        self.assertEqual(len(obs["result"]["data"]["state"]["outline"]), 1)
+        self.assertEqual(obs["result"]["data"]["state"]["outline"][0]["ref"], "@e2")
+
+    def test_match_instant_command_urls_volume_hotkeys_and_scroll(self):
+        self.assertEqual(
+            noca.match_instant_command("open amazon.co.in"),
+            {"kind": "open_url", "url": "https://amazon.co.in", "browser": "Google Chrome"},
+        )
+        self.assertEqual(
+            noca.match_instant_command("Open https://youtube.com in Safari"),
+            {"kind": "open_url", "url": "https://youtube.com", "browser": "Safari"},
+        )
+        self.assertEqual(noca.match_instant_command("next tab")["keys"], ["control", "tab"])
+        self.assertEqual(noca.match_instant_command("scroll down"), {"kind": "scroll", "direction": "down", "amount": 5})
+        self.assertEqual(noca.match_instant_command("volume up"), {"kind": "volume", "op": "up"})
+        # Compound commands must NOT match instant router.
+        self.assertIsNone(noca.match_instant_command("open amazon.co.in and search for shoes"))
+        self.assertIsNone(noca.match_instant_command("scroll down, then click buy"))
+
+    def test_fast_ax_table_and_plan_validation(self):
+        outline = [
+            {"ref": "@e1", "role": "group", "name": {"status": "not_supported"}, "actions": []},
+            {"ref": "@e20", "role": "button", "name": {"status": "present", "value": "7"}, "actions": ["press"], "bounds": {"x": 10, "y": 20, "width": 40, "height": 40}},
+            {"ref": "@e4", "role": "edit", "value": {"status": "present", "value": "0"}, "actions": [], "bounds": {"x": 10, "y": 5, "width": 200, "height": 30}},
+        ]
+        table, ref_map = noca.format_compact_ax_table(outline)
+        self.assertIn('@e20 button "7" [press]', table)
+        self.assertNotIn("@e1", ref_map)
+        self.assertIn("@e20", ref_map)
+        self.assertIn("@e4", ref_map)
+
+        # Valid fenced JSON plan
+        ok = noca.parse_fast_ax_plan(
+            '```json\n{"can_do": true, "summary": "Pressed 7", "actions": [{"action":"press","target":{"ref":"@e20"}}]}\n```',
+            ref_map,
+        )
+        self.assertIsNotNone(ok)
+        self.assertEqual(ok[0][0]["target"]["ref"], "@e20")
+
+        # Hallucinated ref rejected -> falls back to NOCA
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": true, "actions": [{"action":"press","target":{"ref":"@e999"}}]}',
+            ref_map,
+        ))
+        # Explicit can_do: false rejected -> falls back to NOCA
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": false, "actions": []}',
+            ref_map,
+        ))
+        self.assertTrue(noca.should_try_fast_ax("Open Calculator and press 7 8 9"))
+        self.assertFalse(noca.should_try_fast_ax("Research the best laptops and compare prices"))
+
+    def test_fast_ax_end_to_end_mocked_and_fallback(self):
+        cues = []
+        mgr = noca.NocaManager(on_overlay_event=cues.append)
+        model = {"id": "test-model", "base_url": "http://127.0.0.1:18870/v1"}
+        services = {"computer_ready": True}
+
+        snap_calls = 0
+
+        def fake_comp(method, route, payload=None, timeout=10.0):
+            nonlocal snap_calls
+            if route.startswith("/accessibility/windows"):
+                return {"ok": True, "data": {"roots": [{
+                    "root_id": "r1", "provider": "macos_ax", "app_name": "Calculator",
+                    "focused": True, "active": True, "bounds": {"x": 0, "y": 100, "width": 230, "height": 400},
+                }]}}
+            if route == "/accessibility/snapshot":
+                snap_calls += 1
+                if snap_calls == 1:
+                    return {"ok": True, "data": {"state": {
+                        "header": {"state_id": "s1"},
+                        "outline": [
+                            {"ref": "@e20", "role": "button", "name": {"status": "present", "value": "7"}, "actions": ["press"], "bounds": {"x": 10, "y": 200, "width": 40, "height": 40}},
+                        ],
+                    }}}
+                # Readback snapshot
+                return {"ok": True, "data": {"state": {
+                    "header": {"state_id": "s2"},
+                    "outline": [
+                        {"ref": "@e4", "role": "edit", "value": {"status": "present", "value": "7"}},
+                    ],
+                }}}
+            if route == "/actions":
+                return {"ok": True, "data": {"results": [{"dispatched": True}]}}
+            return {"ok": False}
+
+        with (
+            mock.patch.object(noca.sys, "platform", "darwin"),
+            mock.patch.object(mgr, "_computer_request", side_effect=fake_comp),
+            mock.patch.object(mgr, "_llm_chat_once", return_value='{"can_do":true,"summary":"Pressed 7","actions":[{"action":"press","target":{"ref":"@e20"}}]}'),
+        ):
+            res = mgr._try_fast_ax_task("t-fast", "Press 7 in Calculator", model, services)
+        self.assertEqual(res, "Calculator: 7")
+        self.assertEqual([c["kind"] for c in cues], ["move", "press"])
+
+        # Fallback to full NOCA when model answers can_do: false
+        snap_calls = 0
+        with (
+            mock.patch.object(noca.sys, "platform", "darwin"),
+            mock.patch.object(mgr, "_computer_request", side_effect=fake_comp),
+            mock.patch.object(mgr, "_llm_chat_once", return_value='{"can_do":false,"actions":[]}'),
+        ):
+            res_fb = mgr._try_fast_ax_task("t-fb", "Do something complex in Calculator", model, services)
+        self.assertIsNone(res_fb)
+
 
 if __name__ == "__main__":
     unittest.main()
