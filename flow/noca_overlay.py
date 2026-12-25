@@ -771,6 +771,8 @@ class NocaOverlayController:
         on_stop: Callable[[], None] | None = None,
         on_steer: Callable[[], None] | None = None,
         on_end_voice: Callable[[], None] | None = None,
+        on_pause: Callable[[str], None] | None = None,
+        on_resume: Callable[[], None] | None = None,
         on_takeover: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
     ) -> None:
@@ -780,6 +782,8 @@ class NocaOverlayController:
         self._on_stop = on_stop
         self._on_steer = on_steer
         self._on_end_voice = on_end_voice
+        self._on_pause = on_pause
+        self._on_resume = on_resume
         self._on_takeover = on_takeover
         self._on_event = on_event
         self._lock = threading.Lock()
@@ -853,6 +857,17 @@ class NocaOverlayController:
                         self._on_end_voice()
                     except Exception:
                         pass
+                elif kind == "paused" and callable(self._on_pause):
+                    reason = str(event.get("reason") or "mouse")
+                    try:
+                        self._on_pause(reason)
+                    except Exception:
+                        pass
+                elif kind == "resume_clicked" and callable(self._on_resume):
+                    try:
+                        self._on_resume()
+                    except Exception:
+                        pass
                 elif kind == "takeover" and callable(self._on_takeover):
                     reason = str(event.get("reason") or "input")
                     try:
@@ -912,7 +927,7 @@ class NocaOverlayController:
             return
         if not self._ensure_started():
             return
-        is_passive = status in ("listening", "done", "failed")
+        is_passive = status in ("listening", "done", "failed", "paused")
         self._active = not is_passive
         payload: dict = {
             "cmd": "state",

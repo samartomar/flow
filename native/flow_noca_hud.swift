@@ -26,6 +26,7 @@ private let mouseDragTakeoverDistance: CGFloat = 120.0
 private let takeoverGraceSec: TimeInterval = 1.8
 private let doneAutoHideSec: TimeInterval = 3.0
 private let failedAutoHideSec: TimeInterval = 6.5
+private let pausedAutoHideSec: TimeInterval = 300.0
 private let syntheticClickGuardSec: TimeInterval = 0.16
 private let syntheticClickGuardRadius: CGFloat = 16.0
 
@@ -700,6 +701,13 @@ private final class GuideCardView: NSView {
         stroke: hexColor(0xF87171, alpha: 0.65),
         labelColor: hexColor(0xFEE2E2)
     )
+    private let resumeButton = HUDButton(
+        title: "Resume",
+        fill: hexColor(0x10B981, alpha: 0.26),
+        hoverFill: hexColor(0x10B981, alpha: 0.42),
+        stroke: hexColor(0x34D399, alpha: 0.70),
+        labelColor: hexColor(0xD1FAE5)
+    )
     private let endButton = HUDButton(
         title: "End",
         fill: hexColor(0x64748B, alpha: 0.28),
@@ -716,6 +724,7 @@ private final class GuideCardView: NSView {
 
     var onStop: (() -> Void)?
     var onSteer: (() -> Void)?
+    var onResume: (() -> Void)?
     var onEndVoice: (() -> Void)?
 
     private var accentColor = cyanPrimary
@@ -768,6 +777,11 @@ private final class GuideCardView: NSView {
         stopButton.action = #selector(stopTapped)
         addSubview(stopButton)
 
+        resumeButton.target = self
+        resumeButton.action = #selector(resumeTapped)
+        resumeButton.isHidden = true
+        addSubview(resumeButton)
+
         endButton.target = self
         endButton.action = #selector(endTapped)
         endButton.isHidden = true
@@ -804,6 +818,7 @@ private final class GuideCardView: NSView {
 
     @objc private func stopTapped() { onStop?() }
     @objc private func steerTapped() { onSteer?() }
+    @objc private func resumeTapped() { onResume?() }
     @objc private func endTapped() { onEndVoice?() }
 
     func updatePulse(now: TimeInterval) {
@@ -836,27 +851,29 @@ private final class GuideCardView: NSView {
         let isListening = status == "listening"
         let isDone = status == "done"
         let isFailed = status == "failed"
+        let isPaused = status == "paused"
         let isAwaiting = status == "awaiting_input"
         accentColor = isFailed
             ? crimsonStop
-            : (isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary))
+            : ((isAwaiting || isPaused) ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary))
         layer?.borderColor = accentColor.withAlphaComponent(isFailed ? 0.68 : 0.50).cgColor
         statusDot.layer?.backgroundColor = (
-            isFailed ? crimsonStop : (isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright))
+            isFailed ? crimsonStop : ((isAwaiting || isPaused) ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright))
         ).cgColor
-        actionLabel.textColor = isFailed ? hexColor(0xFCA5A5) : (isAwaiting ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC)))
+        actionLabel.textColor = isFailed ? hexColor(0xFCA5A5) : ((isAwaiting || isPaused) ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC)))
 
-        // Compact sleek layout for multi-turn "listening", brief "done", and clear crimson "failed" states
-        if isListening || isDone || isFailed {
+        // Compact sleek layout for multi-turn "listening", brief "done", "paused", and clear crimson "failed" states
+        if isListening || isDone || isFailed || isPaused {
             let padX: CGFloat = 13
             let topRowH: CGFloat = 24
             let bodyH: CGFloat = isFailed ? 34 : 20
-            let hasSummary = !summaryText.isEmpty && isListening
+            let hasSummary = isPaused || (!summaryText.isEmpty && isListening)
             let summaryH: CGFloat = hasSummary ? 18 : 0
             let totalH = 12 + topRowH + 5 + bodyH + (hasSummary ? 4 + summaryH : 0) + 12
 
             steerButton.isHidden = true
-            stopButton.isHidden = true
+            stopButton.isHidden = !isPaused
+            resumeButton.isHidden = !isPaused
             timerLabel.isHidden = true
             dividerTop.isHidden = true
             stepsContainer.isHidden = true
@@ -869,7 +886,7 @@ private final class GuideCardView: NSView {
 
             titleLabel.stringValue = isListening
                 ? "NOCA · Listening"
-                : (isFailed ? "NOCA · Failed" : "NOCA · Done")
+                : (isPaused ? "NOCA · Paused" : (isFailed ? "NOCA · Failed" : "NOCA · Done"))
             titleLabel.textColor = isFailed ? hexColor(0xFEE2E2) : textPrimary
             modelLabel.stringValue = ""
             if isListening {
@@ -877,6 +894,11 @@ private final class GuideCardView: NSView {
                 queryLabel.maximumNumberOfLines = 1
                 queryLabel.lineBreakMode = .byTruncatingTail
                 queryLabel.textColor = textSecondary
+            } else if isPaused {
+                queryLabel.stringValue = query.isEmpty ? "Task paused" : query
+                queryLabel.maximumNumberOfLines = 1
+                queryLabel.lineBreakMode = .byTruncatingTail
+                queryLabel.textColor = textPrimary
             } else if isFailed {
                 queryLabel.stringValue = summaryText.isEmpty ? "Task failed." : summaryText
                 queryLabel.maximumNumberOfLines = 2
@@ -896,7 +918,13 @@ private final class GuideCardView: NSView {
 
             var y = totalH - 12 - topRowH
             statusDot.frame = NSRect(x: padX, y: y + 8, width: 8, height: 8)
-            if isListening || isFailed {
+            if isPaused {
+                let stopW: CGFloat = 46
+                let resW: CGFloat = 60
+                stopButton.frame = NSRect(x: guideWidth - padX - stopW, y: y + 2, width: stopW, height: 20)
+                resumeButton.frame = NSRect(x: stopButton.frame.minX - 6 - resW, y: y + 2, width: resW, height: 20)
+                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: resumeButton.frame.minX - padX - 20, height: 16)
+            } else if isListening || isFailed {
                 let endW: CGFloat = isFailed ? 56 : 44
                 endButton.frame = NSRect(x: guideWidth - padX - endW, y: y + 2, width: endW, height: 20)
                 titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: endButton.frame.minX - padX - 20, height: 16)
@@ -906,12 +934,20 @@ private final class GuideCardView: NSView {
             y -= (5 + bodyH)
             queryLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: bodyH)
             if hasSummary {
-                let isErr = summaryIsError || summaryText.hasPrefix("Failed:")
-                actionLabel.isHidden = false
-                actionLabel.textColor = isErr ? hexColor(0xFCA5A5) : emeraldGood.withAlphaComponent(0.92)
-                actionLabel.stringValue = (isErr ? "✕ " : "✓ ") + summaryText
-                y -= (4 + summaryH)
-                actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
+                if isPaused {
+                    actionLabel.isHidden = false
+                    actionLabel.textColor = amberPrimary.withAlphaComponent(0.95)
+                    actionLabel.stringValue = summaryText.isEmpty ? "Click Resume or say \"continue\"" : summaryText
+                    y -= (4 + summaryH)
+                    actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
+                } else {
+                    let isErr = summaryIsError || summaryText.hasPrefix("Failed:")
+                    actionLabel.isHidden = false
+                    actionLabel.textColor = isErr ? hexColor(0xFCA5A5) : emeraldGood.withAlphaComponent(0.92)
+                    actionLabel.stringValue = (isErr ? "✕ " : "✓ ") + summaryText
+                    y -= (4 + summaryH)
+                    actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
+                }
             }
             return totalH
         }
@@ -923,6 +959,7 @@ private final class GuideCardView: NSView {
         queryLabel.lineBreakMode = .byTruncatingTail
         steerButton.isHidden = false
         stopButton.isHidden = false
+        resumeButton.isHidden = true
         endButton.isHidden = true
         timerLabel.isHidden = false
         dividerTop.isHidden = false
@@ -1097,6 +1134,7 @@ private final class TakeoverMonitor {
     var guidePanelFrame: () -> CGRect = { .zero }
     var lastActionInfo: () -> (time: TimeInterval, point: CGPoint)? = { nil }
     var onTakeover: ((String, String, Int) -> Void)?
+    var onPause: ((String, String, Int) -> Void)?
 
     func setEnabled(_ want: Bool) {
         if want == enabled { return }
@@ -1185,7 +1223,7 @@ private final class TakeoverMonitor {
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             if modifierKeyCodes.contains(keyCode) { return }
-            trigger("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs)
+            triggerPause("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs)
             return
         }
 
@@ -1225,7 +1263,7 @@ private final class TakeoverMonitor {
                     return
                 }
             }
-            trigger("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
+            triggerPause("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
             return
         }
 
@@ -1251,7 +1289,7 @@ private final class TakeoverMonitor {
                 }
                 let threshold = type == .leftMouseDragged ? mouseDragTakeoverDistance : mouseTakeoverDistance
                 if totalDist >= threshold {
-                    trigger("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
+                    triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
                 }
             }
         }
@@ -1260,6 +1298,15 @@ private final class TakeoverMonitor {
     private func trigger(_ reason: String, detail: String, elapsedMs: Int) {
         stop()
         onTakeover?(reason, detail, elapsedMs)
+    }
+
+    private func triggerPause(_ reason: String, detail: String, elapsedMs: Int) {
+        stop()
+        if let onPause = onPause {
+            onPause(reason, detail, elapsedMs)
+        } else {
+            onTakeover?(reason, detail, elapsedMs)
+        }
     }
 }
 
@@ -1339,6 +1386,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         guideView.onSteer = {
             emitJSON(["event": "steer_clicked"])
         }
+        guideView.onResume = {
+            emitJSON(["event": "resume_clicked"])
+        }
         guideView.onEndVoice = { [weak self] in
             self?.hideAll()
             emitJSON(["event": "end_voice_clicked"])
@@ -1370,6 +1420,20 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs in
             self?.hideAll()
             emitJSON(["event": "takeover", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
+        }
+        takeoverMonitor.onPause = { [weak self] reason, detail, elapsedMs in
+            guard let self = self else { return }
+            self.status = "paused"
+            self.takeoverEnabled = false
+            self.pendingSequence.removeAll()
+            self.overlayView.active = false
+            self.overlayView.showGlow = false
+            self.overlayView.clearEffects()
+            self.overlayPanel.orderOut(nil)
+            self.doneHideAt = ProcessInfo.processInfo.systemUptime + pausedAutoHideSec
+            self.layoutGuidePanel()
+            self.guidePanel.orderFrontRegardless()
+            emitJSON(["event": "paused", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
         }
 
         startStdinReader()
@@ -1462,7 +1526,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         if let ignore = obj["ignore_pids"] as? [Any] {
             takeoverMonitor.ignorePids = Set(ignore.compactMap { intVal($0).map { Int64($0) } })
         }
-        let isPassive = (status == "listening" || status == "done" || status == "failed")
+        let isPassive = (status == "listening" || status == "done" || status == "failed" || status == "paused")
         let wantGlow = (obj["glow"] as? Bool) ?? !isPassive
         if let tk = obj["takeover_enabled"] as? Bool {
             takeoverEnabled = tk && !isPassive
@@ -1470,7 +1534,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             takeoverEnabled = !isPassive
         }
 
-        let wasPassive = (prevStatus == "listening" || prevStatus == "done" || prevStatus == "failed")
+        let wasPassive = (prevStatus == "listening" || prevStatus == "done" || prevStatus == "failed" || prevStatus == "paused")
         if (!wasActive || wasPassive) && !isPassive {
             activatedAt = now
         }
@@ -1478,6 +1542,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             doneHideAt = now + doneAutoHideSec
         } else if status == "failed" {
             doneHideAt = now + failedAutoHideSec
+        } else if status == "paused" {
+            doneHideAt = now + pausedAutoHideSec
         } else {
             doneHideAt = 0
         }

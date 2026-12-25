@@ -252,6 +252,32 @@ def _discover_macos_apps(
     return by_lower, by_compact
 
 
+def list_installed_macos_apps(*, search_dirs: tuple[Path, ...] | None = None) -> list[str]:
+    """Return sorted unique display names of discovered installed macOS apps."""
+    by_lower, _by_compact = _discover_macos_apps(search_dirs=search_dirs)
+    return sorted(set(by_lower.values()))
+
+
+_RESUME_FILLERS = frozenset({
+    "ok", "okay", "please", "now", "yes", "yeah", "alright", "hey", "so", "and", "then", "noca",
+})
+_RESUME_PHRASES = frozenset({
+    "continue", "resume", "proceed", "keep going", "go on", "go ahead", "carry on",
+    "continue on", "you can continue", "you may continue", "continue the task",
+    "resume the task", "continue what you were doing", "keep going with that",
+    "pick up where you left off", "continue where you left off",
+})
+
+
+def is_resume_phrase(text: str) -> bool:
+    """Return True when the utterance asks to resume a paused task."""
+    raw = str(text or "").replace("\u2019", "'").lower()
+    tokens = [t for t in re.findall(r"[a-z0-9']+", raw) if t not in _RESUME_FILLERS]
+    if not tokens or len(tokens) > 7:
+        return False
+    return " ".join(tokens) in _RESUME_PHRASES
+
+
 def resolve_macos_app(
     name: str,
     *,
@@ -1625,6 +1651,7 @@ class NocaManager:
             "missing_components": [],
         }
         self._task: dict | None = None
+        self._paused_context: dict | None = None
         self._revision = 0
         self._spoken_keys: set[str] = set()
         self._recent_turns: list[tuple[str, str]] = []
@@ -2893,6 +2920,7 @@ class NocaManager:
         self._stop_event.clear()
         self._overlay_tracker.reset(task_id)
         with self._lock:
+            self._paused_context = None
             self._task = {
                 "task_id": task_id,
                 "query": text,
@@ -3172,9 +3200,82 @@ class NocaManager:
         threading.Thread(target=worker, daemon=True, name=f"noca-replan-{task_id}").start()
         return self.snapshot()
 
+    def pause_task(self, reason: str = "mouse") -> dict:
+        """Pause the active task so the user can resume or redirect it later."""
+        self._stop_event.set()
+        with self._lock:
+            task = self._task
+            proc = self._active_proc
+            task_id = task["task_id"] if task else ""
+            if task and task.get("status") in ACTIVE_STATES:
+                steps = task.get("steps") or []
+                completed = [
+                    str(s.get("label") or s.get("id") or "")
+                    for s in steps
+                    if isinstance(s, dict) and s.get("status") == "completed"
+                ]
+                orig_query = str(task.get("query") or "")
+                auto_run = bool(task.get("auto_approve_run", self.auto_approve))
+                self._paused_context = {
+                    "task_id": task_id,
+                    "query": orig_query,
+                    "completed_steps": completed,
+                    "reason": str(reason or "mouse"),
+                    "paused_at": time.monotonic(),
+                    "auto_approve": auto_run,
+                }
+                task["status"] = "paused"
+                task["step_label"] = "Paused"
+                task["action_label"] = 'Paused — click Resume or say "continue"'
+                task["pending_request"] = None
+                self._revision += 1
+        if task_id:
+            self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
+            def remote_stop() -> None:
+                try:
+                    token = self.token_path.read_text(encoding="utf-8").strip()
+                    self._run_control_cli(["stop", "--task-id", task_id], token)
+                except Exception:
+                    pass
+
+            threading.Thread(target=remote_stop, daemon=True, name=f"noca-pause-{task_id}").start()
+        self._bump()
+        return self.snapshot()
+
+    def resume_paused_task(self, extra_instruction: str = "") -> dict:
+        """Resume a recently paused task from a fresh screen check."""
+        with self._lock:
+            ctx = self._paused_context
+            self._paused_context = None
+        if not ctx or (time.monotonic() - float(ctx.get("paused_at") or 0.0)) > 300.0:
+            raise RuntimeError("No paused task to resume.")
+        saved_auto = bool(ctx.get("auto_approve", self.auto_approve))
+        extra = str(extra_instruction or "").strip()
+        if extra:
+            self.log_event("task_resume", task_id=ctx.get("task_id", ""), mode="redirect")
+            return self.start_task(extra, auto_approve=saved_auto, include_context=True)
+        orig_query = str(ctx.get("query") or "").strip()
+        completed = [s for s in (ctx.get("completed_steps") or []) if s]
+        note = (
+            "NOTE: The user paused to use the mouse, then asked you to continue. "
+            "Re-check the current screen before acting."
+        )
+        if completed:
+            note += f" Already completed: {', '.join(completed[:6])}."
+        resume_query = f"{orig_query}\n\n{note}" if orig_query else note
+        self.log_event("task_resume", task_id=ctx.get("task_id", ""), mode="continue")
+        return self.start_task(resume_query, auto_approve=saved_auto, include_context=True)
+
     def stop_task(self) -> dict:
         self._stop_event.set()
         with self._lock:
+            self._paused_context = None
             task = self._task
             proc = self._active_proc
             task_id = task["task_id"] if task else ""
@@ -3206,8 +3307,9 @@ class NocaManager:
 
     def clear_task(self) -> dict:
         with self._lock:
-            if self._task and self._task.get("status") in TERMINAL_STATES:
+            if self._task and (self._task.get("status") in TERMINAL_STATES or self._task.get("status") == "paused"):
                 self._task = None
+                self._paused_context = None
                 self._spoken_keys.clear()
                 self._recent_turns.clear()
                 self._revision += 1

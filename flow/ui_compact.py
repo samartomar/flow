@@ -1370,6 +1370,7 @@ class CompactPill(tk.Tk):
     _noca_partial_text = ""
     _noca_partial_since = None
     _noca_speculative_text = ""
+    _noca_prelaunched_app = ""
     _noca_speak_ended_at = 0.0
     _noca_was_speaking = False
     _noca_approval_retries = 0
@@ -1839,7 +1840,12 @@ class CompactPill(tk.Tk):
         self._watch_paste_run()
         if self.armed:
             if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
-                self.session.tick(hang_blocks=NOCA_QUIET_BLOCKS)
+                from . import turn_policy
+                hang = turn_policy.recommended_hang_blocks(
+                    getattr(self, "_hold_words", "") or "",
+                    base_blocks=NOCA_QUIET_BLOCKS,
+                )
+                self.session.tick(hang_blocks=hang)
             elif self._handsfree and not self._press_talking and self._capture_workspace():
                 self.session.tick(hang_blocks=HANDSFREE_QUIET_BLOCKS)
             else:
@@ -2735,11 +2741,35 @@ class CompactPill(tk.Tk):
                     return
                 if callable(log_noca):
                     log_noca("voice_commit", capture_kind=kind, text=text, continuous=was_continuous)
+                from . import noca_snap
+                app_names = noca_mod.list_installed_macos_apps() if sys.platform == "darwin" else ()
+                snapped_text, snap_reps = noca_snap.snap_noca_utterance(
+                    text,
+                    kind=kind,
+                    app_names=app_names,
+                )
+                if snap_reps:
+                    if callable(log_noca):
+                        log_noca("voice_snapped", capture_kind=kind, original=text, snapped=snapped_text, replacements=snap_reps)
+                    text = snapped_text
                 mgr = self._noca_manager()
                 if mgr is None:
                     return
+                snap_cur = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+                task_cur = (snap_cur.get("task") or {}) if isinstance(snap_cur, dict) else {}
+                is_paused = task_cur.get("status") == "paused"
                 try:
-                    if kind == "steer":
+                    if is_paused and kind == "task":
+                        if noca_mod.is_resume_phrase(text):
+                            mgr.resume_paused_task()
+                        elif noca_mod.parse_voice_decision(text) == "stop":
+                            self._stop_noca_continuous("NOCA stopped")
+                            mgr.stop_task()
+                            self._hide_noca_overlay()
+                            return
+                        else:
+                            mgr.start_task(text, include_context=True)
+                    elif kind == "steer":
                         if noca_mod.parse_voice_decision(text) == "stop":
                             self._stop_noca_continuous()
                             mgr.stop_task()
@@ -4233,6 +4263,7 @@ class CompactPill(tk.Tk):
         self._noca_partial_text = ""
         self._noca_partial_since = None
         self._noca_speculative_text = ""
+        self._noca_prelaunched_app = ""
         if was_noca:
             mgr = self._noca_manager()
             snap = mgr.snapshot() if mgr is not None and callable(getattr(mgr, "snapshot", None)) else {}
@@ -4866,6 +4897,7 @@ class CompactPill(tk.Tk):
         self._noca_partial_text = ""
         self._noca_partial_since = None
         self._noca_speculative_text = ""
+        self._noca_prelaunched_app = ""
         if was_talking:
             from . import sounds
 
@@ -4950,13 +4982,20 @@ class CompactPill(tk.Tk):
             def on_end_voice() -> None:
                 self._schedule_ui(self._handle_noca_overlay_end_voice)
 
+            def on_pause(reason: str) -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_pause(reason))
+
+            def on_resume() -> None:
+                self._schedule_ui(self._handle_noca_overlay_resume)
+
             def on_takeover(reason: str) -> None:
                 self._schedule_ui(lambda: self._handle_noca_overlay_takeover(reason))
 
             def on_event(ev: dict) -> None:
-                if ev.get("event") == "takeover":
+                ev_kind = ev.get("event")
+                if ev_kind in ("takeover", "paused"):
                     self._log_noca(
-                        "hud_takeover",
+                        "hud_paused" if ev_kind == "paused" else "hud_takeover",
                         reason=ev.get("reason", ""),
                         detail=ev.get("detail", ""),
                         elapsed_ms=ev.get("elapsed_ms", 0),
@@ -4966,6 +5005,8 @@ class CompactPill(tk.Tk):
                 on_stop=on_stop,
                 on_steer=on_steer,
                 on_end_voice=on_end_voice,
+                on_pause=on_pause,
+                on_resume=on_resume,
                 on_takeover=on_takeover,
                 on_event=on_event,
             )
@@ -5015,6 +5056,25 @@ class CompactPill(tk.Tk):
                 takeover_mode="background_ax" if task.get("background_ax") else "full",
                 target_window_rect=task.get("target_window_rect"),
             )
+            return
+        if task and status == "paused":
+            overlay = self._ensure_noca_overlay()
+            if overlay is not None:
+                live_words = (getattr(self, "_hold_words", "") or "").strip()
+                overlay.update_state(
+                    active=True,
+                    status="paused",
+                    query=str(task.get("query") or ""),
+                    model=str(task.get("model_label") or ""),
+                    summary=(
+                        live_words
+                        if live_words
+                        else str(task.get("action_label") or 'Paused — click Resume or say "continue"')
+                    ),
+                    glow=False,
+                    pill_frame=pill_frame,
+                    takeover_enabled=False,
+                )
             return
         if cont:
             if task and status == "failed":
@@ -5122,6 +5182,38 @@ class CompactPill(tk.Tk):
         self._hide_noca_overlay()
         self._sync_noca_card(force=False)
 
+    def _handle_noca_overlay_pause(self, reason: str) -> None:
+        self._log_noca("hud_pause_action", reason=reason)
+        mgr = self._noca_manager()
+        if mgr is not None and callable(getattr(mgr, "pause_task", None)):
+            mgr.pause_task(reason=reason)
+        self._noca_continuous_handled = ""
+        if callable(getattr(self, "_sync_noca_overlay", None)) and mgr is not None:
+            snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+            self._sync_noca_overlay(mgr, snap.get("task") if isinstance(snap, dict) else None)
+        if callable(getattr(self, "_say", None)):
+            self._say('Paused — click Resume or say "continue"')
+        if callable(getattr(self, "_sync_noca_card", None)):
+            self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_resume(self) -> None:
+        self._log_noca("hud_resume_action")
+        mgr = self._noca_manager()
+        if mgr is None or not callable(getattr(mgr, "resume_paused_task", None)):
+            return
+        try:
+            mgr.resume_paused_task()
+            if callable(getattr(self, "_say", None)):
+                self._say("Resuming NOCA task…")
+            if callable(getattr(self, "_sync_noca_overlay", None)):
+                snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+                self._sync_noca_overlay(mgr, snap.get("task") if isinstance(snap, dict) else None)
+        except Exception as exc:
+            if callable(getattr(self, "_show_noca_error_hud", None)):
+                self._show_noca_error_hud(str(exc))
+        if callable(getattr(self, "_sync_noca_card", None)):
+            self._sync_noca_card(force=False)
+
     def _handle_noca_overlay_takeover(self, reason: str) -> None:
         self._stop_noca_continuous()
         mgr = self._noca_manager()
@@ -5139,6 +5231,7 @@ class CompactPill(tk.Tk):
         self._noca_partial_text = ""
         self._noca_partial_since = None
         self._noca_speculative_text = ""
+        self._noca_prelaunched_app = ""
         self._noca_approval_retries = 0
         self._noca_rearm_after = 0.0
         was_noca_capture = bool(getattr(self, "_noca_capture", ""))
@@ -5275,6 +5368,7 @@ class CompactPill(tk.Tk):
         self._noca_partial_text = ""
         self._noca_partial_since = None
         self._noca_speculative_text = ""
+        self._noca_prelaunched_app = ""
         if continuous:
             gate = getattr(self.session, "gate", None)
             if gate is not None and callable(getattr(gate, "reset", None)):
@@ -5512,8 +5606,18 @@ class CompactPill(tk.Tk):
                 or bool(getattr(getattr(session, "gate", None), "speaking", False))
                 or bool(getattr(getattr(session, "worker", None), "results_waiting", False))
             )
-            # Path 1: fast SpeechGate end-of-speech — commit immediately with zero extra wait.
+            from . import turn_policy
+            draft_changed_at = getattr(self, "_noca_draft_changed_at", None)
+            # Path 1: fast SpeechGate end-of-speech — hold briefly if syntactically unfinished.
             if piece and not still_speaking:
+                if (
+                    turn_policy.is_unfinished_sentence(piece)
+                    and draft_changed_at is not None
+                    and (now - draft_changed_at) < turn_policy.recommended_settle_sec(
+                        piece, base_sec=NOCA_PARTIAL_STABLE_SEC
+                    )
+                ):
+                    return
                 self._finish_noca_continuous_capture(send=True)
                 return
             # Path 2: partial-stability fallback — auto-commit even if room/fan noise keeps gate open.
@@ -5523,6 +5627,20 @@ class CompactPill(tk.Tk):
                 self._noca_partial_text = norm_live
                 self._noca_partial_since = now if norm_live else None
                 self._noca_listen_since = now
+                if getattr(self, "_noca_capture", "") == "task" and sys.platform == "darwin" and live:
+                    pre_app = turn_policy.match_prelaunch_app(live)
+                    if pre_app and pre_app != getattr(self, "_noca_prelaunched_app", ""):
+                        self._noca_prelaunched_app = pre_app
+                        log_noca = getattr(self, "_log_noca", None)
+                        if callable(log_noca):
+                            log_noca("voice_prelaunch", app=pre_app, partial=live)
+                        def _prelaunch(app_name: str = pre_app) -> None:
+                            try:
+                                import subprocess
+                                subprocess.run(["/usr/bin/open", "-a", app_name], capture_output=True, timeout=10, check=False)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_prelaunch, daemon=True, name=f"noca-prelaunch-{pre_app}").start()
                 if getattr(self, "_noca_continuous_active", False) is True and callable(
                     getattr(self, "_sync_noca_overlay", None)
                 ):
@@ -5536,17 +5654,18 @@ class CompactPill(tk.Tk):
             if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
                 self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
+            live_settle = turn_policy.recommended_settle_sec(live, base_sec=NOCA_PARTIAL_STABLE_SEC)
             if (norm_live and partial_since is not None
-                    and (now - partial_since) >= NOCA_PARTIAL_STABLE_SEC):
+                    and (now - partial_since) >= live_settle):
                 if piece:
                     self._finish_noca_continuous_capture(send=True)
                 else:
                     self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
             # Path 3: draft-stability fallback — commit if a final draft settled while room noise keeps the gate open.
-            draft_changed_at = getattr(self, "_noca_draft_changed_at", None)
+            draft_settle = turn_policy.recommended_settle_sec(piece, base_sec=NOCA_PARTIAL_STABLE_SEC)
             if (piece and draft_changed_at is not None
-                    and (now - draft_changed_at) >= NOCA_PARTIAL_STABLE_SEC):
+                    and (now - draft_changed_at) >= draft_settle):
                 self._finish_noca_continuous_capture(send=True)
                 return
             if (not piece and not live
@@ -5594,7 +5713,7 @@ class CompactPill(tk.Tk):
             kind = "reply" if req.get("kind") == "question" else "approval"
             self._start_noca_capture(kind=kind, request_id=req_id, continuous=True)
             return
-        if status in ("succeeded", "failed") and task_id:
+        if status in ("succeeded", "failed", "paused") and task_id:
             key = f"{task_id}:{status}"
             if getattr(self, "_noca_continuous_handled", "") == key:
                 return
