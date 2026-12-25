@@ -719,7 +719,7 @@ def ensure_binary(source: Path = HUD_SOURCE, target: Path = HUD_BINARY) -> Path 
     tmp = target.with_suffix(f".tmp.{os.getpid()}")
     proc = subprocess.run(
         [
-            "xcrun", "swiftc", "-O", "-warnings-as-errors",
+            "/usr/bin/xcrun", "swiftc", "-O", "-warnings-as-errors",
             "-swift-version", "5", "-parse-as-library",
             "-o", str(tmp), str(source),
         ],

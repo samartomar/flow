@@ -630,16 +630,29 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
 
 class NocaSpeedAndCursorTest(unittest.TestCase):
     def test_match_fast_app_launch_matches_clean_and_rejects_compound(self):
-        self.assertEqual(noca.match_fast_app_launch("Open Calculator"), "Calculator")
-        self.assertEqual(noca.match_fast_app_launch("please open face time."), "FaceTime")
-        self.assertEqual(noca.match_fast_app_launch("Launch the Notes app!"), "Notes")
-        self.assertEqual(noca.match_fast_app_launch("switch to notepad"), "TextEdit")
-        self.assertEqual(noca.match_fast_app_launch("Open Contacts"), "Contacts")
-        # Compound requests must go to full NOCA, never fast-launch!
-        self.assertIsNone(noca.match_fast_app_launch("Open Calculator and press 7 8 9"))
-        self.assertIsNone(noca.match_fast_app_launch("Open Notes and write hello"))
-        self.assertIsNone(noca.match_fast_app_launch("Open Chrome and go to example.com"))
-        self.assertIsNone(noca.match_fast_app_launch("Press 7 8 9"))
+        with tempfile.TemporaryDirectory() as tmp:
+            apps = Path(tmp) / "Applications"
+            apps.mkdir()
+            for name in (
+                "Calculator.app",
+                "FaceTime.app",
+                "Notes.app",
+                "TextEdit.app",
+                "Contacts.app",
+                "Google Chrome.app",
+            ):
+                (apps / name).mkdir()
+            dirs = (apps,)
+            self.assertEqual(noca.match_fast_app_launch("Open Calculator", search_dirs=dirs), "Calculator")
+            self.assertEqual(noca.match_fast_app_launch("please open face time.", search_dirs=dirs), "FaceTime")
+            self.assertEqual(noca.match_fast_app_launch("Launch the Notes app!", search_dirs=dirs), "Notes")
+            self.assertEqual(noca.match_fast_app_launch("switch to notepad", search_dirs=dirs), "TextEdit")
+            self.assertEqual(noca.match_fast_app_launch("Open Contacts", search_dirs=dirs), "Contacts")
+            # Compound requests must go to full NOCA, never fast-launch!
+            self.assertIsNone(noca.match_fast_app_launch("Open Calculator and press 7 8 9", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Open Notes and write hello", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Open Chrome and go to example.com", search_dirs=dirs))
+            self.assertIsNone(noca.match_fast_app_launch("Press 7 8 9", search_dirs=dirs))
 
     def test_fast_app_launch_succeeds_instantly_and_records_recent_turn(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -659,6 +672,7 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
 
             with (
                 mock.patch.object(noca.sys, "platform", "darwin"),
+                mock.patch.object(noca, "_discover_macos_apps", return_value=({"calculator": "Calculator"}, {"calculator": "Calculator"})),
                 mock.patch.object(noca.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run_mock,
             ):
                 mgr.start_task("Open Calculator", auto_approve=True, include_context=True)
