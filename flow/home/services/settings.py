@@ -66,7 +66,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_privacy_shield', 'smart_turn_action', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_privacy_shield', 'smart_turn_action', 'set_voice_id', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -284,6 +284,7 @@ class SettingsService:
                 "extra_apps": list(getattr(profile, "privacy_shield_apps", []) or []) if profile is not None else [],
             },
             "smart_turn": _voicepacks.smart_turn_status(),
+            "voice_id": self._voice_id_status(profile),
             "theme": getattr(profile, "theme", "light") if profile is not None else "light",
             "version": version(),
             "history": self.api._history_state(),
@@ -973,6 +974,45 @@ class SettingsService:
             def restore():
                 profile.privacy_shield = prev_on
                 profile.privacy_shield_apps = prev_apps
+
+            return restore
+
+        _commit(self.api, profile, apply, snap)
+        return self.api.settings({})
+
+    def _voice_id_status(self, profile) -> dict:
+        from ... import voice_id
+
+        v = voice_id.VoiceIdVerifier(
+            enabled=bool(getattr(profile, "voice_id_enabled", False)) if profile is not None else False,
+            threshold=float(getattr(profile, "voice_id_threshold", voice_id.DEFAULT_THRESHOLD)) if profile is not None else voice_id.DEFAULT_THRESHOLD,
+        )
+        return v.status()
+
+    def set_voice_id(self, body: dict) -> dict:
+        """Toggle optional Speaker Voice ID gating, update threshold, or clear voiceprint."""
+        from ... import voice_id
+
+        profile = self.api._need_profile()
+        if str(body.get("action") or "") == "clear":
+            voice_id.clear_voiceprint()
+            return self.api.settings({})
+        has_on = "on" in body
+        want_on = bool(body.get("on")) if has_on else bool(getattr(profile, "voice_id_enabled", False))
+        has_th = "threshold" in body and isinstance(body.get("threshold"), (int, float))
+        want_th = max(0.45, min(0.85, float(body["threshold"]))) if has_th else float(getattr(profile, "voice_id_threshold", 0.62))
+
+        def apply() -> None:
+            profile.voice_id_enabled = want_on
+            profile.voice_id_threshold = want_th
+
+        def snap():
+            prev_on = bool(getattr(profile, "voice_id_enabled", False))
+            prev_th = float(getattr(profile, "voice_id_threshold", 0.62))
+
+            def restore():
+                profile.voice_id_enabled = prev_on
+                profile.voice_id_threshold = prev_th
 
             return restore
 

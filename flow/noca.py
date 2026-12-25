@@ -13,6 +13,7 @@ Pure stdlib (zero new Flow runtime dependencies). Manages:
 
 from __future__ import annotations
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -35,7 +36,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import browser_bridge, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -4029,12 +4030,62 @@ class NocaManager:
                 self._spoken_keys = {key}
             return True
 
+    def resolve_grounding_model(self) -> dict | None:
+        with self._lock:
+            primary = dict(self._model) if self._model else None
+            models = list(self._models)
+        if primary is None:
+            return None
+        return grounding.resolve_grounding_model(primary, models)
+
+    def refine_click_point(
+        self,
+        *,
+        label: str,
+        rgb: bytes,
+        width: int,
+        height: int,
+        approx_x: float,
+        approx_y: float,
+        model: dict | None = None,
+    ) -> tuple[float, float] | None:
+        """Zoom a crisp Retina crop around `(approx_x, approx_y)` and ask the grounding model."""
+        chosen = model if model is not None else self.resolve_grounding_model()
+        if chosen is None:
+            return None
+        try:
+            box = grounding.compute_crop_box(width, height, approx_x, approx_y, zoom=2.0)
+            png_bytes, crop_w, crop_h = grounding.crop_rgb_and_encode_png(rgb, width, height, box, scale=2)
+            b64 = base64.b64encode(png_bytes).decode("ascii")
+            prompt = (
+                f'Locate the exact center of the UI control "{label}" in this zoomed image. '
+                'Reply ONLY with JSON {"x": <0-1000>, "y": <0-1000>}.'
+            )
+            reply = self._llm_chat_once(
+                chosen,
+                [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                    ],
+                }],
+                timeout=15.0,
+            )
+            pt = grounding.parse_grounding_point(reply)
+            if pt is None:
+                return None
+            return grounding.map_crop_point_to_screen(box, crop_w, crop_h, pt[0], pt[1])
+        except Exception:
+            return None
+
     def snapshot(self) -> dict:
         with self._lock:
             model = dict(self._model) if self._model else None
             models = [dict(m) for m in self._models]
             services = dict(self._services)
             task = dict(self._task) if self._task else None
+            g_model = grounding.resolve_grounding_model(model, models) if model else None
             if model:
                 model["label"] = _short_model_label(model["id"])
             return {
@@ -4058,6 +4109,15 @@ class NocaManager:
                 "install_status": self._install_status,
                 "install_error": self._install_error,
                 "model": model,
+                "grounding_model": (
+                    {
+                        "id": str(g_model.get("id") or ""),
+                        "label": _short_model_label(str(g_model.get("id") or "")),
+                        "base_url": str(g_model.get("base_url") or ""),
+                    }
+                    if g_model
+                    else None
+                ),
                 "models": models,
                 "services": services,
                 "computer_binary": str(self.computer_binary),
