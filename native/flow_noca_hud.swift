@@ -129,6 +129,19 @@ private struct ActiveBadge {
     let createdAt: TimeInterval
 }
 
+private struct NumberBadge {
+    let n: Int
+    let point: CGPoint // top-left desktop coordinates
+    let rect: CGRect   // top-left desktop coordinates
+}
+
+private struct ActiveHighlight {
+    let rect: CGRect   // top-left desktop coordinates
+    let point: CGPoint // top-left desktop coordinates
+    let label: String
+    let createdAt: TimeInterval
+}
+
 // MARK: - Non-activating Panel
 
 private final class NonActivatingPanel: NSPanel {
@@ -159,6 +172,8 @@ private final class OverlayCanvasView: NSView {
     var ripples: [ActiveRipple] = []
     var spotlights: [ActiveSpotlight] = []
     var badge: ActiveBadge?
+    var numberBadges: [NumberBadge] = []
+    var highlight: ActiveHighlight?
 
     private let cursorMoveDuration: TimeInterval = 0.24
     private let cursorPressDuration: TimeInterval = 0.22
@@ -166,6 +181,7 @@ private final class OverlayCanvasView: NSView {
     private let rippleDuration: TimeInterval = 0.62
     private let spotlightDuration: TimeInterval = 1.25
     private let badgeDuration: TimeInterval = 1.35
+    private let highlightDuration: TimeInterval = 5.5
 
     override var isFlipped: Bool { false }
 
@@ -242,20 +258,28 @@ private final class OverlayCanvasView: NSView {
         if let b = badge, now - b.createdAt > badgeDuration {
             badge = nil
         }
+        if let h = highlight, now - h.createdAt > highlightDuration {
+            highlight = nil
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard active, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let hasStandalone = !numberBadges.isEmpty || highlight != nil
+        guard (active || hasStandalone), let ctx = NSGraphicsContext.current?.cgContext else { return }
         let now = ProcessInfo.processInfo.systemUptime
 
-        if showGlow {
+        if active && showGlow {
             drawEdgeGlow(ctx: ctx, now: now)
         }
-        drawSpotlights(ctx: ctx, now: now)
-        drawRipples(ctx: ctx, now: now)
-        drawCursor(ctx: ctx, now: now)
-        drawBadge(ctx: ctx, now: now)
+        drawNumberBadges(ctx: ctx)
+        drawHighlight(ctx: ctx, now: now)
+        if active {
+            drawSpotlights(ctx: ctx, now: now)
+            drawRipples(ctx: ctx, now: now)
+            drawCursor(ctx: ctx, now: now)
+            drawBadge(ctx: ctx, now: now)
+        }
     }
 
     private func drawEdgeGlow(ctx: CGContext, now: TimeInterval) {
@@ -602,6 +626,118 @@ private final class OverlayCanvasView: NSView {
 
         let textRect = CGRect(x: px + padX, y: py + padY, width: pillW - padX * 2, height: size.height)
         text.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+    }
+
+    private func drawNumberBadges(ctx: CGContext) {
+        guard !numberBadges.isEmpty else { return }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold),
+            .foregroundColor: textPrimary,
+        ]
+        for item in numberBadges {
+            let targetRect = convertTopLeftRect(item.rect)
+            if targetRect.width > 0 && targetRect.height > 0 {
+                let outline = CGPath(roundedRect: targetRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
+                ctx.saveGState()
+                ctx.addPath(outline)
+                ctx.setStrokeColor(cyanPrimary.withAlphaComponent(0.36).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            let center = convertTopLeftPoint(item.point)
+            let text = "\(item.n)" as NSString
+            let tSize = text.size(withAttributes: attrs)
+            let badgeW = max(24.0, tSize.width + 12.0)
+            let badgeH: CGFloat = 22.0
+            let bx = max(bounds.minX + 4, min(center.x - badgeW / 2.0, bounds.maxX - badgeW - 4))
+            let by = max(bounds.minY + 4, min(center.y - badgeH / 2.0, bounds.maxY - badgeH - 4))
+            let pill = CGRect(x: bx, y: by, width: badgeW, height: badgeH)
+            let path = CGPath(roundedRect: pill, cornerWidth: badgeH / 2.0, cornerHeight: badgeH / 2.0, transform: nil)
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 6, color: NSColor.black.withAlphaComponent(0.42).cgColor)
+            ctx.addPath(path)
+            ctx.setFillColor(hexColor(0x0F172A, alpha: 0.94).cgColor)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.addPath(path)
+            ctx.setStrokeColor(cyanBright.withAlphaComponent(0.95).cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.strokePath()
+            ctx.restoreGState()
+            text.draw(
+                at: NSPoint(x: bx + (badgeW - tSize.width) / 2.0, y: by + (badgeH - tSize.height) / 2.0),
+                withAttributes: attrs
+            )
+        }
+    }
+
+    private func drawHighlight(ctx: CGContext, now: TimeInterval) {
+        guard let h = highlight else { return }
+        let age = now - h.createdAt
+        let remaining = highlightDuration - age
+        guard remaining > 0 else { return }
+        let fadeIn = easeOutCubic(CGFloat(min(1.0, age / 0.18)))
+        let fadeOut = remaining < 0.55 ? CGFloat(remaining / 0.55) : 1.0
+        let pulse = CGFloat(0.76 + 0.24 * (0.5 + 0.5 * sin(now * 5.0)))
+        let alpha = fadeIn * fadeOut
+        guard alpha > 0.01 else { return }
+
+        let target = convertTopLeftRect(h.rect).insetBy(dx: -4, dy: -4)
+        let tip = convertTopLeftPoint(h.point)
+        let path = CGPath(roundedRect: target, cornerWidth: 9, cornerHeight: 9, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(cyanPrimary.withAlphaComponent(0.14 * alpha * pulse).cgColor)
+        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.setStrokeColor(cyanBright.withAlphaComponent(0.95 * alpha).cgColor)
+        ctx.setLineWidth(2.6)
+        ctx.strokePath()
+        let haloPath = CGPath(roundedRect: target.insetBy(dx: -3, dy: -3), cornerWidth: 12, cornerHeight: 12, transform: nil)
+        ctx.addPath(haloPath)
+        ctx.setStrokeColor(cyanPrimary.withAlphaComponent(0.45 * alpha * pulse).cgColor)
+        ctx.setLineWidth(4.0)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if !h.label.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+                .foregroundColor: textPrimary.withAlphaComponent(alpha),
+            ]
+            let text = h.label as NSString
+            let tSize = text.size(withAttributes: attrs)
+            let padX: CGFloat = 10
+            let padY: CGFloat = 5
+            let w = min(260, tSize.width + padX * 2)
+            let hgt = tSize.height + padY * 2
+            var px = tip.x - w / 2.0
+            var py = target.maxY + 10
+            if py + hgt > bounds.maxY - 10 {
+                py = target.minY - hgt - 10
+            }
+            px = max(bounds.minX + 10, min(px, bounds.maxX - w - 10))
+            py = max(bounds.minY + 10, min(py, bounds.maxY - hgt - 10))
+            let pill = CGRect(x: px, y: py, width: w, height: hgt)
+            let pillPath = CGPath(roundedRect: pill, cornerWidth: hgt / 2.0, cornerHeight: hgt / 2.0, transform: nil)
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 10, color: NSColor.black.withAlphaComponent(0.42 * alpha).cgColor)
+            ctx.addPath(pillPath)
+            ctx.setFillColor(hexColor(0x0F172A, alpha: 0.94 * alpha).cgColor)
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.addPath(pillPath)
+            ctx.setStrokeColor(cyanBright.withAlphaComponent(0.85 * alpha).cgColor)
+            ctx.setLineWidth(1.3)
+            ctx.strokePath()
+            ctx.restoreGState()
+            text.draw(
+                with: CGRect(x: px + padX, y: py + padY, width: w - padX * 2, height: tSize.height),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                attributes: attrs
+            )
+        }
     }
 }
 
@@ -1469,6 +1605,10 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             handleState(obj)
         case "action":
             handleAction(obj)
+        case "numbers":
+            handleNumbers(obj)
+        case "highlight":
+            handleHighlight(obj)
         case "hide":
             hideAll()
         case "quit":
@@ -1661,12 +1801,70 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         timer = nil
     }
 
-    private func tick() {
-        guard active else {
-            stopTimer()
+    private func ensureOverlayFrame() {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let screenFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let primaryH = NSScreen.screens.first?.frame.height ?? screenFrame.height
+        overlayPanel.setFrame(screenFrame, display: false)
+        overlayView.frame = NSRect(origin: .zero, size: screenFrame.size)
+        overlayView.primaryScreenHeight = primaryH
+    }
+
+    private func handleNumbers(_ obj: [String: Any]) {
+        let rawItems = (obj["items"] as? [[String: Any]]) ?? []
+        if rawItems.isEmpty {
+            overlayView.numberBadges.removeAll()
+            overlayView.needsDisplay = true
+            if !active && overlayView.highlight == nil {
+                overlayPanel.orderOut(nil)
+            }
             return
         }
+        var parsed: [NumberBadge] = []
+        for item in rawItems {
+            guard let n = intVal(item["n"]),
+                  let bx = doubleVal(item["bx"]),
+                  let by = doubleVal(item["by"]) else {
+                continue
+            }
+            let rect = rectFromArray(item["rect"]) ?? CGRect(x: bx - 12, y: by - 12, width: 24, height: 24)
+            parsed.append(NumberBadge(n: n, point: CGPoint(x: bx, y: by), rect: rect))
+        }
+        ensureOverlayFrame()
+        overlayView.numberBadges = parsed
+        overlayPanel.orderFrontRegardless()
+        overlayView.needsDisplay = true
+    }
+
+    private func handleHighlight(_ obj: [String: Any]) {
+        guard let x = doubleVal(obj["x"]), let y = doubleVal(obj["y"]) else { return }
+        let rect = rectFromArray(obj["rect"]) ?? CGRect(x: x - 28, y: y - 18, width: 56, height: 36)
+        let label = (obj["label"] as? String) ?? ""
+        ensureOverlayFrame()
+        overlayView.highlight = ActiveHighlight(
+            rect: rect,
+            point: CGPoint(x: x, y: y),
+            label: label,
+            createdAt: ProcessInfo.processInfo.systemUptime
+        )
+        overlayPanel.orderFrontRegardless()
+        ensureTimer()
+        overlayView.needsDisplay = true
+    }
+
+    private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
+        if !active {
+            overlayView.advance(now: now)
+            overlayView.needsDisplay = true
+            if overlayView.highlight == nil {
+                stopTimer()
+                if overlayView.numberBadges.isEmpty {
+                    overlayPanel.orderOut(nil)
+                }
+            }
+            return
+        }
         if doneHideAt > 0 && now >= doneHideAt {
             hideAll()
             return
@@ -1692,10 +1890,15 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         targetWindowRect = .zero
         pendingSequence.removeAll()
         takeoverMonitor.setEnabled(false)
-        stopTimer()
         overlayView.active = false
         overlayView.clearEffects()
-        overlayPanel.orderOut(nil)
+        overlayView.highlight = nil
+        if overlayView.numberBadges.isEmpty {
+            stopTimer()
+            overlayPanel.orderOut(nil)
+        } else {
+            overlayView.needsDisplay = true
+        }
         guidePanel.orderOut(nil)
         startedEpochMs = 0
     }

@@ -989,8 +989,53 @@ class NocaOverlayController:
             payload["pill_frame"] = pill_frame
         self._send(payload)
 
+    def show_numbers(self, items: list[dict]) -> None:
+        if not self._enabled:
+            return
+        if not items:
+            self.hide_numbers()
+            return
+        if not self._ensure_started():
+            return
+        self._send({"cmd": "numbers", "items": list(items)})
+
+    def hide_numbers(self) -> None:
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            self._send({"cmd": "numbers", "items": []})
+
+    def show_highlight(
+        self,
+        *,
+        x: float,
+        y: float,
+        rect: list[float] | None = None,
+        label: str = "",
+    ) -> None:
+        if not self._enabled or not self._ensure_started():
+            return
+        payload: dict = {"cmd": "highlight", "x": float(x), "y": float(y), "label": str(label or "")}
+        if rect and len(rect) == 4:
+            payload["rect"] = [float(v) for v in rect]
+        self._send(payload)
+
     def emit_action(self, cue: dict) -> None:
-        if not self._enabled or not self._active or not isinstance(cue, dict):
+        if not self._enabled or not isinstance(cue, dict):
+            return
+        kind = cue.get("kind")
+        if kind == "numbers":
+            self.show_numbers(cue.get("items") or [])
+            return
+        if kind == "highlight":
+            self.show_highlight(
+                x=float(cue.get("x") or 0),
+                y=float(cue.get("y") or 0),
+                rect=cue.get("rect"),
+                label=str(cue.get("label") or ""),
+            )
+            return
+        if not self._active:
             return
         self._send({"cmd": "action", **cue})
 
