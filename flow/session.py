@@ -30,7 +30,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
-from . import agents, acp, answer_styles, jobs, kinds, perspectives, screen, sessions, takeback
+from . import agents, acp, answer_styles, jobs, kinds, perspectives, privacy_shield, screen, sessions, takeback
 from .asr import Transcriber
 from .clean import draft_speech, route_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
@@ -3423,13 +3423,20 @@ class Session:
         refined, self._refined = self._refined, None
         # Handed over: whatever was on the panel has been sent.
         self._refine_open = False
+        shield_block = privacy_shield.check_target(
+            app=self.target_app if isinstance(self.target_app, str) else "",
+            title=self.target_title if isinstance(getattr(self, "target_title", None), str) else "",
+            enabled=bool(getattr(self.profile, "privacy_shield", True)),
+            extra_apps=getattr(self.profile, "privacy_shield_apps", ()) or (),
+        )
         if refined is not None and refined["text"].strip() == text:
             corrected = decode.get("corrected", "") if decode else ""
             corrected = corrected or refined["heard"]
             fields.update(heard=refined["heard"], corrected=corrected,
                           outcome="refined", style=refined.get("style", self.refine_kind))
-            entry = self.history.add(REFINED, text, cli=refined["cli"],
-                                     secs=refined["secs"], **fields)
+            entry = None if shield_block.blocked else self.history.add(
+                REFINED, text, cli=refined["cli"], secs=refined["secs"], **fields
+            )
             self.egress.append(make_entry(REFINED, text, cli=refined["cli"],
                                           heard=refined["heard"], corrected=corrected))
         else:
@@ -3445,7 +3452,7 @@ class Session:
                     # Save the same pending suffix Paste last offers in memory.
                     # It can span several pauses after the destination closes.
                     fields["last_phrase"] = len(recovery)
-            entry = self.history.add(DICTATED, text, **fields)
+            entry = None if shield_block.blocked else self.history.add(DICTATED, text, **fields)
         self._refine_failed = False
         landed = refined is not None and refined["text"].strip() == text
         self._track_paste(raw, how, window, submitted,
@@ -5800,6 +5807,17 @@ class Session:
         except Exception:
             hwnd = None
         app = self.target_app if isinstance(self.target_app, str) else ""
+        title = self.target_title if isinstance(getattr(self, "target_title", None), str) else ""
+        decision = privacy_shield.check_target(
+            app=app,
+            title=title,
+            enabled=bool(getattr(self.profile, "privacy_shield", True)),
+            extra_apps=getattr(self.profile, "privacy_shield_apps", ()) or (),
+        )
+        if decision.blocked:
+            self._emit("note", f"Privacy Shield blocked screen capture ({decision.reason})")
+            self._resume_ask()
+            return
         self._screen_gen += 1
         gen = self._screen_gen
         self._screen_taking = True

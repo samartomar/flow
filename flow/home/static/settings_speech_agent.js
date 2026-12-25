@@ -12,10 +12,10 @@
       "Dictation is unavailable until a speech model is ready.";
     return `${state}, ${amount}. ${available}`;
   };
-  const scheduleProgress = (model, context) => {
+  const scheduleProgress = (model, context, extraBusy = false) => {
     clearTimeout(progressTimer);
     progressTimer = 0;
-    if (!["downloading", "waiting", "loading"].includes(model.state)) return;
+    if (!extraBusy && !["downloading", "waiting", "loading"].includes(model.state)) return;
     progressTimer = setTimeout(() => {
       if (currentSection === "speech" && context.current?.() === "settings") {
         context.run(() => context.api("settings"));
@@ -61,11 +61,24 @@
     render(data, context) {
       currentSection = "speech";
       const model = data.speech_model || {};
-      scheduleProgress(model, context);
+      const st = data.smart_turn || {};
+      scheduleProgress(model, context, !!st.downloading);
+      const stMeta = st.downloading
+        ? `Downloading… ${Math.round(((Number(st.done) || 0) / Math.max(1, Number(st.total) || 1)) * 100)}%`
+        : st.installed ? "Installed · acoustic end-of-turn active"
+        : st.error ? esc(st.error)
+        : `${esc(st.size_text || "8.3 MB")} · acoustic end-of-turn`;
+      const stBtn = st.downloading
+        ? `<button type="button" class="btn btn-secondary sm" disabled>Downloading…</button>`
+        : st.installed
+          ? `<button type="button" class="btn btn-secondary sm" data-act="smart-turn-action" data-action="remove">Remove</button>`
+          : `<button type="button" class="btn btn-secondary sm" data-act="smart-turn-action" data-action="download">Download</button>`;
       return `<div class="settings-rows settings-speech-rows">` +
         `<div class="settings-value-row"><span class="settings-name">Recognition</span>` +
         `<span class="settings-value">On ${context.HERE}. Your voice never leaves it.</span></div>` +
         recognition(model) +
+        `<div class="settings-value-row"><span class="settings-name">End-of-turn (Smart Turn v3.2)</span>` +
+        `<span class="settings-value">Local prosodic turn detection<span class="settings-detail" role="status">${stMeta}</span></span>${stBtn}</div>` +
         window.FlowSettings.switchRow({
           name: "Developer vocabulary",
           value: "Fix technical terms in context (your Dictionary always takes precedence)",
@@ -86,6 +99,13 @@
         context.run(() => context.api("settings/dev_vocab", {
           on: element.getAttribute("aria-checked") !== "true",
         }));
+      },
+      "smart-turn-action": (element, context) => {
+        const action = element.dataset.action || "download";
+        context.run(async () => {
+          await context.api("settings/smart_turn", {action});
+          return context.api("settings");
+        }, action === "remove" ? "Removed Smart Turn v3.2" : "Downloading Smart Turn v3.2…");
       },
       "speech-choose": (element, context) =>
         context.run(() => context.api("settings/build", {build: element.dataset.build})),
@@ -351,6 +371,12 @@
 
     // Clean daily-driver Voice & Safety switches.
     html += `<div class="noca-subhead">Voice &amp; Safety</div>`;
+    html += window.FlowSettings.switchRow({
+      name: "Privacy Shield",
+      value: "Block password managers & banking tabs and redact secrets before Ask, History, or NOCA sees them.",
+      on: data.privacy_shield?.enabled !== false,
+      action: "privacy-shield-toggle",
+    });
     html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
     html += toggleRow("Continuous voice", "Auto-send after a pause, answer prompts by voice, and stay ready for your next task.", "continuous", n.continuous);
     html += toggleRow("Voice feedback", "Speak questions, approval prompts, and finished results aloud.", "talkback", n.talkback);
@@ -485,6 +511,11 @@
         return nocaAction(c, "set_api_key", {api_key: apiKey}, "Key saved");
       },
       "noca-clear-key": (_el, c) => nocaAction(c, "clear_api_key", {}, "Key removed"),
+      "privacy-shield-toggle": (el, c) => {
+        c.run(() => c.api("settings/privacy_shield", {
+          on: el.getAttribute("aria-checked") !== "true",
+        }), "Saved");
+      },
       "read-answers": (element, context) => {
         context.run(() => context.api("settings/read_answers", {
           on: element.getAttribute("aria-checked") !== "true",

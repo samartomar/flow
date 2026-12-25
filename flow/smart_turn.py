@@ -121,14 +121,24 @@ class SmartTurnPredictor:
         shape = getattr(inp, "shape", ()) or ()
         self._expects_mel = len(shape) != 2
 
+    def reload(self) -> None:
+        """Reset lazy init state so a newly downloaded model file loads without restart."""
+        with self._lock:
+            self._init_attempted = False
+            self._session = None
+
     def _ensure_session(self):
         with self._lock:
-            if self._init_attempted:
+            if self._session is not None:
                 return self._session
-            self._init_attempted = True
             path = self._model_path if self._model_path is not None else find_model_path()
             if path is None or not Path(path).is_file():
+                # Do not latch `_init_attempted` when absent so a one-click download
+                # activates on the next utterance without requiring an app restart.
                 return None
+            if self._init_attempted:
+                return None
+            self._init_attempted = True
             try:
                 import onnxruntime as ort
 
