@@ -1005,6 +1005,10 @@ def resolve_role_models(
         return routes
     primary_id = str(primary_model.get("id") or "")
     primary_url = str(primary_model.get("base_url") or "").rstrip("/")
+    # Never hijack a user-selected remote BYOK model's planner/terminal/browser roles
+    # onto a smaller local model (e.g. spark-x2.6-4b).
+    if is_remote_endpoint(primary_url):
+        return routes
 
     fast_candidates: list[dict] = []
     for cand in available_models:
@@ -1014,7 +1018,7 @@ def resolve_role_models(
         curl = str(cand.get("base_url") or "").rstrip("/")
         if not cid or not curl or cid == primary_id:
             continue
-        if curl == primary_url:
+        if curl == primary_url or is_remote_endpoint(curl):
             continue
         if _is_fast_text_model(cand):
             fast_candidates.append(cand)
@@ -1658,6 +1662,41 @@ def _short_model_label(model_id: str) -> str:
     return name.removesuffix("-GGUF")
 
 
+_NUMERIC_STEP_ID_RE = re.compile(r"^(?:step[-_ ]?)?\d+$", re.IGNORECASE)
+
+
+def _human_step_title(step_id: str, description: str = "") -> str:
+    raw_id = str(step_id or "").strip()
+    if raw_id and not _NUMERIC_STEP_ID_RE.match(raw_id):
+        return raw_id.replace("-", " ").replace("_", " ").strip()
+    desc = " ".join(str(description or "").strip().split())
+    if desc:
+        short = re.split(r"(?<=[.;:])\s+", desc, maxsplit=1)[0].rstrip(".;:")
+        if len(short) > 44:
+            short = short[:43].rsplit(" ", 1)[0] + "…"
+        return short
+    if raw_id:
+        return raw_id if raw_id.lower().startswith("step") else f"Step {raw_id}"
+    return ""
+
+
+def _format_retry_label(data: dict) -> str:
+    raw_status = data.get("status")
+    status = int(raw_status) if isinstance(raw_status, int) and not isinstance(raw_status, bool) else 0
+    raw_attempt = data.get("attempt")
+    attempt = int(raw_attempt) if isinstance(raw_attempt, int) and not isinstance(raw_attempt, bool) else 0
+    suffix = f" ({attempt})" if attempt > 1 else ""
+    if status == 429:
+        return f"Rate limited (429) · retrying{suffix}…"
+    if status == 402:
+        return f"Credits needed (402) · retrying{suffix}…"
+    if status in (401, 403):
+        return f"API key rejected ({status})"
+    if 500 <= status < 600:
+        return f"Provider error ({status}) · retrying{suffix}…"
+    return "Retrying model request…"
+
+
 def _extract_step_label(data: dict) -> str:
     steps = data.get("steps") or []
     for step in reversed(steps):
@@ -1729,10 +1768,12 @@ def read_task_progress_from_db(db_path: Path, task_id: str) -> dict | None:
             except (json.JSONDecodeError, ValueError):
                 plan_steps = []
         step_index_map: dict[str, int] = {}
+        step_desc_map: dict[str, str] = {}
         for idx, step in enumerate(plan_steps, 1):
             sid = str(step.get("id") or "").strip()
             if sid:
                 step_index_map[sid] = idx
+                step_desc_map[sid] = str(step.get("description") or "").strip()
         total_steps = len(plan_steps)
 
         events = con.execute(
@@ -1776,7 +1817,7 @@ def read_task_progress_from_db(db_path: Path, task_id: str) -> dict | None:
                 elif ev == "model_request":
                     action_label = "Thinking…"
                 elif ev == "model_retry":
-                    action_label = "Retrying model request…"
+                    action_label = _format_retry_label(data)
         elif kind == "progress" and not step_id:
             started = data.get("started_steps")
             if isinstance(started, list) and started:
@@ -1784,7 +1825,7 @@ def read_task_progress_from_db(db_path: Path, task_id: str) -> dict | None:
         if step_id and action_label:
             break
 
-    step_name = step_id.replace("-", " ").replace("_", " ").strip()
+    step_name = _human_step_title(step_id, step_desc_map.get(step_id, ""))
     step_idx = step_index_map.get(step_id, 0)
     if step_idx and total_steps:
         step_prefix = f"Step {step_idx}/{total_steps} · {step_name}"
@@ -2779,37 +2820,58 @@ class NocaManager:
             return json.loads(resp.read().decode("utf-8"))
 
     def _llm_chat_once(self, model: dict, messages: list[dict], *, timeout: float = 30.0) -> str:
-        url = f"{str(model['base_url']).rstrip('/')}/chat/completions"
+        base_url = str(model.get("base_url") or "")
+        url = f"{base_url.rstrip('/')}/chat/completions"
+        remote = is_remote_endpoint(base_url)
+        is_openrouter = endpoint_host(base_url) == "openrouter.ai"
+        effort = _pick_reasoning_effort(model)
         body: dict = {
             "model": model["id"],
             "messages": messages,
             "temperature": 0.0,
-            "max_tokens": 512,
+            "max_tokens": 1536 if remote else 768,
         }
-        effort = _pick_reasoning_effort(model)
-        if effort:
+        if is_openrouter:
+            body["reasoning"] = {"effort": effort or "minimal"}
+        elif effort:
             body["reasoning_effort"] = effort
-        base_url = str(model.get("base_url") or "")
-        remote = is_remote_endpoint(base_url)
         token = self.get_api_key(base_url) if remote else "local"
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if endpoint_host(base_url) == "openrouter.ai":
+        if is_openrouter:
             headers.update(_OPENROUTER_HEADERS)
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            parsed = json.loads(resp.read().decode("utf-8"))
+
+        def _post(payload: dict) -> dict:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        parsed = _post(body)
         choices = parsed.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             return ""
         msg = choices[0].get("message") or {}
-        return str(msg.get("content") or "")
+        content = str(msg.get("content") or "")
+        if (
+            is_openrouter
+            and not content.strip()
+            and (msg.get("reasoning") or msg.get("reasoning_content"))
+        ):
+            retry_body = dict(body)
+            retry_body["reasoning"] = {"effort": "none"}
+            retry_body["max_tokens"] = 2048
+            parsed = _post(retry_body)
+            choices = parsed.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                msg = choices[0].get("message") or {}
+                content = str(msg.get("content") or "")
+        return content
 
     def _emit_overlay_cue(self, cue: dict | None) -> None:
         if cue and callable(self._on_overlay_event):

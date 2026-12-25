@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -30,11 +31,40 @@ BUNDLE_RESOURCES = Path.home() / "Applications" / "Flow.app" / "Contents" / "Res
 DEFAULT_COORDINATE_SCALE = 1000
 
 
-def _human_step_label(step_id: str) -> str:
-    text = str(step_id or "").replace("-", " ").replace("_", " ").strip()
-    if not text:
-        return "Working"
-    return text[:1].upper() + text[1:]
+_NUMERIC_STEP_ID_RE = re.compile(r"^(?:step[-_ ]?)?\d+$", re.IGNORECASE)
+
+
+def _human_step_label(step_id: str, description: str = "") -> str:
+    raw_id = str(step_id or "").strip()
+    if raw_id and not _NUMERIC_STEP_ID_RE.match(raw_id):
+        text = raw_id.replace("-", " ").replace("_", " ").strip()
+        return text[:1].upper() + text[1:]
+    desc = " ".join(str(description or "").strip().split())
+    if desc:
+        short = re.split(r"(?<=[.;:])\s+", desc, maxsplit=1)[0].rstrip(".;:")
+        if len(short) > 44:
+            short = short[:43].rsplit(" ", 1)[0] + "…"
+        return short[:1].upper() + short[1:]
+    if raw_id:
+        return raw_id if raw_id.lower().startswith("step") else f"Step {raw_id}"
+    return "Working"
+
+
+def _format_retry_label(data: dict) -> str:
+    raw_status = data.get("status")
+    status = int(raw_status) if isinstance(raw_status, int) and not isinstance(raw_status, bool) else 0
+    raw_attempt = data.get("attempt")
+    attempt = int(raw_attempt) if isinstance(raw_attempt, int) and not isinstance(raw_attempt, bool) else 0
+    suffix = f" ({attempt})" if attempt > 1 else ""
+    if status == 429:
+        return f"Rate limited (429) · retrying{suffix}…"
+    if status == 402:
+        return f"Credits needed (402) · retrying{suffix}…"
+    if status in (401, 403):
+        return f"API key rejected ({status})"
+    if 500 <= status < 600:
+        return f"Provider error ({status}) · retrying{suffix}…"
+    return "Retrying model request…"
 
 
 def _describe_tool_action(tool: str, args: dict) -> str:
@@ -441,7 +471,7 @@ class NocaOverlayTracker:
             self._action_label = "Thinking…"
             return
         if ev == "model_retry":
-            self._action_label = "Retrying model request…"
+            self._action_label = _format_retry_label(data)
             return
 
         if ev == "tool_started":
@@ -606,12 +636,15 @@ class NocaOverlayTracker:
                 self._handle_event(str(kind or ""), data, emitted_actions)
 
         step_index_map: dict[str, int] = {}
+        step_desc_map: dict[str, str] = {}
         checklist: list[dict] = []
         for idx, step in enumerate(plan_steps, 1):
             sid = str(step.get("id") or "").strip()
             if not sid:
                 continue
+            desc = str(step.get("description") or "").strip()
             step_index_map[sid] = idx
+            step_desc_map[sid] = desc
             if sid in completed_ids or status == "succeeded":
                 st = "completed"
             elif sid == self._step_id and status in ("planning", "running", "awaiting_input"):
@@ -620,7 +653,7 @@ class NocaOverlayTracker:
                 st = "pending"
             checklist.append({
                 "id": sid,
-                "label": _human_step_label(sid),
+                "label": _human_step_label(sid, desc),
                 "profile": str(step.get("profile") or ""),
                 "status": st,
             })
@@ -632,7 +665,7 @@ class NocaOverlayTracker:
                     s["status"] = "active"
                     break
 
-        step_name = self._step_id.replace("-", " ").replace("_", " ").strip()
+        step_name = _human_step_label(self._step_id, step_desc_map.get(self._step_id, "")) if self._step_id else ""
         step_idx = step_index_map.get(self._step_id, 0)
         total_steps = len(checklist)
         if step_idx and total_steps:
@@ -655,7 +688,7 @@ class NocaOverlayTracker:
             unit = "req" if used == 1 else "reqs"
             action_footer = f"{action_footer} · {used} {unit}"
 
-        step_speech = _human_step_label(self._step_id) if self._step_id else ""
+        step_speech = step_name
         return {
             "status": status,
             "used_requests": used,
