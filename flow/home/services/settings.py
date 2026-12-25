@@ -325,7 +325,7 @@ class SettingsService:
             return mgr.snapshot()
         if action == "refresh":
             return mgr.refresh_sync()
-        if action in ("enable", "auto_approve", "talkback", "continuous"):
+        if action in ("enable", "auto_approve", "talkback", "continuous", "debug_log"):
             self.api._need_profile()
             want = bool(body.get("on"))
             key = {
@@ -333,6 +333,7 @@ class SettingsService:
                 "auto_approve": "auto_approve",
                 "talkback": "talkback",
                 "continuous": "continuous",
+                "debug_log": "debug_log",
             }[action]
             snap = mgr.configure(**{key: want})
             if action == "enable":

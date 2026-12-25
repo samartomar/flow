@@ -73,6 +73,11 @@ NOCA_ROLES: tuple[str, ...] = (
     "vision",
 )
 _FAST_TEXT_HINTS = ("spark", "4b", "3b", "7b", "8b", "9b", "mini", "nano", "small", "tiny", "flash")
+_FAST_TEXT_RE = re.compile(
+    r"(?:^|[^a-z0-9])(3b|4b|7b|8b|9b|spark|mini|nano|small|tiny|flash)(?:$|[^a-z0-9])",
+    re.I,
+)
+DEBUG_LOG_MAX_BYTES = 1_000_000
 _REASONING_HINTS = ("muse-glimmer", "qwen3", "qwen4", "nemotron", "deepseek", "kimi", "glm")
 _VISION_HINTS = ("vl", "vision", "glimmer", "gemma-4", "gemma4", "llava", "pixtral", "internvl")
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
@@ -341,8 +346,7 @@ def _pick_model(models: list[dict], endpoint: str = "", model_id: str = "") -> d
 
 
 def _is_fast_text_model(model: dict) -> bool:
-    low = str(model.get("id") or "").lower()
-    return any(hint in low for hint in _FAST_TEXT_HINTS)
+    return _FAST_TEXT_RE.search(str(model.get("id") or "")) is not None
 
 
 def resolve_role_models(
@@ -351,26 +355,26 @@ def resolve_role_models(
 ) -> dict[str, dict]:
     """Build per-role model routing with safe single-model fallback.
 
-    Never splits roles across two different models sharing the same Splash
-    on-demand `base_url`, because switching model IDs on that broker evicts
-    and reloads the resident 30B vision model.
+    Never splits roles across two different models sharing the same `base_url`
+    (e.g. a single-slot Splash broker on `127.0.0.1:18870`, regardless of whether
+    discovery tagged it as `"splash"` or `"custom"`), because switching model IDs
+    on the same port evicts and cold-reloads the resident vision model.
     """
     routes = {role: primary_model for role in NOCA_ROLES}
     if not available_models:
         return routes
     primary_id = str(primary_model.get("id") or "")
-    primary_url = str(primary_model.get("base_url") or "")
-    primary_is_splash = str(primary_model.get("source") or "").lower() == "splash"
+    primary_url = str(primary_model.get("base_url") or "").rstrip("/")
 
     fast_candidates: list[dict] = []
     for cand in available_models:
         if not isinstance(cand, dict):
             continue
         cid = str(cand.get("id") or "")
-        curl = str(cand.get("base_url") or "")
+        curl = str(cand.get("base_url") or "").rstrip("/")
         if not cid or not curl or cid == primary_id:
             continue
-        if primary_is_splash and curl == primary_url:
+        if curl == primary_url:
             continue
         if _is_fast_text_model(cand):
             fast_candidates.append(cand)
@@ -394,7 +398,7 @@ def _pick_reasoning_effort(model_info: dict) -> str | None:
             return lower_map["none"]
         return str(efforts[0])
     low_id = str(model_info.get("id") or "").lower()
-    if any(hint in low_id for hint in _FAST_TEXT_HINTS):
+    if _is_fast_text_model(model_info):
         return None
     if any(hint in low_id for hint in _REASONING_HINTS):
         return "low"
@@ -638,26 +642,35 @@ _install_image_downscale_shim()
 
 _MACOS_DESKTOP_SKILL = """---
 name: macos-desktop
-description: Launch, focus, and automate common macOS desktop apps quickly and reliably without wasted discovery turns.
+description: ALWAYS launch macOS apps (Calculator, FaceTime, Contacts, Notes, TextEdit, Messages, Safari, Chrome, etc.) using a single terminal_use step (`open -a "App Name"`), NEVER computer_use. For launch-only requests, plan only that one terminal_use step. Use computer_use only after launch (or for follow-ups) to click, press, or type inside the app.
 kind: planning
 profiles: [terminal_use, computer_use, browser_use]
 ---
 ## Hard Rules
 - NEVER call `osascript` with `"System Events"` (fails with `-25211` because `osascript` lacks Assistive Access).
-- NEVER scan `/Applications`, `/System/Applications`, or run `mdfind` for standard macOS apps (`Calculator`, `TextEdit`, `Notes`, `Safari`, `Google Chrome`, `Finder`, `Calendar`, `Messages`, `Terminal`, `Preview`).
+- NEVER scan `/Applications`, `/System/Applications`, or run `mdfind` for standard macOS apps (`Calculator`, `FaceTime`, `Contacts`, `Notes`, `TextEdit`, `Messages`, `Mail`, `Calendar`, `Safari`, `Google Chrome`, `Finder`, `Preview`, `Terminal`, `System Settings`).
 - NEVER use Spotlight (`Cmd+Space`) or Launchpad. Always launch apps in `terminal_use` with one command and finish the step immediately.
 - NEVER call `accessibility(command="roots")` unless `accessibility(command="windows")` returned no matching window (calling `roots` floods context and triggers slow compaction).
 - Common alias: if the user says "Notepad", use `TextEdit`.
 
+## Launch-Only Requests (Single Step!)
+If the user ONLY asks to open or launch an app (for example "Open Calculator", "Open FaceTime", "Open Contacts", "Open Notes", "Open TextEdit", "Open Safari", "Open Messages"):
+- Plan a **SINGLE `terminal_use` step** running `open -a "<App Name>" && sleep 0.4` and finish immediately.
+- Do NOT add a `computer_use` step unless the user also asked to click, press, type, read, or interact inside the app.
+
+## Follow-Up Requests
+When the user gives a short follow-up referencing the app from recent context (for example "press 7 8 9", "press equals", "type hello"):
+- Interact directly with that app's window (or the frontmost app) via `accessibility(command="windows")` without re-launching it unless it is not open.
+
 ## App Recipes
 ### Calculator
-1. `terminal_use`: run `open -a "Calculator" && sleep 0.4` and finish the step immediately (do not verify with `osascript`).
+1. If not already open, `terminal_use`: run `open -a "Calculator" && sleep 0.4` and finish the step immediately (do not verify with `osascript`).
 2. `computer_use`: call `accessibility(command="windows")`, get Calculator's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)` once.
-3. Batch ALL button `press` actions (press Clear/All Clear first if display is non-zero, then digits, operator, digits, and Equals) in a SINGLE `computer_action` call.
+3. Batch ALL button `press` actions (press Clear/All Clear first only if starting a new expression and display is non-zero, then digits, operator, digits, and Equals) in a SINGLE `computer_action` call.
 4. Verify the final display with ONE `accessibility(command="snapshot", root_id=...)` and finish. Skip full-desktop screenshots unless needed.
 
 ### TextEdit (and "Notepad")
-1. `terminal_use`: create a fresh empty document and open it directly so macOS skips the Open dialog:
+1. If not already open, `terminal_use`: create a fresh empty document and open it directly so macOS skips the Open dialog:
    `f="${TMPDIR:-/tmp}/flow-note-$(date +%s).txt" && : > "$f" && open -a "TextEdit" "$f" && sleep 0.5 && echo "$f"`
    Finish the step immediately.
 2. `computer_use`: call `accessibility(command="windows")`, get TextEdit's `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`.
@@ -665,8 +678,11 @@ profiles: [terminal_use, computer_use, browser_use]
 4. Verify the typed text in ONE `accessibility(command="snapshot", root_id=...)` and finish.
 
 ### Notes
-1. `terminal_use`: run `open -a "Notes" && sleep 0.5` and finish.
+1. If not already open, `terminal_use`: run `open -a "Notes" && sleep 0.5` and finish.
 2. `computer_use`: call `accessibility(command="windows")`, get Notes' `macos_ax` `root_id`, call `accessibility(command="snapshot", root_id=...)`, press New Note (or `hotkey` `["command", "n"]` after focusing the window), then `type_text`.
+
+### FaceTime / Contacts / Messages / Mail / Calendar
+- Launch with `open -a "<App Name>" && sleep 0.4` in `terminal_use`. For follow-ups, inspect the app window via `accessibility(command="windows")` -> `snapshot`.
 
 ### Browser (Chrome / Safari / web)
 - Prefer `browser_use` for web navigation, reading, and form filling.
@@ -914,6 +930,7 @@ class NocaManager:
         self._on_change = on_change
         self._on_overlay_event = on_overlay_event
         self._lock = threading.Lock()
+        self._log_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._active_proc: subprocess.Popen | None = None
         self._services_started_by_flow = False
@@ -977,6 +994,10 @@ class NocaManager:
         return self.creds_dir / "ca.pem"
 
     @property
+    def debug_log_path(self) -> Path:
+        return self.root / "flow-noca.jsonl"
+
+    @property
     def computer_binary(self) -> Path:
         suffix = ".exe" if sys.platform == "win32" else ""
         return self.controllers_dir / f"computer_controller{suffix}"
@@ -1022,6 +1043,30 @@ class NocaManager:
         return bool(getattr(self.profile, "noca_continuous", False))
 
     @property
+    def debug_log(self) -> bool:
+        return bool(getattr(self.profile, "noca_debug_log", False))
+
+    def log_event(self, kind: str, **fields) -> None:
+        """Append one structured JSONL event when the opt-in session debug log is enabled."""
+        if not self.debug_log:
+            return
+        record = {"ts": round(time.time(), 3), "kind": str(kind)}
+        record.update(fields)
+        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        path = self.debug_log_path
+        with self._log_lock:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.is_file() and path.stat().st_size >= DEBUG_LOG_MAX_BYTES:
+                    rotated = path.with_name(f"{path.name}.1")
+                    os.replace(path, rotated)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as handle:
+                    handle.write(line)
+            except OSError:
+                pass
+
+    @property
     def endpoint(self) -> str:
         val = getattr(self.profile, "noca_endpoint", "")
         return val.strip() if isinstance(val, str) else ""
@@ -1038,6 +1083,7 @@ class NocaManager:
         auto_approve: bool | None = None,
         talkback: bool | None = None,
         continuous: bool | None = None,
+        debug_log: bool | None = None,
         endpoint: str | None = None,
         model: str | None = None,
     ) -> dict:
@@ -1050,11 +1096,15 @@ class NocaManager:
                 self.profile.noca_talkback = bool(talkback)
             if continuous is not None:
                 self.profile.noca_continuous = bool(continuous)
+            if debug_log is not None:
+                self.profile.noca_debug_log = bool(debug_log)
             if endpoint is not None:
                 self.profile.noca_endpoint = str(endpoint).strip()[:200]
             if model is not None:
                 self.profile.noca_model = str(model).strip()[:200]
             self.profile.save()
+        if debug_log is True:
+            self.log_event("debug_log_enabled", endpoint=self.endpoint, model=self.selected_model)
         self._bump()
         if enabled is True:
             self.refresh_async(force=True)
@@ -1444,6 +1494,17 @@ class NocaManager:
                     self._recent_turns.append((prev_query, conclusion))
                     del self._recent_turns[:-MAX_RECENT_TURNS]
             self._revision += 1
+        if status in TERMINAL_STATES:
+            started_at = prev.get("started_at")
+            elapsed = round(max(0.0, time.monotonic() - started_at), 2) if isinstance(started_at, (int, float)) else None
+            self.log_event(
+                "task_done",
+                task_id=task_id,
+                status=status,
+                used_requests=used,
+                elapsed_sec=elapsed,
+                conclusion=conclusion[:240],
+            )
         return None
 
     def _apply_progress_snapshot(self, task_id: str, resp: dict) -> None:
@@ -1481,6 +1542,14 @@ class NocaManager:
                 self._on_change()
             except Exception:
                 pass
+        if changed:
+            self.log_event(
+                "task_step",
+                task_id=task_id,
+                step_id=step,
+                step_label=label,
+                used_requests=used,
+            )
 
     def _apply_live_progress(self, task_id: str, progress: dict) -> None:
         status = str(progress.get("status") or "")
@@ -1525,6 +1594,14 @@ class NocaManager:
                 self._on_change()
             except Exception:
                 pass
+        if changed:
+            self.log_event(
+                "task_step",
+                task_id=task_id,
+                step_id=step_id,
+                step_label=label,
+                used_requests=used,
+            )
         if actions and callable(self._on_overlay_event):
             for cue in actions:
                 try:
@@ -1761,6 +1838,15 @@ class NocaManager:
                         self._task["model_label"] = _short_model_label(model["id"])
                         self._task["role_routes"] = role_summary
                         self._revision += 1
+                self.log_event(
+                    "task_start",
+                    task_id=task_id,
+                    query=text,
+                    primary_model=model["id"],
+                    role_routes=role_summary,
+                    auto_approve=effective_auto,
+                    include_context=include_context,
+                )
                 services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return
@@ -1922,6 +2008,7 @@ class NocaManager:
                         token,
                     )
                     if resp.get("ok"):
+                        self.log_event("task_replan", task_id=task_id, message=msg, ok=True)
                         if was_awaiting and not self._stop_event.is_set():
                             self._spawn_loop(
                                 task_id,
@@ -1937,8 +2024,10 @@ class NocaManager:
                         continue
                     break
                 if last_err:
+                    self.log_event("task_replan", task_id=task_id, message=msg, ok=False, error=last_err)
                     self._set_task_step(task_id, f"Steer unavailable: {last_err}")
             except Exception as exc:
+                self.log_event("task_replan", task_id=task_id, message=msg, ok=False, error=str(exc))
                 if not self._stop_event.is_set():
                     self._set_task_step(task_id, f"Steer failed: {exc}")
 
@@ -1959,6 +2048,8 @@ class NocaManager:
                 task["pending_request"] = None
                 task["finished_at"] = time.monotonic()
                 self._revision += 1
+        if task_id:
+            self.log_event("task_stop", task_id=task_id)
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -2009,6 +2100,8 @@ class NocaManager:
                 "auto_approve": self.auto_approve,
                 "talkback": self.talkback,
                 "continuous": self.continuous,
+                "debug_log": self.debug_log,
+                "debug_log_path": str(self.debug_log_path),
                 "endpoint": self.endpoint,
                 "selected_model": self.selected_model,
                 "installed": self.installed,

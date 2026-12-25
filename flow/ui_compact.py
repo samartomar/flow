@@ -2720,14 +2720,19 @@ class CompactPill(tk.Tk):
                         self._say(NO_WORDS)
                     return
                 from . import noca as noca_mod
+                log_noca = getattr(self, "_log_noca", None)
                 if was_continuous and noca_mod.is_tts_echo(
                     text,
                     getattr(self, "_noca_last_spoken", ""),
                     time.monotonic() - getattr(self, "_noca_speak_ended_at", 0.0),
                 ):
+                    if callable(log_noca):
+                        log_noca("voice_echo_dropped", kind=kind, text=text)
                     self._noca_continuous_handled = ""
                     self._noca_rearm_after = time.monotonic() + 0.35
                     return
+                if callable(log_noca):
+                    log_noca("voice_commit", kind=kind, text=text, continuous=was_continuous)
                 mgr = self._noca_manager()
                 if mgr is None:
                     return
@@ -4861,8 +4866,30 @@ class CompactPill(tk.Tk):
             self._ask_pending = False
             self._send_since = None
 
+    def _uses_native_noca_hud(self) -> bool:
+        mac_ws = getattr(self, "_mac_workspace", None)
+        return bool(sys.platform == "darwin" and callable(mac_ws) and mac_ws() is True)
+
+    def _log_noca(self, kind: str, **fields) -> None:
+        mgr = self._noca_manager()
+        log_fn = getattr(mgr, "log_event", None) if mgr is not None else None
+        if callable(log_fn):
+            log_fn(kind, **fields)
+
+    def _noca_pill_frame(self) -> list[float] | None:
+        try:
+            x = float(self.winfo_rootx())
+            y = float(self.winfo_rooty())
+            w = float(self.winfo_width())
+            h = float(self.winfo_height())
+            if w > 0 and h > 0:
+                return [x, y, w, h]
+        except Exception:
+            pass
+        return None
+
     def _ensure_noca_overlay(self):
-        if sys.platform != "darwin" or not self._mac_workspace():
+        if not self._uses_native_noca_hud():
             return None
         overlay = getattr(self, "_noca_overlay", None)
         if overlay is None:
@@ -4874,13 +4901,27 @@ class CompactPill(tk.Tk):
             def on_steer() -> None:
                 self._schedule_ui(self._handle_noca_overlay_steer)
 
+            def on_end_voice() -> None:
+                self._schedule_ui(self._handle_noca_overlay_end_voice)
+
             def on_takeover(reason: str) -> None:
                 self._schedule_ui(lambda: self._handle_noca_overlay_takeover(reason))
+
+            def on_event(ev: dict) -> None:
+                if ev.get("event") == "takeover":
+                    self._log_noca(
+                        "hud_takeover",
+                        reason=ev.get("reason", ""),
+                        detail=ev.get("detail", ""),
+                        elapsed_ms=ev.get("elapsed_ms", 0),
+                    )
 
             overlay = NocaOverlayController(
                 on_stop=on_stop,
                 on_steer=on_steer,
+                on_end_voice=on_end_voice,
                 on_takeover=on_takeover,
+                on_event=on_event,
             )
             self._noca_overlay = overlay
         mgr = self._noca_manager()
@@ -4907,24 +4948,62 @@ class CompactPill(tk.Tk):
 
     def _sync_noca_overlay(self, mgr, task: dict | None) -> None:
         status = (task or {}).get("status") if task else ""
-        if not task or status not in ("planning", "running", "awaiting_input"):
-            self._hide_noca_overlay()
+        cont = getattr(self, "_noca_continuous_active", False) is True
+        pill_frame = self._noca_pill_frame()
+        if task and status in ("planning", "running", "awaiting_input"):
+            overlay = self._ensure_noca_overlay()
+            if overlay is None:
+                return
+            overlay.update_state(
+                active=True,
+                status=str(status),
+                query=str(task.get("query") or ""),
+                model=str(task.get("model_label") or ""),
+                started_epoch_ms=float(task.get("started_epoch_ms") or 0.0),
+                used_requests=int(task.get("used_requests") or 0),
+                action_label=str(task.get("action_label") or task.get("step_label") or ""),
+                steps=task.get("steps") or [],
+                glow=True,
+                pill_frame=pill_frame,
+                takeover_enabled=True,
+            )
             return
-        overlay = self._ensure_noca_overlay()
-        if overlay is None:
+        if cont:
+            overlay = self._ensure_noca_overlay()
+            if overlay is None:
+                return
+            last_summary = ""
+            if task and status in ("succeeded", "failed"):
+                raw_sum = str(task.get("conclusion") or task.get("error") or "").strip()
+                last_summary = raw_sum.splitlines()[0][:80] if raw_sum else ""
+            live_words = (getattr(self, "_hold_words", "") or "").strip()
+            overlay.update_state(
+                active=True,
+                status="listening",
+                query=live_words,
+                summary=last_summary,
+                glow=False,
+                pill_frame=pill_frame,
+                takeover_enabled=False,
+            )
             return
-        overlay.update_state(
-            active=True,
-            status=str(status),
-            query=str(task.get("query") or ""),
-            model=str(task.get("model_label") or ""),
-            started_epoch_ms=float(task.get("started_epoch_ms") or 0.0),
-            used_requests=int(task.get("used_requests") or 0),
-            action_label=str(task.get("action_label") or task.get("step_label") or ""),
-            steps=task.get("steps") or [],
-        )
+        if task and status == "succeeded":
+            overlay = self._ensure_noca_overlay()
+            if overlay is not None:
+                raw_sum = str(task.get("conclusion") or "Completed.").strip()
+                overlay.update_state(
+                    active=True,
+                    status="done",
+                    summary=raw_sum.splitlines()[0][:90],
+                    glow=False,
+                    pill_frame=pill_frame,
+                    takeover_enabled=False,
+                )
+            return
+        self._hide_noca_overlay()
 
     def _handle_noca_overlay_stop(self) -> None:
+        self._log_noca("hud_stop")
         self._stop_noca_continuous("NOCA stopped")
         mgr = self._noca_manager()
         if mgr is not None:
@@ -4933,12 +5012,19 @@ class CompactPill(tk.Tk):
         self._sync_noca_card(force=False)
 
     def _handle_noca_overlay_steer(self) -> None:
+        self._log_noca("hud_steer")
         mgr = self._noca_manager()
         if mgr is None:
             return
         self._start_noca_capture(kind="steer", continuous=bool(getattr(mgr, "continuous", False)))
         if getattr(self, "_noca_capture", "") and self._strip_is_free():
             self._say("Speak how to redirect the task…")
+
+    def _handle_noca_overlay_end_voice(self) -> None:
+        self._log_noca("hud_end_voice")
+        self._stop_noca_continuous("NOCA voice ended")
+        self._hide_noca_overlay()
+        self._sync_noca_card(force=False)
 
     def _handle_noca_overlay_takeover(self, reason: str) -> None:
         self._stop_noca_continuous()
@@ -4999,6 +5085,9 @@ class CompactPill(tk.Tk):
         if mgr is not None and callable(getattr(mgr, "clear_recent_turns", None)):
             mgr.clear_recent_turns()
         if message:
+            log_noca = getattr(self, "_log_noca", None)
+            if callable(log_noca):
+                log_noca("voice_stop", reason=message)
             self._say(message)
         if callable(getattr(self, "_draw", None)):
             self._draw()
@@ -5146,7 +5235,14 @@ class CompactPill(tk.Tk):
             return
         snap = mgr.snapshot()
         task = snap.get("task")
-        if task and task.get("status") in ("planning", "running", "awaiting_input"):
+        if task and task.get("status") in ("planning", "running"):
+            self._noca_notice = ""
+            if self._uses_native_noca_hud():
+                self._handle_noca_overlay_steer()
+            else:
+                self._sync_noca_card(force=True)
+            return
+        if task and task.get("status") == "awaiting_input":
             self._noca_notice = ""
             self._sync_noca_card(force=True)
             return
@@ -5164,10 +5260,14 @@ class CompactPill(tk.Tk):
             if callable(getattr(mgr, "clear_recent_turns", None)):
                 mgr.clear_recent_turns()
             self._start_noca_capture(kind="task", continuous=True)
-            if self._noca_capture and self._strip_is_free():
-                self._say("NOCA voice on - speak a task, pause to send")
+            self._log_noca("voice_start", mode="continuous")
+            if self._noca_capture:
+                self._sync_noca_overlay(mgr, snap.get("task"))
+                if not self._uses_native_noca_hud() and self._strip_is_free():
+                    self._say("NOCA voice on - speak a task, pause to send")
         else:
             self._start_noca_capture(kind="task", continuous=False)
+            self._log_noca("voice_start", mode="single")
 
     def _noca_card_actions(self) -> list[tuple[str, str, bool]]:
         mgr = self._noca_manager()
@@ -5263,6 +5363,17 @@ class CompactPill(tk.Tk):
                 if elapsed >= 2 and f"{elapsed}s" not in step_label:
                     elapsed_str = f" · {elapsed}s"
             self._panel_result = f"{step_label}{elapsed_str}{auto}"
+        uses_hud = callable(getattr(self, "_uses_native_noca_hud", None)) and self._uses_native_noca_hud()
+        if uses_hud:
+            err_low = str(task.get("error") or task.get("conclusion") or "").lower()
+            needs_setup_card = status == "failed" and any(
+                k in err_low for k in ("local model", "permission", "settings")
+            )
+            if status != "awaiting_input" and not needs_setup_card:
+                if self._panel_mode == NOCA_TASK:
+                    self._close_panel()
+                self._draw()
+                return
         if force or self._panel_mode == NOCA_TASK or status == "awaiting_input":
             self._panel_mode = NOCA_TASK
             self._panel_open = True
@@ -5309,6 +5420,13 @@ class CompactPill(tk.Tk):
                 self._noca_partial_text = norm_live
                 self._noca_partial_since = now if norm_live else None
                 self._noca_listen_since = now
+                if getattr(self, "_noca_continuous_active", False) is True and callable(
+                    getattr(self, "_sync_noca_overlay", None)
+                ):
+                    mgr_live = self._noca_manager()
+                    if mgr_live is not None:
+                        snap_live = mgr_live.snapshot() if callable(getattr(mgr_live, "snapshot", None)) else {}
+                        self._sync_noca_overlay(mgr_live, snap_live.get("task"))
             partial_since = getattr(self, "_noca_partial_since", None)
             if (norm_live and partial_since is not None
                     and (now - partial_since) >= NOCA_PARTIAL_STABLE_SEC):

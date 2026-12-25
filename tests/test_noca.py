@@ -317,6 +317,10 @@ class NocaCoreTest(unittest.TestCase):
             self.assertIn("### Calculator", text)
             self.assertIn("### TextEdit", text)
             self.assertIn("### Notes", text)
+            self.assertIn("Launch-Only Requests", text)
+            self.assertIn("Follow-Up Requests", text)
+            self.assertIn("FaceTime", text)
+            self.assertIn("Contacts", text)
             self.assertIn("### Browser", text)
             self.assertIn("open -a", text)
 

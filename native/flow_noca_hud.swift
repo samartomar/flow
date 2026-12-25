@@ -20,8 +20,11 @@ private let guideMarginRight: CGFloat = 16
 private let guideMarginTop: CGFloat = 14
 private let maxVisibleSteps = 6
 private let tickInterval: TimeInterval = 1.0 / 60.0
-private let mouseTakeoverWindow: TimeInterval = 0.35
-private let mouseTakeoverDistance: CGFloat = 60.0
+private let mouseTakeoverWindow: TimeInterval = 0.30
+private let mouseTakeoverDistance: CGFloat = 320.0
+private let mouseDragTakeoverDistance: CGFloat = 120.0
+private let takeoverGraceSec: TimeInterval = 1.8
+private let doneAutoHideSec: TimeInterval = 3.0
 private let syntheticClickGuardSec: TimeInterval = 0.16
 private let syntheticClickGuardRadius: CGFloat = 16.0
 
@@ -135,6 +138,7 @@ private final class NonActivatingPanel: NSPanel {
 
 private final class OverlayCanvasView: NSView {
     var active = false
+    var showGlow = true
     var status = "running"
     var glowFadeStart: TimeInterval = 0
     var primaryScreenHeight: CGFloat = 0
@@ -233,7 +237,9 @@ private final class OverlayCanvasView: NSView {
         guard active, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let now = ProcessInfo.processInfo.systemUptime
 
-        drawEdgeGlow(ctx: ctx, now: now)
+        if showGlow {
+            drawEdgeGlow(ctx: ctx, now: now)
+        }
         drawSpotlights(ctx: ctx, now: now)
         drawRipples(ctx: ctx, now: now)
         drawCursor(ctx: ctx, now: now)
@@ -601,6 +607,13 @@ private final class GuideCardView: NSView {
         stroke: hexColor(0xF87171, alpha: 0.65),
         labelColor: hexColor(0xFEE2E2)
     )
+    private let endButton = HUDButton(
+        title: "End",
+        fill: hexColor(0x64748B, alpha: 0.28),
+        hoverFill: hexColor(0x64748B, alpha: 0.44),
+        stroke: hexColor(0x94A3B8, alpha: 0.60),
+        labelColor: hexColor(0xF1F5F9)
+    )
     private let queryLabel = NSTextField(labelWithString: "")
     private let dividerTop = NSView()
     private let dividerBottom = NSView()
@@ -610,6 +623,7 @@ private final class GuideCardView: NSView {
 
     var onStop: (() -> Void)?
     var onSteer: (() -> Void)?
+    var onEndVoice: (() -> Void)?
 
     private var accentColor = cyanPrimary
     private var stepRowViews: [NSView] = []
@@ -661,6 +675,11 @@ private final class GuideCardView: NSView {
         stopButton.action = #selector(stopTapped)
         addSubview(stopButton)
 
+        endButton.target = self
+        endButton.action = #selector(endTapped)
+        endButton.isHidden = true
+        addSubview(endButton)
+
         queryLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         queryLabel.textColor = textSecondary
         queryLabel.lineBreakMode = .byTruncatingTail
@@ -692,6 +711,7 @@ private final class GuideCardView: NSView {
 
     @objc private func stopTapped() { onStop?() }
     @objc private func steerTapped() { onSteer?() }
+    @objc private func endTapped() { onEndVoice?() }
 
     func updatePulse(now: TimeInterval) {
         pulsePhase = now
@@ -715,20 +735,92 @@ private final class GuideCardView: NSView {
         model: String,
         elapsedText: String,
         actionText: String,
+        summaryText: String,
         steps: [StepItem]
     ) -> CGFloat {
         currentStatus = status
-        accentColor = status == "awaiting_input" ? amberPrimary : cyanPrimary
+        let isListening = status == "listening"
+        let isDone = status == "done"
+        let isAwaiting = status == "awaiting_input"
+        accentColor = isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary)
         layer?.borderColor = accentColor.withAlphaComponent(0.50).cgColor
-        statusDot.layer?.backgroundColor = (status == "awaiting_input" ? amberPrimary : cyanBright).cgColor
-        actionLabel.textColor = status == "awaiting_input" ? amberPrimary : hexColor(0x7DD3FC)
+        statusDot.layer?.backgroundColor = (
+            isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright)
+        ).cgColor
+        actionLabel.textColor = isAwaiting ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC))
+
+        // Compact sleek layout for multi-turn "listening" and brief "done" states
+        if isListening || isDone {
+            let padX: CGFloat = 13
+            let topRowH: CGFloat = 24
+            let bodyH: CGFloat = 20
+            let hasSummary = !summaryText.isEmpty
+            let summaryH: CGFloat = hasSummary ? 18 : 0
+            let totalH = 12 + topRowH + 5 + bodyH + (hasSummary ? 4 + summaryH : 0) + 12
+
+            steerButton.isHidden = true
+            stopButton.isHidden = true
+            timerLabel.isHidden = true
+            dividerTop.isHidden = true
+            stepsContainer.isHidden = true
+            dividerBottom.isHidden = true
+            actionLabel.isHidden = true
+            hintLabel.isHidden = true
+            endButton.isHidden = !isListening
+
+            titleLabel.stringValue = isListening ? "NOCA · Listening" : "NOCA · Done"
+            modelLabel.stringValue = ""
+            queryLabel.stringValue = isListening
+                ? (query.isEmpty ? "Speak a task, pause to send" : query)
+                : (summaryText.isEmpty ? "Completed." : summaryText)
+            queryLabel.textColor = isDone ? textPrimary : textSecondary
+            queryLabel.isHidden = false
+
+            frame = NSRect(x: 0, y: 0, width: guideWidth, height: totalH)
+            effectView.frame = bounds
+            backdropView.frame = bounds
+
+            var y = totalH - 12 - topRowH
+            statusDot.frame = NSRect(x: padX, y: y + 8, width: 8, height: 8)
+            if isListening {
+                let endW: CGFloat = 44
+                endButton.frame = NSRect(x: guideWidth - padX - endW, y: y + 2, width: endW, height: 20)
+                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: endButton.frame.minX - padX - 20, height: 16)
+            } else {
+                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: guideWidth - padX * 2 - 14, height: 16)
+            }
+            y -= (5 + bodyH)
+            queryLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: bodyH)
+            if hasSummary && isListening {
+                actionLabel.isHidden = false
+                actionLabel.textColor = emeraldGood.withAlphaComponent(0.92)
+                actionLabel.stringValue = "✓ " + summaryText
+                y -= (4 + summaryH)
+                actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
+            }
+            return totalH
+        }
+
+        // Standard active task checklist layout
+        titleLabel.stringValue = "NOCA"
+        steerButton.isHidden = false
+        stopButton.isHidden = false
+        endButton.isHidden = true
+        timerLabel.isHidden = false
+        dividerTop.isHidden = false
+        stepsContainer.isHidden = false
+        dividerBottom.isHidden = false
+        actionLabel.isHidden = false
+        hintLabel.isHidden = false
+        queryLabel.isHidden = false
+        queryLabel.textColor = textSecondary
 
         modelLabel.stringValue = model
         lastElapsedText = elapsedText
         timerLabel.stringValue = elapsedText
         queryLabel.stringValue = query.isEmpty ? "Working on task…" : query
         actionLabel.stringValue = actionText.isEmpty
-            ? (status == "planning" ? "Planning steps…" : (status == "awaiting_input" ? "Waiting for your input" : "Working…"))
+            ? (status == "planning" ? "Planning steps…" : (isAwaiting ? "Waiting for your input" : "Working…"))
             : actionText
 
         // Choose up to maxVisibleSteps centered around active step
@@ -879,9 +971,12 @@ private final class TakeoverMonitor {
     private var enabled = false
 
     var ignorePids: Set<Int64> = []
+    var statusProvider: () -> String = { "running" }
+    var activatedAtProvider: () -> TimeInterval = { 0 }
+    var pillFrameProvider: () -> CGRect = { .zero }
     var guidePanelFrame: () -> CGRect = { .zero }
     var lastActionInfo: () -> (time: TimeInterval, point: CGPoint)? = { nil }
-    var onTakeover: ((String) -> Void)?
+    var onTakeover: ((String, String, Int) -> Void)?
 
     func setEnabled(_ want: Bool) {
         if want == enabled { return }
@@ -953,25 +1048,32 @@ private final class TakeoverMonitor {
         // Ignore Flow's own synthetic input
         if event.getIntegerValueField(.eventSourceUserData) == inputMark { return }
         let srcPid = event.getIntegerValueField(.eventSourceUnixProcessID)
-        // Escape ALWAYS triggers immediate takeover regardless of source PID
+        let now = ProcessInfo.processInfo.systemUptime
+        let activatedAt = activatedAtProvider()
+        let elapsedMs = max(0, Int((now - activatedAt) * 1000.0))
+
+        // Escape ALWAYS triggers immediate takeover regardless of source PID or grace window
         if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             if keyCode == escKeyCode {
-                trigger("escape")
+                trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs)
                 return
             }
             if srcPid != 0 || ignorePids.contains(srcPid) { return }
+            if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             if modifierKeyCodes.contains(keyCode) { return }
-            trigger("keyboard")
+            trigger("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs)
             return
         }
 
         // Ignore all process-injected pointer events (e.g. NOCA computer_controller)
         if srcPid != 0 || ignorePids.contains(srcPid) { return }
 
+        // Ignore non-Escape pointer input during the initial grace period after launch/pill-click
+        if now - activatedAt < takeoverGraceSec { return }
+
         let loc = event.location
-        let now = ProcessInfo.processInfo.systemUptime
 
         // Ignore events near the last NOCA synthetic visual action
         if let last = lastActionInfo(), (now - last.time) <= syntheticClickGuardSec {
@@ -981,20 +1083,30 @@ private final class TakeoverMonitor {
         }
 
         if type == .leftMouseDown || type == .rightMouseDown {
-            // Allow clicks on the floating Guide HUD's Stop/Steer buttons
+            let primaryH = NSScreen.screens.first?.frame.height ?? 0
+            // Allow clicks on the floating Guide HUD's Stop/Steer/End buttons
             let panelFrame = guidePanelFrame()
             if !panelFrame.isEmpty {
-                let primaryH = NSScreen.screens.first?.frame.height ?? 0
                 let appKitPt = CGPoint(x: loc.x, y: primaryH - loc.y)
                 if panelFrame.insetBy(dx: -4, dy: -4).contains(appKitPt) {
                     return
                 }
             }
-            trigger("mouse_click")
+            // Allow clicks on Flow's own bottom pill (top-left coordinates)
+            let pillFrame = pillFrameProvider()
+            if !pillFrame.isEmpty && pillFrame.insetBy(dx: -6, dy: -6).contains(loc) {
+                return
+            }
+            trigger("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
             return
         }
 
         if type == .mouseMoved || type == .leftMouseDragged {
+            // Only abort on pointer motion while actively driving the desktop ("running")
+            guard statusProvider() == "running" else {
+                moveSamples.removeAll()
+                return
+            }
             moveSamples.append((time: now, x: loc.x, y: loc.y))
             let cutoff = now - mouseTakeoverWindow
             moveSamples.removeAll { $0.time < cutoff }
@@ -1005,16 +1117,17 @@ private final class TakeoverMonitor {
                     let curr = moveSamples[i]
                     totalDist += hypot(curr.x - prev.x, curr.y - prev.y)
                 }
-                if totalDist >= mouseTakeoverDistance {
-                    trigger("mouse_move")
+                let threshold = type == .leftMouseDragged ? mouseDragTakeoverDistance : mouseTakeoverDistance
+                if totalDist >= threshold {
+                    trigger("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
                 }
             }
         }
     }
 
-    private func trigger(_ reason: String) {
+    private func trigger(_ reason: String, detail: String, elapsedMs: Int) {
         stop()
-        onTakeover?(reason)
+        onTakeover?(reason, detail, elapsedMs)
     }
 }
 
@@ -1032,6 +1145,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var status = "running"
     private var query = ""
     private var model = ""
+    private var summary = ""
     private var startedEpochMs: Double = 0
     private var actionText = ""
     private var steps: [StepItem] = []
@@ -1039,6 +1153,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var nextSequenceAt: TimeInterval = 0
     private var lastActionPoint: (time: TimeInterval, point: CGPoint)?
     private var takeoverEnabled = true
+    private var activatedAt: TimeInterval = 0
+    private var pillFrame: CGRect = .zero
+    private var doneHideAt: TimeInterval = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -1087,8 +1204,21 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         guideView.onSteer = {
             emitJSON(["event": "steer_clicked"])
         }
+        guideView.onEndVoice = { [weak self] in
+            self?.hideAll()
+            emitJSON(["event": "end_voice_clicked"])
+        }
         guidePanel.contentView = guideView
 
+        takeoverMonitor.statusProvider = { [weak self] in
+            self?.status ?? "running"
+        }
+        takeoverMonitor.activatedAtProvider = { [weak self] in
+            self?.activatedAt ?? 0
+        }
+        takeoverMonitor.pillFrameProvider = { [weak self] in
+            self?.pillFrame ?? .zero
+        }
         takeoverMonitor.guidePanelFrame = { [weak self] in
             guard let self = self, self.active else { return .zero }
             return self.guidePanel.frame
@@ -1096,9 +1226,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMonitor.lastActionInfo = { [weak self] in
             self?.lastActionPoint
         }
-        takeoverMonitor.onTakeover = { [weak self] reason in
+        takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs in
             self?.hideAll()
-            emitJSON(["event": "takeover", "reason": reason])
+            emitJSON(["event": "takeover", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
         }
 
         startStdinReader()
@@ -1151,10 +1281,20 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             return
         }
         let wasActive = active
+        let prevStatus = status
+        let now = ProcessInfo.processInfo.systemUptime
         active = true
         status = (obj["status"] as? String) ?? "running"
         query = (obj["query"] as? String) ?? query
         model = (obj["model"] as? String) ?? model
+        if let sum = obj["summary"] as? String {
+            summary = sum
+        } else if status == "planning" || status == "running" {
+            summary = ""
+        }
+        if let pf = rectFromArray(obj["pill_frame"]) {
+            pillFrame = pf
+        }
         if let started = doubleVal(obj["started_epoch_ms"]), started > 0 {
             startedEpochMs = started
         } else if startedEpochMs <= 0 {
@@ -1174,11 +1314,19 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         if let ignore = obj["ignore_pids"] as? [Any] {
             takeoverMonitor.ignorePids = Set(ignore.compactMap { intVal($0).map { Int64($0) } })
         }
+        let isPassive = (status == "listening" || status == "done")
+        let wantGlow = (obj["glow"] as? Bool) ?? !isPassive
         if let tk = obj["takeover_enabled"] as? Bool {
-            takeoverEnabled = tk
+            takeoverEnabled = tk && !isPassive
         } else {
-            takeoverEnabled = true
+            takeoverEnabled = !isPassive
         }
+
+        let wasPassive = (prevStatus == "listening" || prevStatus == "done")
+        if (!wasActive || wasPassive) && !isPassive {
+            activatedAt = now
+        }
+        doneHideAt = (status == "done") ? (now + doneAutoHideSec) : 0
 
         let screen = NSScreen.main ?? NSScreen.screens.first
         let screenFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1186,15 +1334,20 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayPanel.setFrame(screenFrame, display: false)
         overlayView.frame = NSRect(origin: .zero, size: screenFrame.size)
         overlayView.primaryScreenHeight = primaryH
-        overlayView.active = true
+        overlayView.active = wantGlow
+        overlayView.showGlow = wantGlow
         overlayView.status = status
-        if !wasActive {
-            overlayView.glowFadeStart = ProcessInfo.processInfo.systemUptime
+        if !wasActive || wasPassive {
+            overlayView.glowFadeStart = now
             overlayView.clearEffects()
         }
 
         layoutGuidePanel()
-        overlayPanel.orderFrontRegardless()
+        if wantGlow {
+            overlayPanel.orderFrontRegardless()
+        } else {
+            overlayPanel.orderOut(nil)
+        }
         guidePanel.orderFrontRegardless()
         ensureTimer()
         takeoverMonitor.setEnabled(takeoverEnabled)
@@ -1250,6 +1403,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             model: model,
             elapsedText: elapsedText(),
             actionText: actionText,
+            summaryText: summary,
             steps: steps
         )
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -1279,6 +1433,10 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
+        if doneHideAt > 0 && now >= doneHideAt {
+            hideAll()
+            return
+        }
         if !pendingSequence.isEmpty && now >= nextSequenceAt {
             let next = pendingSequence.removeFirst()
             lastActionPoint = (time: now, point: next.point)
@@ -1295,6 +1453,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
 
     private func hideAll() {
         active = false
+        doneHideAt = 0
         pendingSequence.removeAll()
         takeoverMonitor.setEnabled(false)
         stopTimer()

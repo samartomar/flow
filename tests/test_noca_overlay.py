@@ -429,6 +429,113 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
         CompactPill._pump_send(steer_pill)
         self.assertEqual(steer_calls, [("replan", "use notes instead"), ("say", "Redirecting task.")])
 
+    def test_fast_text_regex_and_same_base_url_guardrail(self):
+        splash_vision = {
+            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": True,
+            "source": "custom",  # reproduces Samar's live profile.noca_endpoint bug!
+        }
+        qwen_4bit = {
+            "id": "ukisai/Swift-Qwen4-35B-A3B-MLX-4bit",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 131072,
+            "vision": False,
+            "source": "custom",
+        }
+        spark_same_port = {
+            "id": "spark-x2.6-4b",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "context_window": 65536,
+            "vision": False,
+            "source": "custom",
+        }
+        qwen_4bit_other_port = {**qwen_4bit, "base_url": "http://127.0.0.1:11434/v1"}
+
+        self.assertFalse(noca._is_fast_text_model(qwen_4bit))
+        self.assertTrue(noca._is_fast_text_model(spark_same_port))
+        # Must NEVER split across same base_url even when source="custom".
+        same_port = noca.resolve_role_models(splash_vision, [splash_vision, qwen_4bit, spark_same_port])
+        self.assertEqual({m["id"] for m in same_port.values()}, {splash_vision["id"]})
+        # Even on another port, MLX-4bit is NOT mistaken for a 4B small model.
+        other_port = noca.resolve_role_models(splash_vision, [splash_vision, qwen_4bit_other_port])
+        self.assertEqual({m["id"] for m in other_port.values()}, {splash_vision["id"]})
+
+    def test_native_hud_suppresses_bottom_pill_card_except_notices_and_approvals(self):
+        closed = []
+        drawn = []
+
+        def run_sync(*, task=None, notice=""):
+            mgr = SimpleNamespace(
+                snapshot=lambda: {"revision": 2, "task": task},
+                talkback=False,
+            )
+            pill = SimpleNamespace(
+                _noca_manager=lambda: mgr,
+                _noca_revision=-1,
+                _noca_notice=notice,
+                _panel_mode="noca-task",
+                _panel_open=True,
+                _card_title="",
+                _panel_heard="",
+                _panel_result="",
+                _speak_noca_event=lambda *_a: None,
+                _uses_native_noca_hud=lambda: True,
+                _close_panel=lambda: closed.append(True),
+                _sync_shell=lambda: None,
+                _draw=lambda: drawn.append(True),
+            )
+            CompactPill._sync_noca_card(pill, force=True)
+            return pill
+
+        # Running -> suppressed (closes panel, no redundant bottom card)
+        run_sync(task={"task_id": "t1", "status": "running", "query": "Open Calculator", "step_label": "Launching"})
+        self.assertEqual(len(closed), 1)
+
+        # Succeeded -> suppressed
+        run_sync(task={"task_id": "t1", "status": "succeeded", "query": "Open Calculator", "conclusion": "Done."})
+        self.assertEqual(len(closed), 2)
+
+        # Awaiting input -> STILL opens approval/question card
+        p_wait = run_sync(task={
+            "task_id": "t1", "status": "awaiting_input", "query": "Send email",
+            "pending_request": {"id": "r1", "kind": "approval", "title": "Approve click", "detail": "Click Send"},
+        })
+        self.assertEqual(len(closed), 2)
+        self.assertEqual(p_wait._card_title, "Approve click")
+
+        # Notice (e.g. Install NOCA) -> STILL opens card
+        p_notice = run_sync(task=None, notice="Install NOCA first.")
+        self.assertEqual(len(closed), 2)
+        self.assertEqual(p_notice._panel_result, "Install NOCA first.")
+
+    def test_debug_log_writes_and_rotates_only_when_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=False, noca_talkback=False,
+                noca_continuous=False, noca_debug_log=False,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            mgr.log_event("voice_commit", text="should not be written")
+            self.assertFalse(mgr.debug_log_path.exists())
+
+            mgr.configure(debug_log=True)
+            self.assertTrue(mgr.debug_log_path.is_file())
+            mgr.log_event("voice_commit", kind_detail="task", text="open calculator")
+            lines = mgr.debug_log_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertGreaterEqual(len(lines), 2)
+            last = json.loads(lines[-1])
+            self.assertEqual(last["kind"], "voice_commit")
+            self.assertEqual(last["text"], "open calculator")
+
+            # Verify rotation past DEBUG_LOG_MAX_BYTES
+            with mock.patch.object(noca, "DEBUG_LOG_MAX_BYTES", 50):
+                mgr.log_event("hud_takeover", reason="escape")
+            self.assertTrue(mgr.debug_log_path.with_name("flow-noca.jsonl.1").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

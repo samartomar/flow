@@ -744,14 +744,18 @@ class NocaOverlayController:
         takeover_enabled: bool = True,
         on_stop: Callable[[], None] | None = None,
         on_steer: Callable[[], None] | None = None,
+        on_end_voice: Callable[[], None] | None = None,
         on_takeover: Callable[[str], None] | None = None,
+        on_event: Callable[[dict], None] | None = None,
     ) -> None:
         self._enabled = (sys.platform == "darwin") if enabled is None else bool(enabled)
         self._binary_override = binary
         self._takeover_enabled = bool(takeover_enabled)
         self._on_stop = on_stop
         self._on_steer = on_steer
+        self._on_end_voice = on_end_voice
         self._on_takeover = on_takeover
+        self._on_event = on_event
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._reader: threading.Thread | None = None
@@ -803,6 +807,11 @@ class NocaOverlayController:
                 if not isinstance(event, dict):
                     continue
                 kind = event.get("event")
+                if callable(self._on_event):
+                    try:
+                        self._on_event(event)
+                    except Exception:
+                        pass
                 if kind == "stop_clicked" and callable(self._on_stop):
                     try:
                         self._on_stop()
@@ -811,6 +820,11 @@ class NocaOverlayController:
                 elif kind == "steer_clicked" and callable(self._on_steer):
                     try:
                         self._on_steer()
+                    except Exception:
+                        pass
+                elif kind == "end_voice_clicked" and callable(self._on_end_voice):
+                    try:
+                        self._on_end_voice()
                     except Exception:
                         pass
                 elif kind == "takeover" and callable(self._on_takeover):
@@ -840,7 +854,11 @@ class NocaOverlayController:
         if now - self._pids_checked_at > 5.0:
             self._cached_pids = find_controller_pids()
             self._pids_checked_at = now
-        return list(self._cached_pids)
+        pids = list(self._cached_pids)
+        me = os.getpid()
+        if me not in pids:
+            pids.append(me)
+        return pids
 
     def update_state(
         self,
@@ -849,10 +867,13 @@ class NocaOverlayController:
         status: str = "running",
         query: str = "",
         model: str = "",
+        summary: str = "",
         started_epoch_ms: float = 0.0,
         used_requests: int = 0,
         action_label: str = "",
         steps: list[dict] | None = None,
+        glow: bool | None = None,
+        pill_frame: list[float] | None = None,
         takeover_enabled: bool | None = None,
     ) -> None:
         if not self._enabled:
@@ -862,20 +883,30 @@ class NocaOverlayController:
             return
         if not self._ensure_started():
             return
-        self._active = True
-        self._send({
+        is_passive = status in ("listening", "done")
+        self._active = not is_passive
+        payload: dict = {
             "cmd": "state",
             "active": True,
             "status": status,
             "query": query,
             "model": model,
+            "summary": summary,
             "started_epoch_ms": started_epoch_ms or (time.time() * 1000.0),
             "used_requests": int(used_requests or 0),
             "action_label": action_label,
             "steps": list(steps or []),
-            "takeover_enabled": self._takeover_enabled if takeover_enabled is None else bool(takeover_enabled),
+            "glow": (not is_passive) if glow is None else bool(glow),
+            "takeover_enabled": (
+                (not is_passive) and self._takeover_enabled
+                if takeover_enabled is None
+                else bool(takeover_enabled)
+            ),
             "ignore_pids": self._ignore_pids(),
-        })
+        }
+        if pill_frame and len(pill_frame) == 4:
+            payload["pill_frame"] = pill_frame
+        self._send(payload)
 
     def emit_action(self, cue: dict) -> None:
         if not self._enabled or not self._active or not isinstance(cue, dict):
