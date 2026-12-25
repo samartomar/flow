@@ -831,7 +831,7 @@ console.log('OK');
             _send_pending=False,
             _draft_at_hold="",
             _hold_words="open calculator",
-            _finish_noca_continuous_capture=lambda send=False: finished.append(send),
+            _finish_noca_continuous_capture=lambda send=False, speculative_text="": finished.append(send),
             _stop_noca_continuous=lambda msg="": stopped.append(msg),
             _start_noca_capture=lambda **kw: started.append(kw),
         )
@@ -871,7 +871,7 @@ console.log('OK');
             pill._noca_partial_since = None
             pill._noca_draft_changed_at = None
             pill._noca_listen_since = clock[0]
-            clock[0] += NOCA_CONTINUOUS_IDLE_SEC
+            clock[0] += NOCA_CONTINUOUS_IDLE_SEC + 0.01
             CompactPill._pump_noca_continuous(pill)
             self.assertEqual(len(stopped), 1)
             self.assertIn("silence", stopped[0])

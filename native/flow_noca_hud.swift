@@ -140,6 +140,7 @@ private final class NonActivatingPanel: NSPanel {
 private final class OverlayCanvasView: NSView {
     var active = false
     var showGlow = true
+    var backgroundAxMode = false
     var status = "running"
     var glowFadeStart: TimeInterval = 0
     var primaryScreenHeight: CGFloat = 0
@@ -269,7 +270,8 @@ private final class OverlayCanvasView: NSView {
 
         ctx.saveGState()
         // Ultra-subtle ambient takeover veil so the background immediately feels "agent-active"
-        ctx.setFillColor(baseColor.withAlphaComponent(0.032 * fadeIn).cgColor)
+        let veilAlpha: CGFloat = backgroundAxMode ? 0.014 : 0.032
+        ctx.setFillColor(baseColor.withAlphaComponent(veilAlpha * fadeIn).cgColor)
         ctx.fill(rect)
 
         // Outer luminous stroke layers for a crisp perimeter halo
@@ -1088,6 +1090,8 @@ private final class TakeoverMonitor {
 
     var ignorePids: Set<Int64> = []
     var statusProvider: () -> String = { "running" }
+    var takeoverModeProvider: () -> String = { "full" }
+    var targetWindowRectProvider: () -> CGRect = { .zero }
     var activatedAtProvider: () -> TimeInterval = { 0 }
     var pillFrameProvider: () -> CGRect = { .zero }
     var guidePanelFrame: () -> CGRect = { .zero }
@@ -1168,13 +1172,15 @@ private final class TakeoverMonitor {
         let activatedAt = activatedAtProvider()
         let elapsedMs = max(0, Int((now - activatedAt) * 1000.0))
 
-        // Escape ALWAYS triggers immediate takeover regardless of source PID or grace window
+        // Escape ALWAYS triggers immediate takeover regardless of source PID, mode, or grace window
+        let isBackgroundAx = takeoverModeProvider() == "background_ax"
         if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             if keyCode == escKeyCode {
                 trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs)
                 return
             }
+            if isBackgroundAx { return }
             if srcPid != 0 || ignorePids.contains(srcPid) { return }
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
@@ -1213,11 +1219,21 @@ private final class TakeoverMonitor {
             if !pillFrame.isEmpty && pillFrame.insetBy(dx: -6, dy: -6).contains(loc) {
                 return
             }
+            if isBackgroundAx {
+                let targetRect = targetWindowRectProvider()
+                guard !targetRect.isEmpty && targetRect.insetBy(dx: -4, dy: -4).contains(loc) else {
+                    return
+                }
+            }
             trigger("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
             return
         }
 
         if type == .mouseMoved || type == .leftMouseDragged {
+            if isBackgroundAx {
+                moveSamples.removeAll()
+                return
+            }
             // Only abort on pointer motion while actively driving the desktop ("running")
             guard statusProvider() == "running" else {
                 moveSamples.removeAll()
@@ -1270,6 +1286,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var nextSequenceAt: TimeInterval = 0
     private var lastActionPoint: (time: TimeInterval, point: CGPoint)?
     private var takeoverEnabled = true
+    private var takeoverMode: String = "full"
+    private var targetWindowRect: CGRect = .zero
     private var activatedAt: TimeInterval = 0
     private var pillFrame: CGRect = .zero
     private var doneHideAt: TimeInterval = 0
@@ -1329,6 +1347,12 @@ private final class HUDController: NSObject, NSApplicationDelegate {
 
         takeoverMonitor.statusProvider = { [weak self] in
             self?.status ?? "running"
+        }
+        takeoverMonitor.takeoverModeProvider = { [weak self] in
+            self?.takeoverMode ?? "full"
+        }
+        takeoverMonitor.targetWindowRectProvider = { [weak self] in
+            self?.targetWindowRect ?? .zero
         }
         takeoverMonitor.activatedAtProvider = { [weak self] in
             self?.activatedAt ?? 0
@@ -1413,6 +1437,12 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         if let pf = rectFromArray(obj["pill_frame"]) {
             pillFrame = pf
         }
+        if let mode = obj["takeover_mode"] as? String, mode == "background_ax" {
+            takeoverMode = "background_ax"
+        } else {
+            takeoverMode = "full"
+        }
+        targetWindowRect = rectFromArray(obj["target_window_rect"]) ?? .zero
         if let started = doubleVal(obj["started_epoch_ms"]), started > 0 {
             startedEpochMs = started
         } else if startedEpochMs <= 0 {
@@ -1460,6 +1490,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayView.primaryScreenHeight = primaryH
         overlayView.active = wantGlow
         overlayView.showGlow = wantGlow
+        overlayView.backgroundAxMode = (takeoverMode == "background_ax")
         overlayView.status = status
         if !wasActive || wasPassive {
             overlayView.glowFadeStart = now
@@ -1591,6 +1622,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private func hideAll() {
         active = false
         doneHideAt = 0
+        takeoverMode = "full"
+        targetWindowRect = .zero
         pendingSequence.removeAll()
         takeoverMonitor.setEnabled(false)
         stopTimer()

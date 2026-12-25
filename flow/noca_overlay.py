@@ -226,6 +226,7 @@ class NocaOverlayTracker:
         self._geometry: dict[str, dict] = {}
         self._latest_geometry: dict | None = None
         self._started_cues: dict[str, bool] = {}
+        self._background_ax = False
 
     def reset(self, task_id: str = "") -> None:
         self._task_id = task_id
@@ -240,6 +241,7 @@ class NocaOverlayTracker:
         self._geometry.clear()
         self._latest_geometry = None
         self._started_cues.clear()
+        self._background_ax = False
 
     def _remember_geometry(self, state_id: str | None, visual: dict | None) -> None:
         if not isinstance(visual, dict):
@@ -449,13 +451,21 @@ class NocaOverlayTracker:
                 state_id = str(args.get("state_id") or "")
                 raw_actions = args.get("actions") or []
                 items: list[dict] = []
+                safe_actions = {"press", "click", "select", "invoke", "set_text", "set_value"}
+                all_semantic = isinstance(raw_actions, list) and bool(raw_actions)
                 if isinstance(raw_actions, list):
                     for act in raw_actions:
                         if not isinstance(act, dict):
+                            all_semantic = False
                             continue
+                        act_name = str(act.get("action") or "").strip().lower()
+                        tgt = act.get("target")
+                        if act_name not in safe_actions or not isinstance(tgt, dict) or not str(tgt.get("ref") or "").strip():
+                            all_semantic = False
                         resolved = self._resolve_target_item(state_id, act)
                         if resolved is not None:
                             items.append(resolved)
+                self._background_ax = all_semantic
                 cue = self._build_cue_from_sequence(items)
                 if cue is not None:
                     emitted_actions.append(cue)
@@ -494,8 +504,10 @@ class NocaOverlayTracker:
                         succ = res.get("successor")
                         if isinstance(succ, dict):
                             self._remember_geometry(str(succ.get("state_id") or ""), succ.get("visual"))
+                        exec_info = res.get("execution")
+                        if isinstance(exec_info, dict) and exec_info.get("system_pointer_moved") is True:
+                            self._background_ax = False
                         if call_id and not self._started_cues.get(call_id):
-                            exec_info = res.get("execution")
                             coords = exec_info.get("desktop_coordinates") if isinstance(exec_info, dict) else None
                             if isinstance(coords, dict):
                                 try:
@@ -653,6 +665,8 @@ class NocaOverlayTracker:
             "step_speech": step_speech,
             "steps": checklist,
             "actions": emitted_actions,
+            "background_ax": self._background_ax,
+            "target_window_rect": list(self._active_window_bounds) if self._active_window_bounds else None,
         }
 
 
@@ -888,6 +902,8 @@ class NocaOverlayController:
         glow: bool | None = None,
         pill_frame: list[float] | None = None,
         takeover_enabled: bool | None = None,
+        takeover_mode: str = "full",
+        target_window_rect: list[float] | None = None,
     ) -> None:
         if not self._enabled:
             return
@@ -916,8 +932,11 @@ class NocaOverlayController:
                 if takeover_enabled is None
                 else bool(takeover_enabled)
             ),
+            "takeover_mode": "background_ax" if takeover_mode == "background_ax" else "full",
             "ignore_pids": self._ignore_pids(),
         }
+        if target_window_rect and len(target_window_rect) == 4:
+            payload["target_window_rect"] = target_window_rect
         if pill_frame and len(pill_frame) == 4:
             payload["pill_frame"] = pill_frame
         self._send(payload)

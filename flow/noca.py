@@ -158,6 +158,30 @@ _MACOS_APP_CACHE_TTL_S = 60.0
 _AX_EDITABLE_ROLES = frozenset({"edit", "text_field", "text_area", "search_field", "combo_box"})
 _AX_TEXT_ROLES = frozenset({"text", "static_text"})
 _AX_READABLE_ROLES = _AX_EDITABLE_ROLES | _AX_TEXT_ROLES
+_AX_PRIMARY_CONTROL_ROLES = frozenset({
+    "button", "text_field", "text_area", "search_field", "edit", "combo_box",
+    "menu_button", "popup_button", "tab", "checkbox", "radio_button", "switch",
+    "link", "slider", "menu_item",
+})
+_AX_BACKGROUND_SAFE_ACTIONS = frozenset({
+    "press", "click", "select", "invoke", "set_text", "set_value",
+})
+
+
+def _is_background_safe_ax_actions(actions: list[dict]) -> bool:
+    """Return True when every action is a semantic ref action (no pointer/keyboard hijack)."""
+    if not actions:
+        return False
+    for act in actions:
+        if not isinstance(act, dict):
+            return False
+        name = str(act.get("action") or "").strip().lower()
+        target = act.get("target")
+        if name not in _AX_BACKGROUND_SAFE_ACTIONS or not isinstance(target, dict):
+            return False
+        if not str(target.get("ref") or "").strip():
+            return False
+    return True
 
 
 def _compact_app_key(name: str) -> str:
@@ -393,26 +417,68 @@ def _extract_ax_rect(node: dict) -> list[float] | None:
     return [x, y, w, h]
 
 
-def format_compact_ax_table(outline: list[dict], *, max_nodes: int = 80) -> tuple[str, dict[str, dict]]:
-    """Build a compact ref table (~400-900 tokens) and ref_map for 1-shot Fast AX."""
-    lines: list[str] = []
-    ref_map: dict[str, dict] = {}
-    for node in outline:
+def format_compact_ax_table(
+    outline: list[dict],
+    *,
+    max_nodes: int = 80,
+    max_unnamed_structural: int = 8,
+) -> tuple[str, dict[str, dict]]:
+    """Build a compact prioritized ref table with sequential [1]..[N] IDs for 1-shot Fast AX."""
+    candidates: list[tuple[int, int, str, str, str, str, str, list[str], bool, list[float] | None]] = []
+    for orig_idx, node in enumerate(outline):
         if not isinstance(node, dict):
             continue
         ref = str(node.get("ref") or "").strip()
         if not ref:
             continue
         role = str(node.get("role") or "").strip()
+        role_low = role.lower()
         name = _extract_ax_field(node, "name") or _extract_ax_field(node, "description")
         value = _extract_ax_field(node, "value")
         text = _extract_ax_field(node, "text")
         actions = [str(a) for a in (node.get("actions") or []) if a]
         focused = node.get("focused") is True
         bounds = _extract_ax_rect(node)
-        if not (name or value or text or actions or focused or role in ("text_field", "text_area", "edit", "window")):
+        if not (name or value or text or actions or focused or role_low in ("text_field", "text_area", "edit", "window")):
             continue
-        ref_map[ref] = {
+        if (
+            role_low in _AX_PRIMARY_CONTROL_ROLES
+            or role_low == "window"
+            or focused
+            or (role_low in _AX_TEXT_ROLES and (value or text))
+        ):
+            tier = 0
+        elif name or value or text:
+            tier = 1
+        else:
+            tier = 2
+        candidates.append((orig_idx, tier, ref, role, name, value, text, actions, focused, bounds))
+
+    if not candidates:
+        return "", {}
+
+    # Prioritize primary controls and named nodes; cap unnamed structural/row noise.
+    ordered = sorted(candidates, key=lambda item: (item[1], item[0]))
+    selected = []
+    unnamed_count = 0
+    for item in ordered:
+        if item[1] == 2:
+            if unnamed_count >= max_unnamed_structural:
+                continue
+            unnamed_count += 1
+        selected.append(item)
+        if len(selected) >= max_nodes:
+            break
+
+    # Restore original UI layout order so the table reads top-to-bottom.
+    selected.sort(key=lambda item: item[0])
+
+    lines: list[str] = []
+    ref_map: dict[str, dict] = {}
+    for seq_num, (_orig_idx, _tier, raw_ref, role, name, value, text, actions, focused, bounds) in enumerate(selected, 1):
+        short_id = str(seq_num)
+        ref_map[short_id] = {
+            "real_ref": raw_ref,
             "role": role,
             "name": name,
             "value": value,
@@ -421,7 +487,7 @@ def format_compact_ax_table(outline: list[dict], *, max_nodes: int = 80) -> tupl
             "bounds": bounds,
             "focused": focused,
         }
-        parts = [ref, role or "node"]
+        parts = [f"[{short_id}]", role or "node"]
         if name:
             parts.append(json.dumps(name[:40], ensure_ascii=False))
         if value:
@@ -433,8 +499,6 @@ def format_compact_ax_table(outline: list[dict], *, max_nodes: int = 80) -> tupl
         if focused:
             parts.append("(focused)")
         lines.append(" ".join(parts))
-        if len(lines) >= max_nodes:
-            break
     return "\n".join(lines), ref_map
 
 
@@ -534,6 +598,11 @@ def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list
     raw_actions = obj.get("actions")
     if not isinstance(raw_actions, list) or not (1 <= len(raw_actions) <= 20):
         return None
+    real_refs = {
+        str(v.get("real_ref") or k): str(v.get("real_ref") or k)
+        for k, v in ref_map.items()
+        if isinstance(v, dict)
+    }
     cleaned: list[dict] = []
     for act in raw_actions:
         if not isinstance(act, dict):
@@ -544,16 +613,28 @@ def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list
         target = act.get("target")
         if not isinstance(target, dict):
             return None
+        new_target = dict(target)
         if "ref" in target:
-            ref = str(target.get("ref") or "").strip()
-            if ref not in ref_map:
+            raw_ref = target.get("ref")
+            if isinstance(raw_ref, int) and not isinstance(raw_ref, bool):
+                ref_key = str(raw_ref)
+            else:
+                ref_key = str(raw_ref or "").strip().strip("[]").strip()
+            if ref_key in ref_map:
+                entry = ref_map[ref_key]
+                new_target["ref"] = str(entry.get("real_ref") or ref_key)
+            elif ref_key in real_refs:
+                new_target["ref"] = real_refs[ref_key]
+            else:
                 return None
         elif target.get("focused") is True:
             if name not in ("type_text", "key_press", "hotkey"):
                 return None
         else:
             return None
-        cleaned.append(act)
+        new_act = dict(act)
+        new_act["target"] = new_target
+        cleaned.append(new_act)
     summary = str(obj.get("summary") or "").strip()
     return cleaned, summary
 
@@ -2158,6 +2239,8 @@ class NocaManager:
         step_speech = str(progress.get("step_speech") or "").strip()
         steps = progress.get("steps")
         actions = progress.get("actions") or []
+        bg_ax = progress.get("background_ax")
+        target_rect = progress.get("target_window_rect")
         changed = False
         with self._lock:
             task = self._task
@@ -2171,6 +2254,8 @@ class NocaManager:
                     or task.get("used_requests") != used
                     or task.get("current_step_id") != step_id
                     or task.get("step_speech") != step_speech
+                    or (isinstance(bg_ax, bool) and task.get("background_ax") != bg_ax)
+                    or (target_rect is not None and task.get("target_window_rect") != target_rect)
                     or (isinstance(steps, list) and task.get("steps") != steps)
                 )
             ):
@@ -2181,6 +2266,10 @@ class NocaManager:
                 task["action_label"] = action_label
                 task["current_step_id"] = step_id
                 task["step_speech"] = step_speech
+                if isinstance(bg_ax, bool):
+                    task["background_ax"] = bg_ax
+                if target_rect is not None:
+                    task["target_window_rect"] = target_rect
                 if isinstance(steps, list):
                     task["steps"] = steps
                 self._revision += 1
@@ -2658,7 +2747,7 @@ class NocaManager:
             snap_env = self._computer_request(
                 "POST",
                 "/accessibility/snapshot",
-                payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 100},
+                payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 200},
                 timeout=8.0,
             )
             state = ((snap_env.get("data") or {}).get("state")) or {}
@@ -2679,15 +2768,16 @@ class NocaManager:
 
             self._set_task_step(task_id, f"Fast AX · Planning {app_name}…")
             system_prompt = (
-                "You control a single macOS app window using ONLY the accessibility refs below. "
+                "You control a single macOS app window using ONLY the numbered accessibility controls below. "
+                "Use the bracketed ref number (e.g. \"1\", \"2\") from the Controls list. "
                 "Return strict JSON ONLY (no prose): "
                 '{"can_do": true, "summary": "short result note", "actions": [...]}.\n'
                 "Allowed actions:\n"
-                '- {"action":"press","target":{"ref":"@eN"}}\n'
-                '- {"action":"click","target":{"ref":"@eN"}}\n'
-                '- {"action":"focus","target":{"ref":"@eN"}}\n'
-                '- {"action":"set_text","target":{"ref":"@eN"},"text":"..."}\n'
-                '- {"action":"type_text","target":{"ref":"@eN"},"text":"..."}\n'
+                '- {"action":"press","target":{"ref":"1"}}\n'
+                '- {"action":"click","target":{"ref":"1"}}\n'
+                '- {"action":"focus","target":{"ref":"1"}}\n'
+                '- {"action":"set_text","target":{"ref":"1"},"text":"..."}\n'
+                '- {"action":"type_text","target":{"ref":"1"},"text":"..."}\n'
                 '- {"action":"key_press","target":{"focused":true},"key":"return"}\n'
                 '- {"action":"hotkey","target":{"focused":true},"keys":["command","n"]}\n'
                 "Batch all sequential button presses, focus, or text actions needed to complete the request in one array. "
@@ -2708,12 +2798,27 @@ class NocaManager:
                 return None
             actions, summary = parsed
 
+            # Enable background-safe AX takeover guard when not explicitly foregrounding an app.
+            bg_safe = opened_app is None and _is_background_safe_ax_actions(actions)
+            win_rect = (
+                [float(w_bounds["x"]), float(w_bounds["y"]), float(w_bounds["width"]), float(w_bounds["height"])]
+                if isinstance(w_bounds, dict) and float(w_bounds.get("width") or 0) > 0
+                else None
+            )
+            with self._lock:
+                if self._task and self._task.get("task_id") == task_id:
+                    self._task["background_ax"] = bg_safe
+                    self._task["target_window_rect"] = win_rect if bg_safe else None
+                    self._revision += 1
+            self._bump()
+
             # Build and emit live hand-pointer + ripple sequence BEFORE dispatching!
+            by_real_ref = {str(v.get("real_ref") or k): v for k, v in ref_map.items()}
             seq_items: list[dict] = []
             for act in actions:
                 tgt = act.get("target") or {}
                 ref = str(tgt.get("ref") or "")
-                info = ref_map.get(ref) or {}
+                info = by_real_ref.get(ref) or ref_map.get(ref) or {}
                 b = info.get("bounds")
                 if b:
                     label_name = info.get("name") or info.get("role") or ref
@@ -2754,7 +2859,7 @@ class NocaManager:
                 rb_env = self._computer_request(
                     "POST",
                     "/accessibility/snapshot",
-                    payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 100},
+                    payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 200},
                     timeout=5.0,
                 )
                 rb_outline = (((rb_env.get("data") or {}).get("state") or {}).get("outline")) or []
@@ -2803,6 +2908,8 @@ class NocaManager:
                 "last_steer": "",
                 "conclusion": "",
                 "error": "",
+                "background_ax": False,
+                "target_window_rect": None,
                 "pending_request": None,
                 "auto_approve_run": effective_auto,
                 "started_at": time.monotonic(),

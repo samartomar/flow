@@ -806,6 +806,28 @@ class TestSplit2SessionRegressions(unittest.TestCase):
         errors = [e.text for e in s.events() if e.kind == "error"]
         self.assertTrue(any("refine error: boom" in err for err in errors), errors)
 
+    def test_speculative_pause_partial_decode_only_when_hang_blocks_set(self):
+        from flow.session import SPECULATIVE_MIN_GROWTH_SEC, SPECULATIVE_QUIET_BLOCKS
+
+        s = Session(asr=FakeTranscriber([]), mic=FakeMic())
+        self.addCleanup(s.close)
+        s._mic_started = True
+        # Two blocks = 0.128s: >= SPECULATIVE_MIN_GROWTH_SEC (0.064s) but < HANDSFREE_PARTIAL_SEC (0.384s).
+        s._utter = [np.zeros(BLOCK, dtype=np.float32), np.zeros(BLOCK, dtype=np.float32)]
+        s._decoded_sec = 0.0
+        s.gate = mock.Mock(speaking=True, quiet_blocks=SPECULATIVE_QUIET_BLOCKS, floor_db=-60.0, margin_db=10.0)
+        self.assertGreaterEqual(s._utter_sec() - s._decoded_sec, SPECULATIVE_MIN_GROWTH_SEC)
+
+        # Hold-to-talk (hang_blocks=None) must NOT trigger speculative pause decode.
+        with mock.patch.object(s.worker, "submit_partial") as sp:
+            s._pump_audio(hang_blocks=None)
+        sp.assert_not_called()
+
+        # Hands-free / NOCA continuous (hang_blocks set) triggers early pause decode.
+        with mock.patch.object(s.worker, "submit_partial") as sp:
+            s._pump_audio(hang_blocks=9)
+        sp.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

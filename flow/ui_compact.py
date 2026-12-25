@@ -586,8 +586,9 @@ HOLD_CEILING = "hold-ceiling"
 CORRECTION = "correction"
 APP_SETTINGS = "app-settings"
 NOCA_TASK = "noca-task"
-NOCA_QUIET_BLOCKS = 12
-NOCA_PARTIAL_STABLE_SEC = 1.2
+NOCA_QUIET_BLOCKS = 9
+NOCA_PARTIAL_STABLE_SEC = 0.85
+NOCA_SPECULATIVE_STOP_QUIET_BLOCKS = 3
 NOCA_CONTINUOUS_IDLE_SEC = 60.0
 NOCA_SPEAK_TAIL_SEC = 0.75
 NOCA_APPROVAL_MAX_RETRIES = 2
@@ -1368,6 +1369,7 @@ class CompactPill(tk.Tk):
     _noca_last_draft_rev = None
     _noca_partial_text = ""
     _noca_partial_since = None
+    _noca_speculative_text = ""
     _noca_speak_ended_at = 0.0
     _noca_was_speaking = False
     _noca_approval_retries = 0
@@ -4230,6 +4232,7 @@ class CompactPill(tk.Tk):
         self._noca_draft_changed_at = None
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_speculative_text = ""
         if was_noca:
             mgr = self._noca_manager()
             snap = mgr.snapshot() if mgr is not None and callable(getattr(mgr, "snapshot", None)) else {}
@@ -4840,6 +4843,8 @@ class CompactPill(tk.Tk):
             self._activate_capsule(hit)
 
     def _take_noca_utterance(self) -> str:
+        speculative = (getattr(self, "_noca_speculative_text", "") or "").strip()
+        self._noca_speculative_text = ""
         text = getattr(self.session.draft, "text", "") or ""
         before = getattr(self, "_draft_at_hold", "") or ""
         if before and text.startswith(before):
@@ -4851,19 +4856,29 @@ class CompactPill(tk.Tk):
             clear()
         elif hasattr(self.session.draft, "set"):
             self.session.draft.set(before)
-        return piece
+        return piece or speculative
 
-    def _finish_noca_continuous_capture(self, *, send: bool) -> None:
+    def _finish_noca_continuous_capture(self, *, send: bool, speculative_text: str = "") -> None:
         was_talking = getattr(self, "_press_talking", False)
         self._press_talking = False
         self.armed = False
         self._hold_words = ""
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_speculative_text = ""
         if was_talking:
             from . import sounds
 
             sounds.capture("stop", self.session.profile)
+        spec = speculative_text.strip() if send else ""
+        if spec:
+            self._noca_speculative_text = spec
+            self.session.pause(finish=False)
+            self._ask_pending = False
+            self._send_pending = True
+            self._send_since = time.perf_counter()
+            self._quicken()
+            return
         self.session.pause(finish=send)
         if send:
             self._ask_pending = False
@@ -4997,6 +5012,8 @@ class CompactPill(tk.Tk):
                 glow=True,
                 pill_frame=pill_frame,
                 takeover_enabled=True,
+                takeover_mode="background_ax" if task.get("background_ax") else "full",
+                target_window_rect=task.get("target_window_rect"),
             )
             return
         if cont:
@@ -5121,6 +5138,7 @@ class CompactPill(tk.Tk):
         self._noca_draft_changed_at = None
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_speculative_text = ""
         self._noca_approval_retries = 0
         self._noca_rearm_after = 0.0
         was_noca_capture = bool(getattr(self, "_noca_capture", ""))
@@ -5256,6 +5274,7 @@ class CompactPill(tk.Tk):
         self._noca_last_draft_rev = self._draft_rev_at_hold
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_speculative_text = ""
         if continuous:
             gate = getattr(self.session, "gate", None)
             if gate is not None and callable(getattr(gate, "reset", None)):
@@ -5512,9 +5531,17 @@ class CompactPill(tk.Tk):
                         snap_live = mgr_live.snapshot() if callable(getattr(mgr_live, "snapshot", None)) else {}
                         self._sync_noca_overlay(mgr_live, snap_live.get("task"))
             partial_since = getattr(self, "_noca_partial_since", None)
+            qb = getattr(getattr(session, "gate", None), "quiet_blocks", 0)
+            quiet_ok = isinstance(qb, int) and qb >= NOCA_SPECULATIVE_STOP_QUIET_BLOCKS
+            if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
+                self._finish_noca_continuous_capture(send=True, speculative_text=live)
+                return
             if (norm_live and partial_since is not None
                     and (now - partial_since) >= NOCA_PARTIAL_STABLE_SEC):
-                self._finish_noca_continuous_capture(send=True)
+                if piece:
+                    self._finish_noca_continuous_capture(send=True)
+                else:
+                    self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
             # Path 3: draft-stability fallback — commit if a final draft settled while room noise keeps the gate open.
             draft_changed_at = getattr(self, "_noca_draft_changed_at", None)

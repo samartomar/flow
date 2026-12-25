@@ -834,20 +834,26 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
             {"ref": "@e4", "role": "edit", "value": {"status": "present", "value": "0"}, "actions": [], "bounds": {"x": 10, "y": 5, "width": 200, "height": 30}},
         ]
         table, ref_map = noca.format_compact_ax_table(outline)
-        self.assertIn('@e20 button "7" [press]', table)
-        self.assertNotIn("@e1", ref_map)
-        self.assertIn("@e20", ref_map)
-        self.assertIn("@e4", ref_map)
+        self.assertIn('[1] button "7" [press]', table)
+        self.assertIn('[2] edit val="0"', table)
+        self.assertEqual(ref_map["1"]["real_ref"], "@e20")
+        self.assertEqual(ref_map["2"]["real_ref"], "@e4")
+        self.assertNotIn("@e1", [v["real_ref"] for v in ref_map.values()])
 
-        # Valid fenced JSON plan
-        ok = noca.parse_fast_ax_plan(
-            '```json\n{"can_do": true, "summary": "Pressed 7", "actions": [{"action":"press","target":{"ref":"@e20"}}]}\n```',
-            ref_map,
-        )
-        self.assertIsNotNone(ok)
-        self.assertEqual(ok[0][0]["target"]["ref"], "@e20")
+        # Sequential numeric IDs (int, string, bracketed) and raw real refs all translate to @e20.
+        for ref_expr in ('1', '"1"', '"[1]"', '"@e20"'):
+            ok = noca.parse_fast_ax_plan(
+                f'```json\n{{"can_do": true, "summary": "Pressed 7", "actions": [{{"action":"press","target":{{"ref":{ref_expr}}}}}]}}\n```',
+                ref_map,
+            )
+            self.assertIsNotNone(ok, f"failed for {ref_expr}")
+            self.assertEqual(ok[0][0]["target"]["ref"], "@e20")
 
         # Hallucinated ref rejected -> falls back to NOCA
+        self.assertIsNone(noca.parse_fast_ax_plan(
+            '{"can_do": true, "actions": [{"action":"press","target":{"ref":"999"}}]}',
+            ref_map,
+        ))
         self.assertIsNone(noca.parse_fast_ax_plan(
             '{"can_do": true, "actions": [{"action":"press","target":{"ref":"@e999"}}]}',
             ref_map,
@@ -859,6 +865,28 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         ))
         self.assertTrue(noca.should_try_fast_ax("Open Calculator and press 7 8 9"))
         self.assertFalse(noca.should_try_fast_ax("Research the best laptops and compare prices"))
+
+    def test_fast_ax_table_prioritizes_controls_over_unlabeled_rows(self):
+        outline = [{"ref": "@e1", "role": "window", "name": {"status": "present", "value": "Directory"}, "actions": []}]
+        for i in range(100):
+            outline.append({"ref": f"@r{i}", "role": "row", "actions": ["select"]})
+        outline.append({
+            "ref": "@search", "role": "search_field", "name": {"status": "present", "value": "Search"},
+            "actions": ["focus"], "bounds": {"x": 100, "y": 10, "width": 220, "height": 28},
+        })
+        outline.append({
+            "ref": "@new", "role": "button", "name": {"status": "present", "value": "New"},
+            "actions": ["press"], "bounds": {"x": 340, "y": 10, "width": 60, "height": 28},
+        })
+        table, ref_map = noca.format_compact_ax_table(outline, max_nodes=80)
+        real_refs = [v["real_ref"] for v in ref_map.values()]
+        self.assertIn("@search", real_refs)
+        self.assertIn("@new", real_refs)
+        self.assertIn('search_field "Search"', table)
+        self.assertIn('button "New"', table)
+        # Unnamed structural rows must be capped so they never crowd out named controls.
+        unnamed_rows = [v for v in ref_map.values() if v["role"] == "row" and not v["name"]]
+        self.assertLessEqual(len(unnamed_rows), 8)
 
     def test_fast_ax_end_to_end_mocked_and_fallback(self):
         cues = []
@@ -985,6 +1013,120 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
 
         # 3. No changes returns empty string so caller falls back to summary.
         self.assertEqual(noca.extract_ax_changed_value(after_readout, after_readout), "")
+
+    def test_background_ax_tracker_and_controller_forwarding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t-bg", status="running", used=1)
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {"ok": True, "data": {"roots": [{
+                    "root_id": "r1", "app_name": "Notes", "focused": True, "active": True,
+                    "bounds": {"x": 40.0, "y": 80.0, "width": 500.0, "height": 420.0},
+                }]}},
+            })
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-ax",
+                "arguments": {"state_id": "s1", "actions": [{"action": "press", "target": {"ref": "@e5"}}]},
+            })
+            tracker = noca_overlay.NocaOverlayTracker()
+            snap1 = tracker.poll(db, "t-bg")
+            self.assertTrue(snap1["background_ax"])
+            self.assertEqual(snap1["target_window_rect"], [40.0, 80.0, 500.0, 420.0])
+
+            # If system pointer actually moved, background_ax flips off.
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "computer_action", "call_id": "c-ax",
+                "result": {"ok": True, "data": {"results": [{"dispatched": True, "execution": {"system_pointer_moved": True}}]}},
+            })
+            snap2 = tracker.poll(db, "t-bg")
+            self.assertFalse(snap2["background_ax"])
+
+            # Pixel point action is also NOT background-safe.
+            _append_event(db, "t-bg", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_started",
+                "tool": "computer_action", "call_id": "c-pt",
+                "arguments": {"state_id": "s1", "actions": [{"action": "click", "target": {"point": {"x": 100, "y": 200, "space": "desktop_px"}}}]},
+            })
+            snap3 = tracker.poll(db, "t-bg")
+            self.assertFalse(snap3["background_ax"])
+
+        sent: list[dict] = []
+        ctrl = noca_overlay.NocaOverlayController(enabled=True)
+        ctrl._ensure_started = lambda: True  # type: ignore[method-assign]
+        ctrl._send = sent.append  # type: ignore[method-assign]
+        ctrl.update_state(
+            active=True,
+            status="running",
+            takeover_mode="background_ax",
+            target_window_rect=[40.0, 80.0, 500.0, 420.0],
+        )
+        self.assertEqual(sent[-1]["takeover_mode"], "background_ax")
+        self.assertEqual(sent[-1]["target_window_rect"], [40.0, 80.0, 500.0, 420.0])
+
+    def test_speculative_continuous_voice_stop_and_partial_commit(self):
+        paused_args: list[bool] = []
+        draft = SimpleNamespace(text="", revision=0, clear=lambda: setattr(draft, "text", ""))
+        gate = SimpleNamespace(speaking=True, quiet_blocks=3)
+        session = SimpleNamespace(
+            speaking=False,
+            busy=True,
+            draft=draft,
+            gate=gate,
+            worker=SimpleNamespace(results_waiting=False),
+            profile=SimpleNamespace(),
+            pause=lambda finish=False: paused_args.append(finish),
+        )
+        pill = SimpleNamespace(
+            session=session,
+            _noca_capture="task",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _press_talking=True,
+            _send_pending=False,
+            _ask_pending=False,
+            _send_since=None,
+            _draft_at_hold="",
+            _hold_words="stop",
+            _noca_last_draft_rev=0,
+            _noca_draft_changed_at=None,
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_speculative_text="",
+            _noca_listen_since=time.monotonic(),
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=0.0,
+            _quicken=lambda: None,
+            _noca_manager=lambda: None,
+        )
+        pill._finish_noca_continuous_capture = (
+            lambda *, send, speculative_text="": CompactPill._finish_noca_continuous_capture(
+                pill, send=send, speculative_text=speculative_text
+            )
+        )
+        with mock.patch("flow.sounds.capture"):
+            # Fast "stop" cutoff fires at quiet_blocks >= 3 without waiting for final decode.
+            CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(paused_args, [False])
+        self.assertTrue(pill._send_pending)
+        self.assertEqual(CompactPill._take_noca_utterance(pill), "stop")
+        self.assertEqual(pill._noca_speculative_text, "")
+
+        # Path 2 speculative commit skips redundant final decode when piece is still empty.
+        paused_args.clear()
+        pill._press_talking = True
+        pill._send_pending = False
+        pill._hold_words = "open notes"
+        pill._noca_partial_text = "open notes"
+        pill._noca_partial_since = time.monotonic() - (NOCA_PARTIAL_STABLE_SEC + 0.1)
+        gate.quiet_blocks = 0
+        with mock.patch("flow.sounds.capture"):
+            CompactPill._pump_noca_continuous(pill)
+        self.assertEqual(paused_args, [False])
+        self.assertEqual(CompactPill._take_noca_utterance(pill), "open notes")
 
 
 if __name__ == "__main__":
