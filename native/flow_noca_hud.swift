@@ -144,24 +144,26 @@ private final class OverlayCanvasView: NSView {
     var glowFadeStart: TimeInterval = 0
     var primaryScreenHeight: CGFloat = 0
 
-    // Animated cursor state in top-left desktop coordinates
+    // Animated pointing-hand cursor state in top-left desktop coordinates
     var cursorVisible = false
     var cursorFrom = CGPoint.zero
     var cursorTo = CGPoint.zero
     var cursorCurrent = CGPoint.zero
     var cursorMoveStart: TimeInterval = 0
+    var cursorPressAt: TimeInterval = 0
     var cursorLastActivity: TimeInterval = 0
+    var cursorTrail: [(time: TimeInterval, point: CGPoint)] = []
 
     var ripples: [ActiveRipple] = []
     var spotlights: [ActiveSpotlight] = []
     var badge: ActiveBadge?
 
-    private let cursorMoveDuration: TimeInterval = 0.22
-    private let cursorIdleFadeDelay: TimeInterval = 2.0
-    private let cursorFadeOutDuration: TimeInterval = 0.45
-    private let rippleDuration: TimeInterval = 0.58
-    private let spotlightDuration: TimeInterval = 1.2
-    private let badgeDuration: TimeInterval = 1.25
+    private let cursorMoveDuration: TimeInterval = 0.24
+    private let cursorPressDuration: TimeInterval = 0.22
+    private let cursorTrailDuration: TimeInterval = 0.34
+    private let rippleDuration: TimeInterval = 0.62
+    private let spotlightDuration: TimeInterval = 1.25
+    private let badgeDuration: TimeInterval = 1.35
 
     override var isFlipped: Bool { false }
 
@@ -191,6 +193,7 @@ private final class OverlayCanvasView: NSView {
         cursorVisible = true
 
         if cue.kind != "move" && cue.kind != "move_pointer" {
+            cursorPressAt = now
             ripples.append(ActiveRipple(point: cue.point, createdAt: now, color: accent))
             if ripples.count > 12 {
                 ripples.removeFirst(ripples.count - 12)
@@ -209,6 +212,7 @@ private final class OverlayCanvasView: NSView {
 
     func clearEffects() {
         cursorVisible = false
+        cursorTrail.removeAll()
         ripples.removeAll()
         spotlights.removeAll()
         badge = nil
@@ -218,14 +222,19 @@ private final class OverlayCanvasView: NSView {
         if cursorVisible {
             let t = CGFloat((now - cursorMoveStart) / cursorMoveDuration)
             let eased = easeOutCubic(t)
-            cursorCurrent = CGPoint(
+            let nextPt = CGPoint(
                 x: cursorFrom.x + (cursorTo.x - cursorFrom.x) * eased,
                 y: cursorFrom.y + (cursorTo.y - cursorFrom.y) * eased
             )
-            if now - cursorLastActivity > cursorIdleFadeDelay + cursorFadeOutDuration {
-                cursorVisible = false
+            if hypot(nextPt.x - cursorCurrent.x, nextPt.y - cursorCurrent.y) > 2.5 {
+                cursorTrail.append((time: now, point: nextPt))
+                if cursorTrail.count > 18 {
+                    cursorTrail.removeFirst(cursorTrail.count - 18)
+                }
             }
+            cursorCurrent = nextPt
         }
+        cursorTrail.removeAll { now - $0.time > cursorTrailDuration }
         ripples.removeAll { now - $0.createdAt > rippleDuration }
         spotlights.removeAll { now - $0.createdAt > spotlightDuration }
         if let b = badge, now - b.createdAt > badgeDuration {
@@ -248,9 +257,9 @@ private final class OverlayCanvasView: NSView {
     }
 
     private func drawEdgeGlow(ctx: CGContext, now: TimeInterval) {
-        let fadeIn = easeOutCubic(CGFloat((now - glowFadeStart) / 0.22))
+        let fadeIn = easeOutCubic(CGFloat((now - glowFadeStart) / 0.24))
         let breathPhase = sin(now * (2.0 * Double.pi / 2.4))
-        let breath = CGFloat(0.36 + 0.24 * (0.5 + 0.5 * breathPhase))
+        let breath = CGFloat(0.42 + 0.26 * (0.5 + 0.5 * breathPhase))
         let strength = fadeIn * breath
         guard strength > 0.005 else { return }
 
@@ -259,54 +268,54 @@ private final class OverlayCanvasView: NSView {
         let rect = bounds
 
         ctx.saveGState()
-        // Outer luminous stroke layers for a crisp subtle perimeter halo
+        // Ultra-subtle ambient takeover veil so the background immediately feels "agent-active"
+        ctx.setFillColor(baseColor.withAlphaComponent(0.032 * fadeIn).cgColor)
+        ctx.fill(rect)
+
+        // Outer luminous stroke layers for a crisp perimeter halo
         let layers: [(inset: CGFloat, lineWidth: CGFloat, alpha: CGFloat, color: NSColor)] = [
-            (1.0, 2.0, 0.72 * strength, secondaryColor),
-            (3.0, 4.0, 0.42 * strength, baseColor),
-            (6.5, 7.0, 0.22 * strength, baseColor),
-            (12.0, 12.0, 0.11 * strength, baseColor),
+            (1.2, 2.5, 0.85 * strength, secondaryColor),
+            (3.6, 5.0, 0.48 * strength, baseColor),
+            (8.0, 9.0, 0.24 * strength, baseColor),
+            (15.0, 15.0, 0.12 * strength, baseColor),
         ]
         for layer in layers {
             let insetRect = rect.insetBy(dx: layer.inset, dy: layer.inset)
             guard insetRect.width > 0 && insetRect.height > 0 else { continue }
-            let path = CGPath(roundedRect: insetRect, cornerWidth: 12, cornerHeight: 12, transform: nil)
+            let path = CGPath(roundedRect: insetRect, cornerWidth: 14, cornerHeight: 14, transform: nil)
             ctx.addPath(path)
             ctx.setStrokeColor(layer.color.withAlphaComponent(layer.alpha).cgColor)
             ctx.setLineWidth(layer.lineWidth)
             ctx.strokePath()
         }
 
-        // Feathered edge gradients for soft Freefall-style ambient glow
-        let edgeDepth: CGFloat = 28.0
-        let edgeAlpha = 0.20 * strength
+        // Richer 52pt feathered ambient edge glow
+        let edgeDepth: CGFloat = 52.0
+        let edgeAlpha = 0.28 * strength
         let colors = [
             baseColor.withAlphaComponent(edgeAlpha).cgColor,
             baseColor.withAlphaComponent(0.0).cgColor,
         ] as CFArray
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0.0, 1.0]) {
-            // Top
             ctx.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: rect.midX, y: rect.maxY),
                 end: CGPoint(x: rect.midX, y: rect.maxY - edgeDepth),
                 options: []
             )
-            // Bottom
             ctx.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: rect.midX, y: rect.minY),
                 end: CGPoint(x: rect.midX, y: rect.minY + edgeDepth),
                 options: []
             )
-            // Left
             ctx.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: rect.minX, y: rect.midY),
                 end: CGPoint(x: rect.minX + edgeDepth, y: rect.midY),
                 options: []
             )
-            // Right
             ctx.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: rect.maxX, y: rect.midY),
@@ -411,54 +420,135 @@ private final class OverlayCanvasView: NSView {
 
     private func drawCursor(ctx: CGContext, now: TimeInterval) {
         guard cursorVisible else { return }
-        let idle = now - cursorLastActivity
-        let alpha: CGFloat
-        if idle <= cursorIdleFadeDelay {
-            alpha = 1.0
-        } else {
-            alpha = max(0, 1 - CGFloat((idle - cursorIdleFadeDelay) / cursorFadeOutDuration))
-        }
-        guard alpha > 0.01 else { return }
-
-        let tip = convertTopLeftPoint(cursorCurrent)
         let accent = status == "awaiting_input" ? amberPrimary : cyanBright
+        let tip = convertTopLeftPoint(cursorCurrent)
+
+        // Smooth fading comet glide trail behind fingertip
+        if cursorTrail.count >= 2 {
+            ctx.saveGState()
+            for i in 1..<cursorTrail.count {
+                let prev = convertTopLeftPoint(cursorTrail[i - 1].point)
+                let curr = convertTopLeftPoint(cursorTrail[i].point)
+                let age = now - cursorTrail[i].time
+                let frac = CGFloat(max(0, min(1, 1 - age / cursorTrailDuration)))
+                ctx.beginPath()
+                ctx.move(to: prev)
+                ctx.addLine(to: curr)
+                ctx.setStrokeColor(accent.withAlphaComponent(0.36 * frac).cgColor)
+                ctx.setLineWidth(1.5 + 3.5 * frac)
+                ctx.setLineCap(.round)
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
+
+        // Tactile press-down micro-animation synchronized with click ripple
+        let pressAge = now - cursorPressAt
+        let scale: CGFloat
+        if pressAge >= 0 && pressAge < cursorPressDuration {
+            let p = CGFloat(pressAge / cursorPressDuration)
+            if p < 0.4 {
+                scale = 1.0 - 0.12 * easeOutCubic(p / 0.4)
+            } else {
+                scale = 0.88 + 0.12 * easeOutCubic((p - 0.4) / 0.6)
+            }
+        } else {
+            scale = 1.0
+        }
 
         ctx.saveGState()
-        // Subtle glow dot right at the target tip
-        let tipGlowRect = CGRect(x: tip.x - 5, y: tip.y - 5, width: 10, height: 10)
-        ctx.setShadow(offset: .zero, blur: 8, color: accent.withAlphaComponent(0.9 * alpha).cgColor)
+        // Subtle luminous dot right at the fingertip target
+        let tipGlowRect = CGRect(x: tip.x - 5.5, y: tip.y - 5.5, width: 11, height: 11)
+        ctx.setShadow(offset: .zero, blur: 10, color: accent.withAlphaComponent(0.95).cgColor)
         ctx.addEllipse(in: tipGlowRect)
-        ctx.setFillColor(accent.withAlphaComponent(0.45 * alpha).cgColor)
+        ctx.setFillColor(accent.withAlphaComponent(0.55).cgColor)
         ctx.fillPath()
 
-        // Custom crisp pointer arrow (tip at 0,0 pointing top-left in screen coords -> y goes down in view coords)
-        let arrow = CGMutablePath()
-        arrow.move(to: tip)
-        arrow.addLine(to: CGPoint(x: tip.x + 2, y: tip.y - 20))
-        arrow.addLine(to: CGPoint(x: tip.x + 7.5, y: tip.y - 14.8))
-        arrow.addLine(to: CGPoint(x: tip.x + 11.5, y: tip.y - 22.5))
-        arrow.addLine(to: CGPoint(x: tip.x + 14.5, y: tip.y - 21))
-        arrow.addLine(to: CGPoint(x: tip.x + 10.5, y: tip.y - 13.4))
-        arrow.addLine(to: CGPoint(x: tip.x + 17.5, y: tip.y - 13.4))
-        arrow.closeSubpath()
+        // Expressive pointing-hand vector cursor anchored with index fingertip at (0, 0)
+        // AppKit coordinates: +y is up, -y is down.
+        let hand = CGMutablePath()
+        // Index finger pointing up-left toward exact target tip (0, 0)
+        hand.move(to: CGPoint(x: 0.0, y: 0.0))
+        hand.addCurve(to: CGPoint(x: 4.5, y: -1.6), control1: CGPoint(x: 1.8, y: 0.4), control2: CGPoint(x: 3.6, y: -0.2))
+        hand.addLine(to: CGPoint(x: 9.6, y: -10.8))
+        // Middle finger bump
+        hand.addCurve(to: CGPoint(x: 13.8, y: -9.8), control1: CGPoint(x: 10.6, y: -8.6), control2: CGPoint(x: 12.8, y: -8.4))
+        hand.addLine(to: CGPoint(x: 15.6, y: -12.8))
+        // Ring finger bump
+        hand.addCurve(to: CGPoint(x: 19.3, y: -12.2), control1: CGPoint(x: 16.4, y: -10.9), control2: CGPoint(x: 18.4, y: -10.8))
+        hand.addLine(to: CGPoint(x: 20.6, y: -14.8))
+        // Pinky bump
+        hand.addCurve(to: CGPoint(x: 23.8, y: -15.4), control1: CGPoint(x: 21.5, y: -13.2), control2: CGPoint(x: 23.2, y: -13.5))
+        // Outer palm & wrist
+        hand.addCurve(to: CGPoint(x: 21.2, y: -27.2), control1: CGPoint(x: 25.0, y: -19.8), control2: CGPoint(x: 24.0, y: -24.5))
+        hand.addLine(to: CGPoint(x: 11.4, y: -29.2))
+        // Lower palm curving up to thumb
+        hand.addCurve(to: CGPoint(x: 1.8, y: -20.2), control1: CGPoint(x: 6.8, y: -28.0), control2: CGPoint(x: 3.5, y: -24.0))
+        // Thumb tucked left-up
+        hand.addCurve(to: CGPoint(x: -2.2, y: -13.8), control1: CGPoint(x: -0.4, y: -18.2), control2: CGPoint(x: -2.6, y: -16.0))
+        hand.addCurve(to: CGPoint(x: 2.2, y: -13.0), control1: CGPoint(x: -1.6, y: -12.0), control2: CGPoint(x: 0.6, y: -11.6))
+        hand.addLine(to: CGPoint(x: 4.4, y: -15.6))
+        // Back up inner side of index finger to tip
+        hand.addLine(to: CGPoint(x: -0.6, y: -4.2))
+        hand.addCurve(to: CGPoint(x: 0.0, y: 0.0), control1: CGPoint(x: -1.5, y: -2.0), control2: CGPoint(x: -1.0, y: -0.4))
+        hand.closeSubpath()
 
-        ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 6, color: accent.withAlphaComponent(0.65 * alpha).cgColor)
-        ctx.addPath(arrow)
-        ctx.setFillColor(hexColor(0x0B1020, alpha: 0.96 * alpha).cgColor)
+        ctx.translateBy(x: tip.x, y: tip.y)
+        ctx.scaleBy(x: scale, y: scale)
+
+        ctx.setShadow(offset: CGSize(width: 0, height: -3), blur: 8, color: accent.withAlphaComponent(0.70).cgColor)
+        ctx.addPath(hand)
+        ctx.setFillColor(hexColor(0x0B1020, alpha: 0.96).cgColor)
         ctx.fillPath()
 
         ctx.setShadow(offset: .zero, blur: 0, color: nil)
-        ctx.addPath(arrow)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.95 * alpha).cgColor)
-        ctx.setLineWidth(1.5)
+        ctx.addPath(hand)
+        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.96).cgColor)
+        ctx.setLineWidth(1.6)
         ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
         ctx.strokePath()
 
-        ctx.addPath(arrow)
-        ctx.setStrokeColor(accent.withAlphaComponent(0.75 * alpha).cgColor)
-        ctx.setLineWidth(0.7)
+        ctx.addPath(hand)
+        ctx.setStrokeColor(accent.withAlphaComponent(0.78).cgColor)
+        ctx.setLineWidth(0.75)
         ctx.strokePath()
         ctx.restoreGState()
+
+        // Always show a tiny frosted "NOCA" tag when no specific action badge is visible
+        if badge == nil {
+            drawCompactCursorTag(ctx: ctx, tip: tip, accent: accent)
+        }
+    }
+
+    private func drawCompactCursorTag(ctx: CGContext, tip: CGPoint, accent: NSColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9.5, weight: .bold),
+            .foregroundColor: textPrimary.withAlphaComponent(0.92),
+        ]
+        let text = "NOCA" as NSString
+        let size = text.size(withAttributes: attrs)
+        let padX: CGFloat = 6
+        let padY: CGFloat = 2.5
+        let w = size.width + padX * 2
+        let h = size.height + padY * 2
+        var px = tip.x + 24
+        var py = tip.y - 28
+        if px + w > bounds.maxX - 10 { px = tip.x - w - 10 }
+        px = max(bounds.minX + 8, min(px, bounds.maxX - w - 8))
+        py = max(bounds.minY + 8, min(py, bounds.maxY - h - 8))
+        let pill = CGRect(x: px, y: py, width: w, height: h)
+        let path = CGPath(roundedRect: pill, cornerWidth: h / 2, cornerHeight: h / 2, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(hexColor(0x0F172A, alpha: 0.86).cgColor)
+        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.setStrokeColor(accent.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(0.9)
+        ctx.strokePath()
+        ctx.restoreGState()
+        text.draw(at: NSPoint(x: px + padX, y: py + padY), withAttributes: attrs)
     }
 
     private func drawBadge(ctx: CGContext, now: TimeInterval) {
@@ -1374,6 +1464,18 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         if !wasActive || wasPassive {
             overlayView.glowFadeStart = now
             overlayView.clearEffects()
+            if wantGlow {
+                // Start the pointing hand smoothly from near the top-right guide card
+                let startX = Double(screenFrame.maxX - guideWidth - 52)
+                let startY = Double(screenFrame.minY + 112)
+                let startPt = CGPoint(x: startX, y: startY)
+                overlayView.cursorFrom = startPt
+                overlayView.cursorTo = startPt
+                overlayView.cursorCurrent = startPt
+                overlayView.cursorMoveStart = now
+                overlayView.cursorLastActivity = now
+                overlayView.cursorVisible = true
+            }
         }
 
         layoutGuidePanel()

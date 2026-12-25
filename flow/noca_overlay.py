@@ -251,11 +251,12 @@ class NocaOverlayTracker:
         if state_id:
             self._geometry[state_id] = geom
 
-    def _record_ax_windows(self, data: dict) -> None:
+    def _record_ax_windows(self, data: dict) -> dict | None:
         roots = data.get("roots")
         if not isinstance(roots, list):
-            return
+            return None
         chosen_active = None
+        chosen_name = ""
         for root in roots:
             if not isinstance(root, dict):
                 continue
@@ -265,8 +266,17 @@ class NocaOverlayTracker:
                 self._window_bounds[rid] = rect
             if rect and (root.get("focused") or root.get("active")):
                 chosen_active = rect
+                chosen_name = str(root.get("app_name") or root.get("title") or "").strip()
         if chosen_active is not None:
             self._active_window_bounds = chosen_active
+            return {
+                "kind": "move",
+                "x": round(chosen_active[0] + chosen_active[2] / 2.0, 1),
+                "y": round(chosen_active[1] + chosen_active[3] / 2.0, 1),
+                "rect": [round(v, 1) for v in chosen_active],
+                "label": f"Inspecting {_clip_label(chosen_name, 16)}" if chosen_name else "Inspecting window",
+            }
+        return None
 
     def _record_ax_snapshot(self, data: dict) -> None:
         state = data.get("state") or {}
@@ -464,7 +474,9 @@ class NocaOverlayTracker:
                 return
             if tool == "accessibility":
                 if "roots" in payload_data:
-                    self._record_ax_windows(payload_data)
+                    move_cue = self._record_ax_windows(payload_data)
+                    if move_cue is not None:
+                        emitted_actions.append(move_cue)
                 else:
                     self._record_ax_snapshot(payload_data)
             elif tool == "computer":

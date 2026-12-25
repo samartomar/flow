@@ -218,8 +218,9 @@ class NocaOverlayTrackerTest(unittest.TestCase):
             })
 
             snap = noca_overlay.NocaOverlayTracker().poll(db, "t2")
-            self.assertEqual(len(snap["actions"]), 4)
-            pt_cue, reg_cue, type_cue, fb_cue = snap["actions"]
+            self.assertEqual(len(snap["actions"]), 5)
+            pt_cue, reg_cue, win_move_cue, type_cue, fb_cue = snap["actions"]
+            self.assertEqual(win_move_cue["kind"], "move")
             self.assertEqual((pt_cue["x"], pt_cue["y"]), (500.0, 250.0))
             self.assertEqual((reg_cue["x"], reg_cue["y"]), (140.0, 220.0))
             self.assertEqual(reg_cue["rect"], [100.0, 200.0, 80.0, 40.0])
@@ -625,6 +626,139 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
         CompactPill._stop_noca_continuous(pill)
         self.assertFalse(pill._noca_continuous_active)
         self.assertEqual(len(hidden), 1)
+
+
+class NocaSpeedAndCursorTest(unittest.TestCase):
+    def test_match_fast_app_launch_matches_clean_and_rejects_compound(self):
+        self.assertEqual(noca.match_fast_app_launch("Open Calculator"), "Calculator")
+        self.assertEqual(noca.match_fast_app_launch("please open face time."), "FaceTime")
+        self.assertEqual(noca.match_fast_app_launch("Launch the Notes app!"), "Notes")
+        self.assertEqual(noca.match_fast_app_launch("switch to notepad"), "TextEdit")
+        self.assertEqual(noca.match_fast_app_launch("Open Contacts"), "Contacts")
+        # Compound requests must go to full NOCA, never fast-launch!
+        self.assertIsNone(noca.match_fast_app_launch("Open Calculator and press 7 8 9"))
+        self.assertIsNone(noca.match_fast_app_launch("Open Notes and write hello"))
+        self.assertIsNone(noca.match_fast_app_launch("Open Chrome and go to example.com"))
+        self.assertIsNone(noca.match_fast_app_launch("Press 7 8 9"))
+
+    def test_fast_app_launch_succeeds_instantly_and_records_recent_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=True, noca_talkback=False,
+                noca_continuous=True, noca_debug_log=True,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            (root / "controllers").mkdir(parents=True)
+            suffix = ".exe" if noca.sys.platform == "win32" else ""
+            for name in ("computer_controller", "browser_controller", "terminal_controller"):
+                (root / "controllers" / f"{name}{suffix}").write_bytes(b"x")
+            mgr.agent_bin.parent.mkdir(parents=True, exist_ok=True)
+            mgr.agent_bin.write_bytes(b"x")
+
+            with (
+                mock.patch.object(noca.sys, "platform", "darwin"),
+                mock.patch.object(noca.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run_mock,
+            ):
+                mgr.start_task("Open Calculator", auto_approve=True, include_context=True)
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if (mgr.snapshot().get("task") or {}).get("status") == "succeeded" and mgr.debug_log_path.is_file():
+                        break
+                    time.sleep(0.02)
+                time.sleep(0.05)
+
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/open", "-a", "Calculator"])
+            task = mgr.snapshot()["task"]
+            self.assertEqual(task["status"], "succeeded")
+            self.assertEqual(task["used_requests"], 0)
+            self.assertEqual(task["model_label"], "Instant")
+            self.assertEqual(task["conclusion"], "Opened Calculator.")
+            self.assertIn("Opened Calculator.", mgr._format_query_with_context("press 7 8 9"))
+
+    def test_sitecustomize_ax_compaction_preserves_refs_and_shrinks_payload(self):
+        ns: dict = {}
+        exec(noca._SITECUSTOMIZE_SOURCE, ns)
+        compact = ns["_compact_ax_payload"]
+        raw = json.dumps({
+            "ok": True,
+            "request_id": "req_12345",
+            "data": {
+                "retained": True,
+                "state": {
+                    "header": {
+                        "state_id": "state_abc",
+                        "lane": "semantic",
+                        "root_id": "root_1",
+                        "root_generation": 1,
+                        "resource_key": "window:test",
+                        "created_at": "2026-12-25T00:00:00Z",
+                        "expires_at": "2026-12-25T00:02:00Z",
+                    },
+                    "outline": [
+                        {
+                            "ref": "@e1", "depth": 0, "role": "group",
+                            "name": {"status": "not_supported"},
+                            "description": {"status": "not_collected"},
+                            "value": {"status": "not_supported"},
+                            "text": {"status": "not_supported"},
+                            "states": ["visible"], "actions": [],
+                            "bounds": {"x": 0.0, "y": 0.0, "width": 200.0, "height": 300.0},
+                            "child_count": 1, "returned_child_refs": ["@e2"],
+                            "has_retained_children": True, "selected": False, "focused": False, "enabled": False,
+                        },
+                        {
+                            "ref": "@e20", "depth": 3, "role": "button",
+                            "name": {"status": "present", "value": "7"},
+                            "description": {"status": "not_collected"},
+                            "value": {"status": "not_supported"},
+                            "text": {"status": "not_supported"},
+                            "states": ["visible"], "actions": ["press"],
+                            "bounds": {"x": 10.0, "y": 200.0, "width": 50.0, "height": 40.0},
+                            "child_count": 0, "returned_child_refs": [],
+                            "has_retained_children": False, "selected": False, "focused": False, "enabled": True,
+                        },
+                    ],
+                },
+            },
+        })
+        out = compact(raw)
+        self.assertIsNotNone(out)
+        self.assertLess(len(out), len(raw) // 2)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["data"]["state"]["header"]["state_id"], "state_abc")
+        outline = parsed["data"]["state"]["outline"]
+        self.assertEqual(len(outline), 1)  # empty wrapper group dropped!
+        self.assertEqual(outline[0]["ref"], "@e20")
+        self.assertEqual(outline[0]["name"], "7")
+        self.assertEqual(outline[0]["actions"], ["press"])
+        self.assertEqual(outline[0]["b"], [10, 200, 50, 40])
+
+    def test_tracker_emits_window_inspect_move_cue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "tasks.sqlite3"
+            _init_tasks_db(db, "t-move", status="running", used=1)
+            _append_event(db, "t-move", "audit", {
+                "phase": "executor", "step_id": "s1", "event": "tool_finished",
+                "tool": "accessibility", "call_id": "c-win",
+                "result": {
+                    "ok": True,
+                    "data": {
+                        "roots": [{
+                            "root_id": "r1", "app_name": "Calculator", "focused": True, "active": True,
+                            "bounds": {"x": 20.0, "y": 120.0, "width": 230.0, "height": 408.0},
+                        }]
+                    },
+                },
+            })
+            snap = noca_overlay.NocaOverlayTracker().poll(db, "t-move")
+            self.assertEqual(len(snap["actions"]), 1)
+            cue = snap["actions"][0]
+            self.assertEqual(cue["kind"], "move")
+            self.assertEqual(cue["label"], "Inspecting Calculator")
+            self.assertEqual(cue["rect"], [20.0, 120.0, 230.0, 408.0])
 
 
 if __name__ == "__main__":

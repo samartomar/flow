@@ -52,7 +52,7 @@ DEFAULT_LIMITS = {
     "max_model_requests": 30,
     "request_timeout_seconds": 180,
 }
-DEFAULT_MAX_IMAGE_WIDTH = 1024
+DEFAULT_MAX_IMAGE_WIDTH = 896
 DEFAULT_IMAGE_JPEG_QUALITY = 82
 DEFAULT_STATE_TTL_MS = 120_000
 PERMISSION_HINT = (
@@ -131,6 +131,46 @@ def parse_voice_decision(text: str) -> str | None:
     if phrase in _STOP_PHRASES:
         return "stop"
     return None
+
+
+_FAST_APP_LAUNCH_RE = re.compile(
+    r"^(?:please\s+)?(?:open|launch|start|switch to|bring up|show)\s+(?:the\s+)?(?P<app>[a-z ]+?)(?:\s+app)?[.!?]*$",
+    re.I,
+)
+FAST_LAUNCH_APPS: dict[str, str] = {
+    "calculator": "Calculator",
+    "calc": "Calculator",
+    "notes": "Notes",
+    "facetime": "FaceTime",
+    "face time": "FaceTime",
+    "contacts": "Contacts",
+    "textedit": "TextEdit",
+    "text edit": "TextEdit",
+    "notepad": "TextEdit",
+    "safari": "Safari",
+    "chrome": "Google Chrome",
+    "google chrome": "Google Chrome",
+    "messages": "Messages",
+    "calendar": "Calendar",
+    "mail": "Mail",
+    "finder": "Finder",
+    "terminal": "Terminal",
+    "preview": "Preview",
+    "settings": "System Settings",
+    "system settings": "System Settings",
+}
+
+
+def match_fast_app_launch(query: str) -> str | None:
+    """Return canonical macOS app name ONLY for clean single-app launch requests."""
+    text = " ".join(str(query or "").strip().split())
+    if not text:
+        return None
+    m = _FAST_APP_LAUNCH_RE.match(text)
+    if not m:
+        return None
+    app_key = " ".join(m.group("app").lower().split())
+    return FAST_LAUNCH_APPS.get(app_key)
 
 
 def is_voice_exit_phrase(text: str) -> bool:
@@ -575,7 +615,7 @@ def write_agent_config(
     return config_path
 
 
-_SITECUSTOMIZE_SOURCE = '''"""Downscale oversized images in OpenAI Chat data URIs without mutating stored artifacts."""
+_SITECUSTOMIZE_SOURCE = '''"""Downscale wide images and compact bulky AX payloads sent to local models without mutating stored artifacts."""
 
 from __future__ import annotations
 
@@ -583,6 +623,7 @@ import base64
 from functools import lru_cache
 import hashlib
 from io import BytesIO
+import json
 import os
 
 
@@ -637,7 +678,145 @@ def _install_image_downscale_shim() -> None:
     BinaryContent.data_uri = property(_patched_data_uri)  # type: ignore[method-assign]
 
 
+_SKIP_WRAPPER_ROLES = frozenset({"group", "split_group", "generic"})
+
+
+def _compact_bounds(bounds: object) -> list[int] | None:
+    if not isinstance(bounds, dict):
+        return None
+    try:
+        return [
+            round(float(bounds["x"])),
+            round(float(bounds["y"])),
+            round(float(bounds["width"])),
+            round(float(bounds["height"])),
+        ]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _compact_ax_payload(raw_json: str) -> str | None:
+    obj = json.loads(raw_json)
+    if not isinstance(obj, dict) or not obj.get("ok"):
+        return None
+    data = obj.get("data")
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get("roots"), list):
+        roots = [r for r in data["roots"] if isinstance(r, dict)]
+        roots.sort(key=lambda r: (not bool(r.get("focused")), not bool(r.get("active"))))
+        kept = []
+        for r in roots[:14]:
+            item: dict = {}
+            for k in ("root_id", "root_generation", "kind", "provider", "title", "app_name", "capabilities"):
+                v = r.get(k)
+                if v not in (None, "", []):
+                    item[k] = v
+            b = _compact_bounds(r.get("bounds"))
+            if b is not None:
+                item["b"] = b
+            for k in ("active", "focused"):
+                if r.get(k) is True:
+                    item[k] = True
+            kept.append(item)
+        return json.dumps(
+            {"ok": True, "data": {"roots": kept, "total_roots": len(roots)}},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    state = data.get("state")
+    if isinstance(state, dict) and isinstance(state.get("outline"), list):
+        header = state.get("header") if isinstance(state.get("header"), dict) else {}
+        compact_header = {
+            k: header[k]
+            for k in ("state_id", "lane", "root_id", "root_generation", "resource_key")
+            if header.get(k) not in (None, "")
+        }
+        compact_outline = []
+        for n in state["outline"]:
+            if not isinstance(n, dict):
+                continue
+            item = {}
+            has_info = False
+            for k in ("name", "description", "value", "text"):
+                v = n.get(k)
+                if isinstance(v, dict) and v.get("status") == "present":
+                    val = v.get("value")
+                    if val not in (None, ""):
+                        item[k] = val
+                        has_info = True
+                elif isinstance(v, str) and v:
+                    item[k] = v
+                    has_info = True
+            actions = n.get("actions")
+            if isinstance(actions, list) and actions:
+                item["actions"] = actions
+                has_info = True
+            for k in ("focused", "selected", "enabled", "protected"):
+                if n.get(k) is True:
+                    item[k] = True
+                    if k in ("focused", "selected"):
+                        has_info = True
+            role = str(n.get("role") or "")
+            if role in _SKIP_WRAPPER_ROLES and not has_info:
+                continue
+            out_node: dict = {}
+            if n.get("ref"):
+                out_node["ref"] = n["ref"]
+            if role:
+                out_node["role"] = role
+            out_node.update(item)
+            b = _compact_bounds(n.get("bounds"))
+            if b is not None:
+                out_node["b"] = b
+            compact_outline.append(out_node)
+        compact_data: dict = {
+            "state": {
+                "header": compact_header,
+                "outline": compact_outline,
+            }
+        }
+        if "retained" in data:
+            compact_data["retained"] = data["retained"]
+        return json.dumps(
+            {"ok": True, "data": compact_data},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return None
+
+
+def _install_ax_compaction_shim() -> None:
+    try:
+        from pydantic_ai.messages import ToolReturnPart
+    except Exception:
+        return
+    original = ToolReturnPart.model_response_str
+    if getattr(original, "_flow_noca_ax_patched", False):
+        return
+
+    def _patched_model_response_str(self: ToolReturnPart, *, wrap_if_error: bool = True) -> str:
+        raw = original(self, wrap_if_error=wrap_if_error)
+        if (
+            os.environ.get("FLOW_NOCA_COMPACT_AX") == "1"
+            and getattr(self, "tool_name", "") == "accessibility"
+            and getattr(self, "outcome", None) != "failed"
+            and raw
+        ):
+            try:
+                compacted = _compact_ax_payload(raw)
+                if compacted and len(compacted) < len(raw):
+                    return compacted
+            except Exception:
+                pass
+        return raw
+
+    _patched_model_response_str._flow_noca_ax_patched = True  # type: ignore[attr-defined]
+    ToolReturnPart.model_response_str = _patched_model_response_str  # type: ignore[method-assign]
+
+
 _install_image_downscale_shim()
+_install_ax_compaction_shim()
 '''
 
 _MACOS_DESKTOP_SKILL = """---
@@ -1364,6 +1543,7 @@ class NocaManager:
             )
             env["FLOW_NOCA_MAX_IMAGE_WIDTH"] = str(DEFAULT_MAX_IMAGE_WIDTH)
             env["FLOW_NOCA_IMAGE_JPEG_QUALITY"] = str(DEFAULT_IMAGE_JPEG_QUALITY)
+            env["FLOW_NOCA_COMPACT_AX"] = "1"
         if self.skills_dir.is_dir():
             env["NOCA_SKILLS_DIR"] = str(self.skills_dir)
         return env
@@ -1819,6 +1999,53 @@ class NocaManager:
 
         def prepare_and_run() -> None:
             try:
+                fast_app = match_fast_app_launch(text) if (sys.platform == "darwin" and effective_auto) else None
+                if fast_app:
+                    self._set_task_step(task_id, f"Opening {fast_app}…")
+                    proc = subprocess.run(
+                        ["/usr/bin/open", "-a", fast_app],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if self._stop_event.is_set():
+                        return
+                    if proc.returncode == 0:
+                        conclusion = f"Opened {fast_app}."
+                        with self._lock:
+                            prev = self._task or {"task_id": task_id, "query": text, "started_at": time.monotonic()}
+                            self._task = {
+                                **prev,
+                                "model_label": "Instant",
+                                "status": "succeeded",
+                                "used_requests": 0,
+                                "step_label": conclusion,
+                                "action_label": conclusion,
+                                "conclusion": conclusion,
+                                "error": "",
+                                "pending_request": None,
+                                "finished_at": time.monotonic(),
+                            }
+                            self._recent_turns.append((text, conclusion))
+                            del self._recent_turns[:-MAX_RECENT_TURNS]
+                            self._revision += 1
+                            elapsed = round(max(0.0, time.monotonic() - float(prev.get("started_at") or time.monotonic())), 3)
+                        self.log_event("task_fast_launch", task_id=task_id, query=text, app=fast_app)
+                        self.log_event(
+                            "task_done",
+                            task_id=task_id,
+                            status="succeeded",
+                            used_requests=0,
+                            elapsed_sec=elapsed,
+                            conclusion=conclusion,
+                        )
+                        if callable(self._on_change):
+                            try:
+                                self._on_change()
+                            except Exception:
+                                pass
+                        return
                 available = discover_models(self.endpoint, timeout=0.6)
                 model = _pick_model(available, endpoint=self.endpoint, model_id=self.selected_model)
                 if self._stop_event.is_set():
