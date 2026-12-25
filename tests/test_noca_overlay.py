@@ -536,6 +536,96 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
                 mgr.log_event("hud_takeover", reason="escape")
             self.assertTrue(mgr.debug_log_path.with_name("flow-noca.jsonl.1").is_file())
 
+    def test_real_log_noca_accepts_kind_kwarg_and_dispatches_start_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=False, noca_talkback=False,
+                noca_continuous=True, noca_debug_log=True,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            started = []
+            mgr.start_task = lambda text, **kw: started.append((text, kw))
+            pill = SimpleNamespace(
+                _send_pending=True,
+                _ask_pending=False,
+                _send_since=None,
+                _click_window=None,
+                _handsfree_tail=False,
+                _noca_capture="task",
+                _noca_reply_request_id="",
+                _noca_continuous_capture=True,
+                _noca_continuous_active=True,
+                _noca_last_spoken="",
+                _noca_speak_ended_at=0.0,
+                _noca_notice="",
+                panel_flows=False,
+                session=SimpleNamespace(busy=False, worker=SimpleNamespace(results_waiting=False)),
+                _take_noca_utterance=lambda: "open calculator",
+                _restore_click_mode=lambda: None,
+                _noca_manager=lambda: mgr,
+                _sync_noca_card=lambda force=False: None,
+                _sync_noca_overlay=lambda *_a, **_kw: None,
+                _stop_noca_continuous=lambda *_a: None,
+                _hide_noca_overlay=lambda: None,
+                _say=lambda *_a: None,
+            )
+            # Bind the REAL CompactPill._log_noca (regression for TypeError on `kind`).
+            pill._log_noca = lambda event, /, **fields: CompactPill._log_noca(pill, event, **fields)
+            CompactPill._pump_send(pill)
+            self.assertEqual(started, [("open calculator", {"include_context": True})])
+            log_lines = [json.loads(ln) for ln in mgr.debug_log_path.read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(ln.get("kind") == "voice_commit" and ln.get("capture_kind") == "task" for ln in log_lines))
+
+    def test_fatal_failure_shows_failed_hud_and_stop_hides_listening_hud(self):
+        states = []
+        hidden = []
+        fake_overlay = SimpleNamespace(
+            update_state=lambda **kw: states.append(kw),
+            hide=lambda: hidden.append(True),
+        )
+        mgr = SimpleNamespace(snapshot=lambda: {"busy": False}, clear_recent_turns=lambda: None)
+        pill = SimpleNamespace(
+            _noca_continuous_active=True,
+            _noca_continuous_handled="",
+            _noca_draft_changed_at=None,
+            _noca_partial_text="",
+            _noca_partial_since=None,
+            _noca_approval_retries=0,
+            _noca_rearm_after=0.0,
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _hold_words="",
+            armed=False,
+            _press_talking=False,
+            _click_utterance=False,
+            session=SimpleNamespace(capturing=False, _mic_lingering=False, speaker=None),
+            _noca_manager=lambda: mgr,
+            _uses_native_noca_hud=lambda: True,
+            _ensure_noca_overlay=lambda: fake_overlay,
+            _hide_noca_overlay=lambda: hidden.append(True),
+            _noca_pill_frame=lambda: None,
+            _say=lambda *_a: None,
+            _draw=lambda: None,
+        )
+        # Fatal local model error stops continuous mode and displays crimson `failed` HUD.
+        CompactPill._sync_noca_overlay(pill, mgr, {
+            "task_id": "t1",
+            "status": "failed",
+            "error": "No local model server found. Start Splash, Ollama, or LM Studio.",
+        })
+        self.assertFalse(pill._noca_continuous_active)
+        self.assertEqual(states[-1]["status"], "failed")
+        self.assertTrue(states[-1]["summary_is_error"])
+        self.assertFalse(states[-1]["glow"])
+
+        # Stopping continuous voice while idle hides the listening HUD immediately.
+        pill._noca_continuous_active = True
+        CompactPill._stop_noca_continuous(pill)
+        self.assertFalse(pill._noca_continuous_active)
+        self.assertEqual(len(hidden), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

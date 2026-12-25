@@ -25,6 +25,7 @@ private let mouseTakeoverDistance: CGFloat = 320.0
 private let mouseDragTakeoverDistance: CGFloat = 120.0
 private let takeoverGraceSec: TimeInterval = 1.8
 private let doneAutoHideSec: TimeInterval = 3.0
+private let failedAutoHideSec: TimeInterval = 6.5
 private let syntheticClickGuardSec: TimeInterval = 0.16
 private let syntheticClickGuardRadius: CGFloat = 16.0
 
@@ -736,25 +737,29 @@ private final class GuideCardView: NSView {
         elapsedText: String,
         actionText: String,
         summaryText: String,
+        summaryIsError: Bool,
         steps: [StepItem]
     ) -> CGFloat {
         currentStatus = status
         let isListening = status == "listening"
         let isDone = status == "done"
+        let isFailed = status == "failed"
         let isAwaiting = status == "awaiting_input"
-        accentColor = isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary)
-        layer?.borderColor = accentColor.withAlphaComponent(0.50).cgColor
+        accentColor = isFailed
+            ? crimsonStop
+            : (isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary))
+        layer?.borderColor = accentColor.withAlphaComponent(isFailed ? 0.68 : 0.50).cgColor
         statusDot.layer?.backgroundColor = (
-            isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright)
+            isFailed ? crimsonStop : (isAwaiting ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright))
         ).cgColor
-        actionLabel.textColor = isAwaiting ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC))
+        actionLabel.textColor = isFailed ? hexColor(0xFCA5A5) : (isAwaiting ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC)))
 
-        // Compact sleek layout for multi-turn "listening" and brief "done" states
-        if isListening || isDone {
+        // Compact sleek layout for multi-turn "listening", brief "done", and clear crimson "failed" states
+        if isListening || isDone || isFailed {
             let padX: CGFloat = 13
             let topRowH: CGFloat = 24
-            let bodyH: CGFloat = 20
-            let hasSummary = !summaryText.isEmpty
+            let bodyH: CGFloat = isFailed ? 34 : 20
+            let hasSummary = !summaryText.isEmpty && isListening
             let summaryH: CGFloat = hasSummary ? 18 : 0
             let totalH = 12 + topRowH + 5 + bodyH + (hasSummary ? 4 + summaryH : 0) + 12
 
@@ -766,14 +771,31 @@ private final class GuideCardView: NSView {
             dividerBottom.isHidden = true
             actionLabel.isHidden = true
             hintLabel.isHidden = true
-            endButton.isHidden = !isListening
+            endButton.isHidden = !(isListening || isFailed)
+            endButton.title = isFailed ? "Dismiss" : "End"
+            endButton.needsDisplay = true
 
-            titleLabel.stringValue = isListening ? "NOCA · Listening" : "NOCA · Done"
+            titleLabel.stringValue = isListening
+                ? "NOCA · Listening"
+                : (isFailed ? "NOCA · Failed" : "NOCA · Done")
+            titleLabel.textColor = isFailed ? hexColor(0xFEE2E2) : textPrimary
             modelLabel.stringValue = ""
-            queryLabel.stringValue = isListening
-                ? (query.isEmpty ? "Speak a task, pause to send" : query)
-                : (summaryText.isEmpty ? "Completed." : summaryText)
-            queryLabel.textColor = isDone ? textPrimary : textSecondary
+            if isListening {
+                queryLabel.stringValue = query.isEmpty ? "Speak a task, pause to send" : query
+                queryLabel.maximumNumberOfLines = 1
+                queryLabel.lineBreakMode = .byTruncatingTail
+                queryLabel.textColor = textSecondary
+            } else if isFailed {
+                queryLabel.stringValue = summaryText.isEmpty ? "Task failed." : summaryText
+                queryLabel.maximumNumberOfLines = 2
+                queryLabel.lineBreakMode = .byWordWrapping
+                queryLabel.textColor = hexColor(0xFECACA)
+            } else {
+                queryLabel.stringValue = summaryText.isEmpty ? "Completed." : summaryText
+                queryLabel.maximumNumberOfLines = 1
+                queryLabel.lineBreakMode = .byTruncatingTail
+                queryLabel.textColor = textPrimary
+            }
             queryLabel.isHidden = false
 
             frame = NSRect(x: 0, y: 0, width: guideWidth, height: totalH)
@@ -782,8 +804,8 @@ private final class GuideCardView: NSView {
 
             var y = totalH - 12 - topRowH
             statusDot.frame = NSRect(x: padX, y: y + 8, width: 8, height: 8)
-            if isListening {
-                let endW: CGFloat = 44
+            if isListening || isFailed {
+                let endW: CGFloat = isFailed ? 56 : 44
                 endButton.frame = NSRect(x: guideWidth - padX - endW, y: y + 2, width: endW, height: 20)
                 titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: endButton.frame.minX - padX - 20, height: 16)
             } else {
@@ -791,10 +813,11 @@ private final class GuideCardView: NSView {
             }
             y -= (5 + bodyH)
             queryLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: bodyH)
-            if hasSummary && isListening {
+            if hasSummary {
+                let isErr = summaryIsError || summaryText.hasPrefix("Failed:")
                 actionLabel.isHidden = false
-                actionLabel.textColor = emeraldGood.withAlphaComponent(0.92)
-                actionLabel.stringValue = "✓ " + summaryText
+                actionLabel.textColor = isErr ? hexColor(0xFCA5A5) : emeraldGood.withAlphaComponent(0.92)
+                actionLabel.stringValue = (isErr ? "✕ " : "✓ ") + summaryText
                 y -= (4 + summaryH)
                 actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
             }
@@ -803,6 +826,9 @@ private final class GuideCardView: NSView {
 
         // Standard active task checklist layout
         titleLabel.stringValue = "NOCA"
+        titleLabel.textColor = textPrimary
+        queryLabel.maximumNumberOfLines = 1
+        queryLabel.lineBreakMode = .byTruncatingTail
         steerButton.isHidden = false
         stopButton.isHidden = false
         endButton.isHidden = true
@@ -1146,6 +1172,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var query = ""
     private var model = ""
     private var summary = ""
+    private var summaryIsError = false
     private var startedEpochMs: Double = 0
     private var actionText = ""
     private var steps: [StepItem] = []
@@ -1292,6 +1319,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         } else if status == "planning" || status == "running" {
             summary = ""
         }
+        summaryIsError = (obj["summary_is_error"] as? Bool) ?? false
         if let pf = rectFromArray(obj["pill_frame"]) {
             pillFrame = pf
         }
@@ -1314,7 +1342,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         if let ignore = obj["ignore_pids"] as? [Any] {
             takeoverMonitor.ignorePids = Set(ignore.compactMap { intVal($0).map { Int64($0) } })
         }
-        let isPassive = (status == "listening" || status == "done")
+        let isPassive = (status == "listening" || status == "done" || status == "failed")
         let wantGlow = (obj["glow"] as? Bool) ?? !isPassive
         if let tk = obj["takeover_enabled"] as? Bool {
             takeoverEnabled = tk && !isPassive
@@ -1322,11 +1350,17 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             takeoverEnabled = !isPassive
         }
 
-        let wasPassive = (prevStatus == "listening" || prevStatus == "done")
+        let wasPassive = (prevStatus == "listening" || prevStatus == "done" || prevStatus == "failed")
         if (!wasActive || wasPassive) && !isPassive {
             activatedAt = now
         }
-        doneHideAt = (status == "done") ? (now + doneAutoHideSec) : 0
+        if status == "done" {
+            doneHideAt = now + doneAutoHideSec
+        } else if status == "failed" {
+            doneHideAt = now + failedAutoHideSec
+        } else {
+            doneHideAt = 0
+        }
 
         let screen = NSScreen.main ?? NSScreen.screens.first
         let screenFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -1404,6 +1438,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             elapsedText: elapsedText(),
             actionText: actionText,
             summaryText: summary,
+            summaryIsError: summaryIsError,
             steps: steps
         )
         let screen = NSScreen.main ?? NSScreen.screens.first

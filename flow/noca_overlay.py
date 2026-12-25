@@ -868,6 +868,7 @@ class NocaOverlayController:
         query: str = "",
         model: str = "",
         summary: str = "",
+        summary_is_error: bool = False,
         started_epoch_ms: float = 0.0,
         used_requests: int = 0,
         action_label: str = "",
@@ -883,7 +884,7 @@ class NocaOverlayController:
             return
         if not self._ensure_started():
             return
-        is_passive = status in ("listening", "done")
+        is_passive = status in ("listening", "done", "failed")
         self._active = not is_passive
         payload: dict = {
             "cmd": "state",
@@ -892,6 +893,7 @@ class NocaOverlayController:
             "query": query,
             "model": model,
             "summary": summary,
+            "summary_is_error": bool(summary_is_error),
             "started_epoch_ms": started_epoch_ms or (time.time() * 1000.0),
             "used_requests": int(used_requests or 0),
             "action_label": action_label,

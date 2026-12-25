@@ -1046,11 +1046,11 @@ class NocaManager:
     def debug_log(self) -> bool:
         return bool(getattr(self.profile, "noca_debug_log", False))
 
-    def log_event(self, kind: str, **fields) -> None:
+    def log_event(self, event: str, /, **fields) -> None:
         """Append one structured JSONL event when the opt-in session debug log is enabled."""
         if not self.debug_log:
             return
-        record = {"ts": round(time.time(), 3), "kind": str(kind)}
+        record = {"ts": round(time.time(), 3), "kind": str(event)}
         record.update(fields)
         line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
         path = self.debug_log_path
