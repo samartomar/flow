@@ -207,7 +207,7 @@
   }
   let projectPicker = false;
   let projectQuery = "";
-  let nocaTimer = 0, nocaData = null, nocaReq = 0;
+  let nocaTimer = 0, nocaData = null, nocaReq = 0, nocaModelFilter = "";
 
   async function nocaAction(context, action, extra = {}, toastText = "") {
     clearTimeout(nocaTimer);
@@ -253,22 +253,53 @@
     const m = n.model;
     const discovered = Array.isArray(n.models) ? n.models : [];
     const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
-    const modelText = m ? `${esc(m.label || m.id)} · ${esc(m.base_url)}${m.vision ? " · Vision" : ""}` :
-      "No local model server found (checks Splash, LM Studio, Ollama, llama-server)";
-    const modelOptions = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available local model)"}</option>` +
-      discovered.map((item) => {
+    const modelText = m ? `${esc(m.label || m.id)} · ${esc(m.base_url)}${m.vision ? " · Vision" : ""}${m.free ? " · Free" : ""}` :
+      "No model server found (checks local servers and any configured BYOK provider)";
+    const filterQ = String(nocaModelFilter || "").trim().toLowerCase();
+    const visibleModels = filterQ ? discovered.filter((item) => {
+      const hay = `${item.source || ""} ${item.label || ""} ${item.id || ""} ${item.free ? "free" : ""} ${item.vision ? "vision" : ""}`.toLowerCase();
+      return hay.includes(filterQ);
+    }) : discovered;
+    const modelOptions = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available model)"}</option>` +
+      visibleModels.map((item) => {
         const val = `${item.base_url || ""}|${item.id || ""}`;
         const portMatch = String(item.base_url || "").match(/:(\d+)/);
-        const where = portMatch ? `:${portMatch[1]}` : item.base_url || "";
-        const label = `${item.source || "local"} · ${item.label || item.id}${where ? " (" + where + ")" : ""}`;
+        const where = item.remote ? "" : (portMatch ? `:${portMatch[1]}` : item.base_url || "");
+        const tags = [];
+        if (item.remote && item.free) tags.push("Free");
+        if (item.remote && item.vision) tags.push("Vision");
+        const tagText = tags.length ? ` [${tags.join(" · ")}]` : "";
+        const label = `${item.source || "local"} · ${item.label || item.id}${tagText}${where ? " (" + where + ")" : ""}`;
         return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
       }).join("");
-    html += `<div class="settings-value-row"><span class="settings-name">Local AI</span>` +
-      `<span class="settings-value">${modelText}` +
+    const presets = Array.isArray(n.providers) && n.providers.length ? n.providers : [
+      {id: "local", label: "Local (Auto)", endpoint: ""},
+      {id: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1"},
+      {id: "openai", label: "OpenAI", endpoint: "https://api.openai.com/v1"},
+      {id: "groq", label: "Groq", endpoint: "https://api.groq.com/openai/v1"},
+    ];
+    const presetRow = `<span class="noca-actions" style="margin-bottom:6px">` +
+      presets.map((p) => {
+        const active = String(n.endpoint || "") === String(p.endpoint || "");
+        return `<button type="button" class="btn ${active ? "btn-primary" : "btn-secondary"} sm" data-act="noca-preset" data-endpoint="${esc(p.endpoint || "")}">${esc(p.label)}</button>`;
+      }).join("") + `</span>`;
+    const keyInfo = n.api_key || {};
+    const keyRow = keyInfo.remote ? (
+      `<div class="settings-value-row"><span class="settings-name">API key</span>` +
+      `<span class="settings-value">${keyInfo.has_key ? `Keychain · ${esc(keyInfo.host || "remote")} (${esc(keyInfo.key_hint || "saved")})` : `Add key for ${esc(keyInfo.host || "remote")} (stored in OS Keychain only)`}` +
+      `<span class="noca-endpoint-row"><input id="noca-api-key" type="password" placeholder="Paste API key (never written to disk)" aria-label="BYOK API key" autocomplete="off">` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-key">Save key</button>` +
+      (keyInfo.has_key ? `<button type="button" class="btn ghost sm" data-act="noca-clear-key">Remove key</button>` : "") +
+      `</span></span></div>`
+    ) : "";
+    html += `<div class="settings-value-row"><span class="settings-name">Local AI / BYOK</span>` +
+      `<span class="settings-value">${presetRow}${modelText}` +
+      `<span class="noca-endpoint-row"><input id="noca-model-filter" type="search" data-noca-model-filter placeholder="Filter models (e.g. free, vision, qwen, claude)" aria-label="Filter models" value="${esc(nocaModelFilter)}"></span>` +
       `<span class="noca-endpoint-row"><select id="noca-model-select" data-settings-change="noca-model" aria-label="Local AI model">${modelOptions}</select></span>` +
-      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Custom URL or port (e.g. 11434, 1234, 8095)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
+      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Custom URL, preset, or port (e.g. openrouter, 11434, 8095)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
       `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button></span></span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button></div>`;
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button></div>` +
+      keyRow;
     if (n.installed) {
       const s = n.services || {};
       const badge = (label, ok) => `<span class="noca-badge ${ok ? "ok" : ""}">${esc(label)} ${ok ? "✓" : "·"}</span>`;
@@ -369,6 +400,15 @@
         const input = document.querySelector("#noca-endpoint");
         return nocaAction(c, "endpoint", {endpoint: (input?.value || "").trim()}, "Saved");
       },
+      "noca-preset": (el, c) => nocaAction(c, "endpoint", {endpoint: el.dataset.endpoint || ""}, "Saved"),
+      "noca-save-key": (_el, c) => {
+        const input = document.querySelector("#noca-api-key");
+        const apiKey = (input?.value || "").trim();
+        if (!apiKey) return input?.focus();
+        if (input) input.value = "";
+        return nocaAction(c, "set_api_key", {api_key: apiKey}, "Key saved");
+      },
+      "noca-clear-key": (_el, c) => nocaAction(c, "clear_api_key", {}, "Key removed"),
       "read-answers": (element, context) => {
         context.run(() => context.api("settings/read_answers", {
           on: element.getAttribute("aria-checked") !== "true",
@@ -423,6 +463,34 @@
   };
 
   document.addEventListener("input", (event) => {
+    if (event.target.matches?.("[data-noca-model-filter]")) {
+      nocaModelFilter = event.target.value || "";
+      const select = document.querySelector("#noca-model-select");
+      if (select && nocaData?.noca) {
+        const n = nocaData.noca;
+        const m = n.model;
+        const q = nocaModelFilter.trim().toLowerCase();
+        const discovered = Array.isArray(n.models) ? n.models : [];
+        const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
+        const filtered = q ? discovered.filter((item) => {
+          const hay = `${item.source || ""} ${item.label || ""} ${item.id || ""} ${item.free ? "free" : ""} ${item.vision ? "vision" : ""}`.toLowerCase();
+          return hay.includes(q);
+        }) : discovered;
+        select.innerHTML = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available model)"}</option>` +
+          filtered.map((item) => {
+            const val = `${item.base_url || ""}|${item.id || ""}`;
+            const portMatch = String(item.base_url || "").match(/:(\d+)/);
+            const where = item.remote ? "" : (portMatch ? `:${portMatch[1]}` : item.base_url || "");
+            const tags = [];
+            if (item.remote && item.free) tags.push("Free");
+            if (item.remote && item.vision) tags.push("Vision");
+            const tagText = tags.length ? ` [${tags.join(" · ")}]` : "";
+            const label = `${item.source || "local"} · ${item.label || item.id}${tagText}${where ? " (" + where + ")" : ""}`;
+            return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
+          }).join("");
+      }
+      return;
+    }
     const provider=event.target.dataset?.customProvider;
     if(provider) customDrafts.set(provider,event.target.value);
     if (!event.target.matches?.("[data-project-search]")) return;
