@@ -6361,6 +6361,33 @@ class Session:
             kept = question if len(question) <= budget else question[-budget:]
             framed = kept + framing
 
+        if not typed and sys.platform == "darwin":
+            from . import browser_bridge
+
+            target_browser = browser_bridge.normalize_browser(
+                self.target_app if isinstance(self.target_app, str) else ""
+            )
+            if target_browser and browser_bridge.asks_about_page(question):
+                page_ctx, page_why = browser_bridge.read_page_context(
+                    target_browser,
+                    privacy_shield_enabled=bool(getattr(self.profile, "privacy_shield", True)),
+                    extra_apps=getattr(self.profile, "privacy_shield_apps", ()) or (),
+                    max_chars=2400,
+                )
+                if page_why.startswith("Privacy Shield blocked"):
+                    self._emit("note", page_why)
+                elif page_ctx and (page_ctx.get("selection") or page_ctx.get("text")):
+                    body_parts = []
+                    if page_ctx.get("selection"):
+                        body_parts.append(f"Selection: {page_ctx['selection']}")
+                    if page_ctx.get("text"):
+                        body_parts.append(page_ctx["text"])
+                    header = f"[Active tab: {page_ctx.get('title') or ''} ({page_ctx.get('url') or ''})\n"
+                    prefix = (header + "\n".join(body_parts) + "]\n\n")
+                    room = max(0, REFINE_MAX_CHARS - len(framed))
+                    if room > 120:
+                        framed = prefix[:room] + framed
+
         self._remember_recent(RECENT_ASKED, question)
         # Recorded from the *user's* words, like the note and the trace above it, and
         # before the answer exists: this is what a kept exchange is headed with, and a

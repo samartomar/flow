@@ -35,7 +35,7 @@ import urllib.request
 import uuid
 import zipfile
 
-from . import privacy_shield, routines, watchers
+from . import browser_bridge, privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -3238,6 +3238,98 @@ class NocaManager:
                 return r
         return pool[0]
 
+    def _try_live_browser_task(
+        self,
+        task_id: str,
+        text: str,
+        model: dict,
+        services: dict,
+        *,
+        include_context: bool = False,
+    ) -> str | None:
+        if sys.platform != "darwin" or not services.get("computer_ready") or not should_try_fast_ax(text):
+            return None
+        try:
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=2.0)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+            if front is None:
+                front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+            if front is None:
+                return None
+            browser = browser_bridge.normalize_browser(str(front.get("app_name") or ""))
+            if not browser:
+                return None
+            snap, why = browser_bridge.snapshot_interactive_dom(
+                browser,
+                privacy_shield_enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            )
+            if why.startswith("Privacy Shield blocked"):
+                self._fail_task(task_id, why)
+                return "__PRIVACY_SHIELD_BLOCKED__"
+            if snap is None or not snap.get("elements"):
+                return None
+            elements = snap["elements"]
+            dom_table = browser_bridge.format_dom_table(elements)
+            if not dom_table:
+                return None
+            ctx_note = ""
+            if include_context:
+                with self._lock:
+                    if self._recent_turns:
+                        prev_q, prev_r = self._recent_turns[-1]
+                        ctx_note = f"\nPrevious turn: {prev_q} -> {prev_r}"
+            self._set_task_step(task_id, f"Live DOM · Planning in {browser}…")
+            sys_prompt = (
+                "You control the active browser tab using ONLY the numbered DOM elements below. "
+                "Return strict JSON ONLY (no prose): "
+                '{"can_do": true, "summary": "short result note", "actions": [...]}.\n'
+                "Allowed actions:\n"
+                '- {"action":"click","id":"1"}\n'
+                '- {"action":"fill","id":"2","text":"..."}\n'
+                '- {"action":"press_enter","id":"2"}\n'
+                '- {"action":"scroll","direction":"down","amount":500}\n'
+                "If this needs a different app, a screenshot, or elements are missing, return "
+                '{"can_do": false, "summary": "", "actions": []}.'
+            )
+            user_prompt = (
+                f"Browser: {browser}\nTitle: {snap.get('title','')}\nURL: {snap.get('url','')}"
+                f"{ctx_note}\nRequest: {text}\n\nElements:\n{dom_table}"
+            )
+            raw_reply = self._llm_chat_once(
+                model,
+                [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
+                timeout=30.0,
+            )
+            if self._stop_event.is_set():
+                return None
+            valid_ids = {str(e["id"]) for e in elements if isinstance(e, dict) and e.get("id")}
+            parsed = browser_bridge.parse_dom_plan(raw_reply, valid_ids)
+            if parsed is None:
+                return None
+            actions, summary = parsed
+            results, exec_err = browser_bridge.execute_dom_actions(
+                browser,
+                actions,
+                privacy_shield_enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            )
+            if exec_err.startswith("Privacy Shield blocked"):
+                self._fail_task(task_id, exec_err)
+                return "__PRIVACY_SHIELD_BLOCKED__"
+            if not results or not all(isinstance(r, dict) and r.get("ok") for r in results):
+                return None
+            self._record_undo({
+                "kind": "cmd_z",
+                "app": browser,
+                "root_id": str(front.get("root_id") or ""),
+                "label": summary or text[:40],
+            })
+            return summary or f"Done in {browser}."
+        except Exception:
+            return None
+
     def _try_fast_ax_task(
         self,
         task_id: str,
@@ -3600,6 +3692,25 @@ class NocaManager:
                     except Exception:
                         pass
                 if effective_auto:
+                    dom_conclusion = self._try_live_browser_task(
+                        task_id,
+                        active_text,
+                        model,
+                        services,
+                        include_context=include_context,
+                    )
+                    if dom_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
+                        return
+                    if dom_conclusion:
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            dom_conclusion,
+                            model_label=f"{_short_model_label(model['id'])} · Live DOM",
+                            used_requests=1,
+                            log_kind="task_live_dom",
+                        )
+                        return
                     fast_conclusion = self._try_fast_ax_task(
                         task_id,
                         text,
