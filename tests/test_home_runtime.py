@@ -143,6 +143,20 @@ assert.match(html, /<h1>Welcome back!<\/h1>/);
 assert.match(html, /hello world/);
 assert.match(html, /class="today-words">3</);
 assert.match(html, /class="note today-count"[^>]*>1 today/);
+const renderStats = (stats) => page.render({
+  stats, accuracy: {}, receipt: {}, setup: [], history: {choice: 'keep'},
+  recent: [], running: true, agent_available: true, day_one: false,
+}, context);
+const hoursHtml = renderStats({all_words: 9908, all_saved_minutes: 158, today_words: 1174, saved_minutes: 18, typing_wpm: 40});
+assert.match(hoursHtml, /<strong class="today-total-saved">2\.6<\/strong> hrs saved total/);
+assert.match(hoursHtml, /<strong class="today-saved">18<\/strong> min saved today/);
+const minsHtml = renderStats({all_words: 2400, all_saved_minutes: 45, today_words: 200, saved_minutes: 3});
+assert.match(minsHtml, /<strong class="today-total-saved">45<\/strong> min saved total/);
+assert.match(minsHtml, /<strong class="today-saved">3<\/strong> min saved today/);
+const noneHtml = renderStats({all_words: null, all_saved_minutes: 100, today_words: 0, saved_minutes: 0});
+assert.doesNotMatch(noneHtml, /today-total/);
+assert.doesNotMatch(noneHtml, /today-total-saved/);
+assert.match(noneHtml, /0<\/strong> min saved today/);
 page.actions['tip-dismiss']({dataset: {id: 'tip'}}, context);
 assert.deepEqual(stored, [['flow-tip-dismissed', 'tip'], ['redraw', '']]);
 assert.equal(context.state.dismissedTip, 'tip');

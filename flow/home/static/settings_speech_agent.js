@@ -199,7 +199,7 @@
           ready||pending?"":`<div class="agent-heading"><button class="btn btn-secondary sm" data-name="${name}" data-act="agent-login">Sign in with ${login[name]}</button><small>Or run <code>${cmd}</code> and refresh.</small></div>`}
       </section>`;
     };
-    return `<div class="settings-group"><div class="agent-heading"><strong class="settings-agent-current">${selected==="auto"?"Default · Automatic":"New conversations"}</strong>
+    return `<div class="settings-group"><h4>Ask &amp; Rewrite</h4><div class="agent-heading"><strong class="settings-agent-current">${selected==="auto"?"Default · Automatic":"New conversations"}</strong>
       <button class="btn sm btn-secondary" data-name="auto" data-act="agent-pin" ${selected==="auto"?"hidden":""}>Use Automatic</button></div>
       <p class="note">Existing chats keep their agent. Automatic can retry with another installed agent. Antigravity is opt-in.</p>
       <div class="agent-grid">${providers.map(card).join("")}</div>
@@ -207,7 +207,38 @@
   }
   let projectPicker = false;
   let projectQuery = "";
-  let nocaTimer = 0, nocaData = null, nocaReq = 0, nocaModelFilter = "";
+  let nocaTimer = 0, nocaData = null, nocaReq = 0;
+  let nocaModelFilter = "", nocaModelChip = "all", nocaCustomOpen = false;
+
+  function renderNocaModelOptions(n) {
+    const m = n.model;
+    const discovered = Array.isArray(n.models) ? n.models : [];
+    const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
+    const filterQ = String(nocaModelFilter || "").trim().toLowerCase();
+    const visibleModels = discovered.filter((item) => {
+      if (nocaModelChip === "free" && !item.free) return false;
+      if (nocaModelChip === "vision" && !item.vision) return false;
+      if (!filterQ) return true;
+      const hay = `${item.source || ""} ${item.label || ""} ${item.id || ""} ${item.free ? "free" : ""} ${item.vision ? "vision" : ""}`.toLowerCase();
+      return hay.includes(filterQ);
+    });
+    const autoLabel = m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available model)";
+    if (!visibleModels.length && (filterQ || nocaModelChip !== "all")) {
+      return `<option value="|">${autoLabel}</option><option value="" disabled>No models match this filter</option>`;
+    }
+    return `<option value="|">${autoLabel}</option>` +
+      visibleModels.map((item) => {
+        const val = `${item.base_url || ""}|${item.id || ""}`;
+        const portMatch = String(item.base_url || "").match(/:(\d+)/);
+        const where = item.remote ? "" : (portMatch ? `:${portMatch[1]}` : item.base_url || "");
+        const tags = [];
+        if (item.remote && item.free) tags.push("Free");
+        if (item.remote && item.vision) tags.push("Vision");
+        const tagText = tags.length ? ` [${tags.join(" · ")}]` : "";
+        const label = `${item.source || "local"} · ${item.label || item.id}${tagText}${where ? " (" + where + ")" : ""}`;
+        return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
+      }).join("");
+  }
 
   async function nocaAction(context, action, extra = {}, toastText = "") {
     clearTimeout(nocaTimer);
@@ -227,104 +258,125 @@
     if ((n.installing || n.busy) && inSettings(context)) {
       nocaTimer = setTimeout(() => nocaAction(context, "status"), 1000);
     }
+    const s = n.services || {};
+    const keyInfo = n.api_key || {};
+    const needsKey = keyInfo.remote && !keyInfo.has_key;
     const status = !n.enabled ? "Off · Show the third pill for computer tasks" :
       n.installing ? (n.install_status || "Installing…") :
-      !n.installed ? "Not installed · Set up NOCA " + esc(n.version || "v0.0.2") :
+      !n.installed ? `Setup needed · Install NOCA ${esc(n.version || "v0.0.2")}` :
       n.busy ? esc(n.task?.step_label || "Running task…") :
-      n.model ? `${esc(n.model.label || n.model.id)} · Ready` : "Start a local LLM to connect";
+      needsKey ? `Needs API key for ${esc(keyInfo.host || "remote provider")}` :
+      n.model ? `Ready · ${esc(n.model.label || n.model.id)}` : "Start a local LLM or pick a BYOK provider";
     const toggleRow = (name, value, key, on) => window.FlowSettings.switchRow({
       name, value, on: !!on, action: "noca-toggle", disabled: !!n.installing,
     }).replace('data-act="noca-toggle"', `data-act="noca-toggle" data-key="${key}"`);
+
     let html = `<div class="settings-group"><h4>Desktop control (NOCA)</h4><div class="settings-rows noca-setup">` +
       toggleRow("Third pill (NOCA)", status, "enable", n.enabled);
     if (!n.enabled) return html + "</div></div>";
-    html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
-    html += toggleRow("Continuous voice", "Auto-send after a pause, answer prompts by voice, and stay ready for your next task.", "continuous", n.continuous);
-    html += toggleRow("Voice feedback", "Speak questions, approval prompts, and finished results aloud.", "talkback", n.talkback);
-    html += toggleRow("Session debug log", "Record voice turns, model routing, actions, and takeover events to ~/.flow/noca/flow-noca.jsonl.", "debug_log", n.debug_log);
-    const runtimeBtns = n.installed ?
-      `<span class="noca-badge ok">Installed · ${esc(n.version || "v0.0.2")}</span>` :
-      `<button type="button" class="btn btn-primary sm" data-act="noca-cmd" data-cmd="install"${n.installing ? " disabled" : ""}>Install ${esc(n.version || "v0.0.2")}</button>`;
-    const runtimeDetail = n.install_error ? `<span class="settings-detail noca-err">${esc(n.install_error)}</span>` :
-      (n.installing && n.install_status ? `<span class="settings-detail" role="status">${esc(n.install_status)}</span>` : "");
-    html += `<div class="settings-value-row"><span class="settings-name">Runtime</span>` +
-      `<span class="settings-value">${n.installed ? "Local controllers &amp; isolated agent" : "Download verified v0.0.2 bundle"}${runtimeDetail}</span>` +
-      `<span class="noca-actions">${runtimeBtns}</span></div>`;
+
+    // Actionable setup or missing permission callout rises straight below master switch.
+    if (!n.installed) {
+      const detail = n.install_error ? `<span class="settings-detail noca-err">${esc(n.install_error)}</span>` :
+        (n.installing && n.install_status ? `<span class="settings-detail" role="status">${esc(n.install_status)}</span>` :
+          `<span class="settings-detail">Downloads verified local controllers &amp; isolated agent bundle.</span>`);
+      html += `<div class="noca-callout"><div><strong>Install NOCA ${esc(n.version || "v0.0.2")}</strong>${detail}</div>` +
+        `<button type="button" class="btn btn-primary sm" data-act="noca-cmd" data-cmd="install"${n.installing ? " disabled" : ""}>Install ${esc(n.version || "v0.0.2")}</button></div>`;
+    } else if (!s.computer_ready) {
+      html += `<div class="noca-callout warn"><div><strong>Needs macOS permissions</strong>` +
+        `<span class="settings-detail">Drag <code>computer_controller</code> into Accessibility &amp; Screen Recording, then click Stop → Start.</span></div>` +
+        `<div class="noca-actions">` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="reveal">Reveal binary</button>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="accessibility">Accessibility</button>` +
+        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="screen">Screen Recording</button>` +
+        `</div></div>`;
+    }
+
+    // Full-width AI Model panel with segmented provider bar, Keychain key box, filter chips, and full-width selector.
     const m = n.model;
-    const discovered = Array.isArray(n.models) ? n.models : [];
-    const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
-    const modelText = m ? `${esc(m.label || m.id)} · ${esc(m.base_url)}${m.vision ? " · Vision" : ""}${m.free ? " · Free" : ""}` :
-      "No model server found (checks local servers and any configured BYOK provider)";
-    const filterQ = String(nocaModelFilter || "").trim().toLowerCase();
-    const visibleModels = filterQ ? discovered.filter((item) => {
-      const hay = `${item.source || ""} ${item.label || ""} ${item.id || ""} ${item.free ? "free" : ""} ${item.vision ? "vision" : ""}`.toLowerCase();
-      return hay.includes(filterQ);
-    }) : discovered;
-    const modelOptions = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available model)"}</option>` +
-      visibleModels.map((item) => {
-        const val = `${item.base_url || ""}|${item.id || ""}`;
-        const portMatch = String(item.base_url || "").match(/:(\d+)/);
-        const where = item.remote ? "" : (portMatch ? `:${portMatch[1]}` : item.base_url || "");
-        const tags = [];
-        if (item.remote && item.free) tags.push("Free");
-        if (item.remote && item.vision) tags.push("Vision");
-        const tagText = tags.length ? ` [${tags.join(" · ")}]` : "";
-        const label = `${item.source || "local"} · ${item.label || item.id}${tagText}${where ? " (" + where + ")" : ""}`;
-        return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
-      }).join("");
     const presets = Array.isArray(n.providers) && n.providers.length ? n.providers : [
       {id: "local", label: "Local (Auto)", endpoint: ""},
       {id: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1"},
       {id: "openai", label: "OpenAI", endpoint: "https://api.openai.com/v1"},
       {id: "groq", label: "Groq", endpoint: "https://api.groq.com/openai/v1"},
     ];
-    const presetRow = `<span class="noca-actions" style="margin-bottom:6px">` +
+    const currentEndpoint = String(n.endpoint || "");
+    const matchesPreset = presets.some((p) => String(p.endpoint || "") === currentEndpoint);
+    const isCustomActive = !matchesPreset || nocaCustomOpen;
+    const activeMeta = m
+      ? `${esc(m.label || m.id)}${m.free ? " · Free" : ""}${m.vision ? " · Vision" : ""}`
+      : "No model server found";
+    const segmented = `<div class="noca-segmented" role="tablist" aria-label="AI provider">` +
       presets.map((p) => {
-        const active = String(n.endpoint || "") === String(p.endpoint || "");
-        return `<button type="button" class="btn ${active ? "btn-primary" : "btn-secondary"} sm" data-act="noca-preset" data-endpoint="${esc(p.endpoint || "")}">${esc(p.label)}</button>`;
-      }).join("") + `</span>`;
-    const keyInfo = n.api_key || {};
-    const keyRow = keyInfo.remote ? (
-      `<div class="settings-value-row"><span class="settings-name">API key</span>` +
-      `<span class="settings-value">${keyInfo.has_key ? `Keychain · ${esc(keyInfo.host || "remote")} (${esc(keyInfo.key_hint || "saved")})` : `Add key for ${esc(keyInfo.host || "remote")} (stored in OS Keychain only)`}` +
-      `<span class="noca-endpoint-row"><input id="noca-api-key" type="password" placeholder="Paste API key (never written to disk)" aria-label="BYOK API key" autocomplete="off">` +
-      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-key">Save key</button>` +
+        const active = !nocaCustomOpen && String(p.endpoint || "") === currentEndpoint;
+        return `<button type="button" class="noca-seg-btn${active ? " on" : ""}" role="tab" aria-selected="${active}" data-act="noca-preset" data-endpoint="${esc(p.endpoint || "")}">${esc(p.label)}</button>`;
+      }).join("") +
+      `<button type="button" class="noca-seg-btn${isCustomActive ? " on" : ""}" role="tab" aria-selected="${isCustomActive}" data-act="noca-custom-tab">Custom</button>` +
+      `</div>`;
+    const keyBox = keyInfo.remote ? (
+      `<div class="noca-key-box">` +
+      `<div class="noca-key-head"><span>${keyInfo.has_key
+        ? `Keychain · ${esc(keyInfo.host || "remote")} (${esc(keyInfo.key_hint || "saved")})`
+        : `Add API key for ${esc(keyInfo.host || "remote")} (stored in OS Keychain only)`}</span>` +
       (keyInfo.has_key ? `<button type="button" class="btn ghost sm" data-act="noca-clear-key">Remove key</button>` : "") +
-      `</span></span></div>`
+      `</div>` +
+      `<div class="noca-endpoint-row">` +
+      `<input id="noca-api-key" type="password" placeholder="Paste API key (never written to disk)" aria-label="BYOK API key" autocomplete="off">` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-key">Save key</button>` +
+      `</div></div>`
     ) : "";
-    html += `<div class="settings-value-row"><span class="settings-name">Local AI / BYOK</span>` +
-      `<span class="settings-value">${presetRow}${modelText}` +
-      `<span class="noca-endpoint-row"><input id="noca-model-filter" type="search" data-noca-model-filter placeholder="Filter models (e.g. free, vision, qwen, claude)" aria-label="Filter models" value="${esc(nocaModelFilter)}"></span>` +
-      `<span class="noca-endpoint-row"><select id="noca-model-select" data-settings-change="noca-model" aria-label="Local AI model">${modelOptions}</select></span>` +
-      `<span class="noca-endpoint-row"><input id="noca-endpoint" type="text" placeholder="Custom URL, preset, or port (e.g. openrouter, 11434, 8095)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(n.endpoint || "")}">` +
-      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button></span></span>` +
-      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button></div>` +
-      keyRow;
+    const chip = (id, label) => `<button type="button" class="noca-chip${nocaModelChip === id ? " on" : ""}" aria-pressed="${nocaModelChip === id}" data-act="noca-chip" data-chip="${id}">${label}</button>`;
+    const modelOptions = renderNocaModelOptions(n);
+    const customDisclosure = `<details class="noca-disclosure"${isCustomActive ? " open" : ""}>` +
+      `<summary>Custom endpoint or port</summary>` +
+      `<div class="noca-endpoint-row">` +
+      `<input id="noca-endpoint" type="text" placeholder="Custom URL, preset, or port (e.g. openrouter, 11434, 8095)" aria-label="Custom OpenAI-compatible endpoint" value="${esc(currentEndpoint)}">` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-save-endpoint">Save</button>` +
+      `</div></details>`;
+
+    html += `<div class="noca-panel">` +
+      `<div class="noca-panel-head">` +
+      `<div class="noca-panel-title"><strong>AI Model</strong><span class="noca-active-meta">${activeMeta}</span></div>` +
+      `<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="refresh">Find models</button>` +
+      `</div>` +
+      segmented +
+      keyBox +
+      `<div class="noca-filter-row">` +
+      `<input id="noca-model-filter" type="search" data-noca-model-filter placeholder="Filter models (e.g. free, vision, qwen, claude)" aria-label="Filter models" value="${esc(nocaModelFilter)}">` +
+      `<div class="noca-chips" role="group" aria-label="Model filters">${chip("all", "All")}${chip("free", "Free")}${chip("vision", "Vision")}</div>` +
+      `</div>` +
+      `<select id="noca-model-select" class="noca-model-select" data-settings-change="noca-model" aria-label="Local AI model">${modelOptions}</select>` +
+      customDisclosure +
+      `</div>`;
+
+    // Clean daily-driver Voice & Safety switches.
+    html += `<div class="noca-subhead">Voice &amp; Safety</div>`;
+    html += toggleRow("Auto-approve actions", "Run steps without asking each time. Stop stays on the pill.", "auto_approve", n.auto_approve);
+    html += toggleRow("Continuous voice", "Auto-send after a pause, answer prompts by voice, and stay ready for your next task.", "continuous", n.continuous);
+    html += toggleRow("Voice feedback", "Speak questions, approval prompts, and finished results aloud.", "talkback", n.talkback);
+
+    // Compact Runtime + Services status bar when installed, plus progressive Diagnostics disclosure.
     if (n.installed) {
-      const s = n.services || {};
       const badge = (label, ok) => `<span class="noca-badge ${ok ? "ok" : ""}">${esc(label)} ${ok ? "✓" : "·"}</span>`;
       const anyUp = s.terminal_ready || s.browser_ready || s.computer_up;
-      const permHint = !s.computer_ready ?
-        `<span class="settings-detail">For screen clicks &amp; screenshots, drag <code>computer_controller</code> into Accessibility &amp; Screen Recording, then click Stop → Start.</span>` +
-        `<span class="noca-actions" style="margin-top:6px">` +
-        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="reveal">Reveal binary</button>` +
-        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="accessibility">Accessibility</button>` +
-        `<button type="button" class="btn btn-secondary sm" data-act="noca-privacy" data-target="screen">Screen Recording</button>` +
-        `</span>` : "";
-      html += `<div class="settings-value-row"><span class="settings-name">Services</span>` +
-        `<span class="settings-value"><span class="noca-badges">${badge("Terminal", s.terminal_ready)}${badge("Browser", s.browser_ready)}${badge("Screen", s.computer_ready)}</span>${permHint}</span>` +
-        `<span class="noca-actions">${anyUp ?
-          '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="stop_services">Stop</button>' :
-          '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="start_services">Start</button>'}` +
+      html += `<div class="noca-status-bar">` +
+        `<span class="noca-badges"><span class="noca-badge ok">${esc(n.version || "v0.0.2")}</span>${badge("Terminal", s.terminal_ready)}${badge("Browser", s.browser_ready)}${badge("Screen", s.computer_ready)}</span>` +
+        `<span class="noca-actions">${anyUp
+          ? '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="stop_services">Stop</button>'
+          : '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="start_services">Start</button>'}` +
         (n.busy ? '<button type="button" class="btn btn-secondary sm" data-act="noca-cmd" data-cmd="stop_task">Stop task</button>' : "") +
         `</span></div>`;
     }
+    html += `<details class="noca-disclosure noca-diag"${n.debug_log ? " open" : ""}>` +
+      `<summary>Diagnostics</summary>` +
+      `<div class="noca-diag-body">${toggleRow("Session debug log", "Record voice turns, model routing, actions, and takeover events to ~/.flow/noca/flow-noca.jsonl.", "debug_log", n.debug_log)}</div>` +
+      `</details>`;
     return html + "</div></div>";
   }
 
   const agent = {
     title: "Agents & Models",
-    leave() { currentSection = ""; clearTimeout(poll); clearTimeout(nocaTimer); poll=0; nocaTimer=0; generation++; nocaReq++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; },
+    leave() { currentSection = ""; clearTimeout(poll); clearTimeout(nocaTimer); poll=0; nocaTimer=0; generation++; nocaReq++; catalog={}; customDrafts.clear(); projectPicker = false; projectQuery = ""; nocaModelFilter = ""; nocaModelChip = "all"; nocaCustomOpen = false; },
     render(data, context) {
       currentSection = "agent";
       clearTimeout(progressTimer);
@@ -366,12 +418,23 @@
         `<label class="settings-project-search">${context.icon("search", context.C.soft, 16)}` +
         `<input id="settings-project-search" type="search" data-project-search aria-label="Search projects" ` +
         `placeholder="Search projects" autocomplete="off" value="${esc(projectQuery)}"></label>` : "";
-      return cards(data.agent,context) + nocaCard(data, context) + '<div class="settings-group"><div class="settings-rows">' +
-        `${readAloud}</div></div><div class="settings-group"><h4>Project for Ask</h4>${search}` +
+      const activeProject = data.projects?.current || "";
+      const activeProjectName = activeProject ? leaf(activeProject) : "No project";
+      const activeProjectTrusted = isWorkspaceTrusted(activeProject);
+      const projectDisclosure = `<details class="settings-project-disclosure"${projectPicker || projectQuery ? " open" : ""}>` +
+        `<summary class="settings-project-summary">` +
+        `<span class="settings-name">Project for Ask</span>` +
+        `<span class="settings-value">${esc(activeProjectName)}${activeProjectTrusted ? ' <span class="noca-badge ok">Trusted</span>' : ""}</span>` +
+        `<span class="settings-project-chevron" aria-hidden="true">Change ▾</span>` +
+        `</summary>` +
+        `<div class="settings-project-body">${search}` +
         `<div class="settings-rows settings-project-list">${projects.map(projectRow).join("")}${projectRow("")}</div>` +
         `<p class="note" data-project-empty hidden>No projects match.</p>` +
         `<button type="button" class="btn btn-secondary sm settings-project-add" data-act="project-add">` +
-        `${context.icon("plus", context.C.text, 14)} Add a folder…</button></div>`;
+        `${context.icon("plus", context.C.text, 14)} Add a folder…</button></div></details>`;
+      return cards(data.agent, context) +
+        `<div class="settings-group"><div class="settings-rows">${readAloud}${projectDisclosure}</div></div>` +
+        nocaCard(data, context);
     },
     actions: {
       "agent-pin": (el,c)=>saveAgent(c,{cli:el.dataset.name}),
@@ -398,9 +461,22 @@
       "noca-privacy": (el, c) => nocaAction(c, "open_privacy", {target: el.dataset.target}),
       "noca-save-endpoint": (_el, c) => {
         const input = document.querySelector("#noca-endpoint");
+        nocaCustomOpen = false;
         return nocaAction(c, "endpoint", {endpoint: (input?.value || "").trim()}, "Saved");
       },
-      "noca-preset": (el, c) => nocaAction(c, "endpoint", {endpoint: el.dataset.endpoint || ""}, "Saved"),
+      "noca-preset": (el, c) => {
+        nocaCustomOpen = false;
+        return nocaAction(c, "endpoint", {endpoint: el.dataset.endpoint || ""}, "Saved");
+      },
+      "noca-custom-tab": (_el, c) => {
+        nocaCustomOpen = true;
+        c.redraw();
+        Promise.resolve().then(() => document.querySelector("#noca-endpoint")?.focus());
+      },
+      "noca-chip": (el, c) => {
+        nocaModelChip = el.dataset.chip || "all";
+        c.redraw();
+      },
       "noca-save-key": (_el, c) => {
         const input = document.querySelector("#noca-api-key");
         const apiKey = (input?.value || "").trim();
@@ -467,27 +543,7 @@
       nocaModelFilter = event.target.value || "";
       const select = document.querySelector("#noca-model-select");
       if (select && nocaData?.noca) {
-        const n = nocaData.noca;
-        const m = n.model;
-        const q = nocaModelFilter.trim().toLowerCase();
-        const discovered = Array.isArray(n.models) ? n.models : [];
-        const currentChoice = (n.endpoint || n.selected_model) ? `${n.endpoint || ""}|${n.selected_model || ""}` : "";
-        const filtered = q ? discovered.filter((item) => {
-          const hay = `${item.source || ""} ${item.label || ""} ${item.id || ""} ${item.free ? "free" : ""} ${item.vision ? "vision" : ""}`.toLowerCase();
-          return hay.includes(q);
-        }) : discovered;
-        select.innerHTML = `<option value="|">${m ? `Auto (${esc(m.label || m.id)})` : "Auto (first available model)"}</option>` +
-          filtered.map((item) => {
-            const val = `${item.base_url || ""}|${item.id || ""}`;
-            const portMatch = String(item.base_url || "").match(/:(\d+)/);
-            const where = item.remote ? "" : (portMatch ? `:${portMatch[1]}` : item.base_url || "");
-            const tags = [];
-            if (item.remote && item.free) tags.push("Free");
-            if (item.remote && item.vision) tags.push("Vision");
-            const tagText = tags.length ? ` [${tags.join(" · ")}]` : "";
-            const label = `${item.source || "local"} · ${item.label || item.id}${tagText}${where ? " (" + where + ")" : ""}`;
-            return `<option value="${esc(val)}"${val === currentChoice ? " selected" : ""}>${esc(label)}</option>`;
-          }).join("");
+        select.innerHTML = renderNocaModelOptions(nocaData.noca);
       }
       return;
     }

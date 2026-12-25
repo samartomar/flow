@@ -123,6 +123,11 @@ class TodayService:
             if profile is not None else stats.Reading()
         today, life = reading.today, reading.life
         saved = max(0, round(today.words / stats.TYPING_WPM - today.ms / 60000))
+        all_saved = (
+            max(0, round(life.words / stats.TYPING_WPM - life.ms / 60000))
+            if life.counted
+            else None
+        )
         now = time.time()
         h = self.api._history()
         earlier = {}
@@ -182,6 +187,7 @@ class TodayService:
                 "apps": apps,
                 "today_minutes": round(today.ms / 60000, 1),
                 "saved_minutes": saved,
+                "all_saved_minutes": all_saved,
                 "typing_wpm": stats.TYPING_WPM,
                 "since": (time.strftime("%H:%M", time.localtime(today.since))
                           if today.since else None),

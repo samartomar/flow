@@ -369,19 +369,30 @@ class TestTodayRealDom(unittest.TestCase):
             data["shortcuts"]["gesture"] = "toggle"
         self.load(change=change)
         expect(self.page.locator(".today-total")).to_have_count(0)
-        expect(self.page.locator(".today-figures")).to_contain_text("0 min saved")
+        expect(self.page.locator(".today-total-saved")).to_have_count(0)
+        expect(self.page.locator(".today-figures")).to_contain_text("0 min saved today")
         expect(self.page.locator(".today-accuracy meter")).to_have_attribute("value", "89")
         expect(self.page.locator(".today-guide")).to_contain_text("Press again to paste.")
 
+    def test_all_time_saved_formats_minutes_under_ninety(self):
+        self.load(change=lambda data: data["stats"].update(
+            all_words=2400, all_saved_minutes=45, saved_minutes=9))
+        expect(self.page.locator(".today-total-saved")).to_have_text("45")
+        expect(self.page.locator(".today-figures")).to_contain_text("45 min saved total")
+        expect(self.page.locator(".today-figures")).to_contain_text("9 min saved today")
+
     def test_complete_rail_uses_real_measurements_receipt_and_dismissal(self):
-        self.load(change=lambda data: data["stats"].update(all_words=52782, saved_minutes=9))
+        self.load(change=lambda data: data["stats"].update(
+            all_words=52782, all_saved_minutes=192, saved_minutes=9))
         self.assertEqual(self.page.locator(".accuracy-number").inner_text(), "94%")
         previous = time.localtime(FIXTURES["populated"]["accuracy"]["previous_at"])
         self.assertEqual(self.page.locator(".today-trend").inner_text().strip(), f"Up from 91% on {previous.tm_mday} Nov")
         self.assertEqual(self.page.locator(".today-spark path").get_attribute("d").count("L"), 6)
         self.assertEqual(self.page.locator(".today-words").inner_text(), "1,284")
         expect(self.page.locator(".today-total")).to_have_text("52,782")
-        expect(self.page.locator(".today-figures")).to_contain_text("9 min saved")
+        expect(self.page.locator(".today-total-saved")).to_have_text("3.2")
+        expect(self.page.locator(".today-figures")).to_contain_text("3.2 hrs saved total")
+        expect(self.page.locator(".today-figures")).to_contain_text("9 min saved today")
         expect(self.page.locator(".today-rail .summary-card")).to_have_count(1)
         expect(self.page.locator(".today-privacy")).to_be_hidden()
         self.page.locator(".home-privacy summary").click()
