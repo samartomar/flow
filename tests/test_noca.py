@@ -534,9 +534,10 @@ class NocaCoreTest(unittest.TestCase):
                 return responses.pop(0)
 
             with (
-                mock.patch.object(noca, "detect_model", return_value={
+                mock.patch.object(noca, "discover_models", return_value=[{
                     "id": "Muse-Glimmer", "base_url": "http://127.0.0.1:8095/v1", "context_window": 131072,
-                }),
+                }]),
+                mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
@@ -585,9 +586,10 @@ class NocaCoreTest(unittest.TestCase):
                                              "final": {"conclusion": "Done"}, "requests": []}}
 
             with (
-                mock.patch.object(noca, "detect_model", return_value={
+                mock.patch.object(noca, "discover_models", return_value=[{
                     "id": "Muse-Glimmer", "base_url": "http://127.0.0.1:8095/v1", "context_window": 131072,
-                }),
+                }]),
+                mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],

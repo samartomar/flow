@@ -672,6 +672,7 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
 
             with (
                 mock.patch.object(noca.sys, "platform", "darwin"),
+                mock.patch.object(noca.NocaManager, "installed", new_callable=mock.PropertyMock, return_value=True),
                 mock.patch.object(noca, "_discover_macos_apps", return_value=({"calculator": "Calculator"}, {"calculator": "Calculator"})),
                 mock.patch.object(noca.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as run_mock,
             ):
