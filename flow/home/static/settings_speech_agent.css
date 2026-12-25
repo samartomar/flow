@@ -415,6 +415,19 @@ html[data-flow-text-size="200"] .settings-project-path-compact { display: block;
 .noca-diag-body { margin-top: 4px; }
 .noca-diag-body .settings-value-row { padding-right: 0; padding-left: 0; }
 .noca-err { color: var(--error, #c84b31); }
+.noca-err-badge { border-color: var(--error, #c84b31); color: var(--error, #c84b31); }
+.noca-approval-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.noca-approval-row .settings-name { display: block; color: var(--ink); font-size: 14px; font-weight: 500; }
+.noca-approval-row .settings-detail { display: block; font: var(--text-caption); color: var(--ink-3); }
+.noca-approval-seg { flex: none; }
 
 @media (max-width: 700px) {
   .settings-project-summary { grid-template-columns: minmax(0, 1fr) auto; }

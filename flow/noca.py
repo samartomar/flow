@@ -26,6 +26,7 @@ import secrets
 import shutil
 import sqlite3
 import ssl
+import struct
 import subprocess
 import sys
 import tarfile
@@ -36,8 +37,9 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+import zlib
 
-from . import browser_bridge, grounding, noca_numbers, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_codex, noca_numbers, privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -53,6 +55,7 @@ LOCAL_PROBES: tuple[tuple[str, int], ...] = (
 )
 BYOK_PROVIDERS: tuple[dict[str, str], ...] = (
     {"id": "local", "label": "Local (Auto)", "endpoint": ""},
+    {"id": "codex", "label": "ChatGPT (Codex)", "endpoint": noca_codex.CODEX_ENDPOINT},
     {"id": "openrouter", "label": "OpenRouter", "endpoint": "https://openrouter.ai/api/v1"},
     {"id": "openai", "label": "OpenAI", "endpoint": "https://api.openai.com/v1"},
     {"id": "groq", "label": "Groq", "endpoint": "https://api.groq.com/openai/v1"},
@@ -909,8 +912,88 @@ def endpoint_host(url: str) -> str:
         return ""
 
 
+APPROVAL_MODES: tuple[str, ...] = ("sensitive", "always", "auto")
+_SENSITIVE_ACTION_RE = re.compile(
+    r"\b(?:send|pay|payment|checkout|purchase|buy|order|delete|remove|trash|erase|wipe|"
+    r"format|overwrite|submit|publish|post|transfer|wire|bank|credit\s+card|sign\s+out|"
+    r"log\s+out|sudo|chmod|chown|record|password|credential|secret|token|rm\s+-)\b",
+    re.I,
+)
+_LOCK_WINDOW_PHRASES = frozenset({
+    "use this window",
+    "use this window only",
+    "lock to this window",
+    "lock this window",
+    "only this window",
+    "this window only",
+    "stay in this window",
+})
+_UNLOCK_WINDOW_PHRASES = frozenset({
+    "unlock window",
+    "unlock this window",
+    "use all windows",
+    "all windows",
+    "clear window lock",
+    "remove window lock",
+})
+
+
+def is_sensitive_action(req: dict) -> bool:
+    """Return True when an approval request may send, pay, delete, mutate, or record."""
+    if not isinstance(req, dict):
+        return True
+    parts: list[str] = [
+        str(req.get("title") or ""),
+        str(req.get("detail") or ""),
+        str(req.get("question") or ""),
+    ]
+    for ap in req.get("approvals") or []:
+        if isinstance(ap, dict):
+            parts.append(str(ap.get("tool") or ""))
+            parts.append(str(ap.get("action") or ""))
+            parts.append(str(ap.get("command") or ""))
+            parts.append(str(ap.get("summary") or ""))
+            parts.append(str(ap.get("description") or ""))
+            args = ap.get("arguments")
+            if isinstance(args, dict):
+                parts.append(json.dumps(args, ensure_ascii=False)[:400])
+    hay = " ".join(parts)
+    if not hay.strip():
+        return True
+    return bool(_SENSITIVE_ACTION_RE.search(hay))
+
+
+def parse_window_lock_command(query: str) -> str | None:
+    """Return `'lock'` / `'unlock'` for single-window scope voice commands."""
+    phrase = _normalize_voice_phrase(query)
+    if not phrase:
+        return None
+    if phrase in _LOCK_WINDOW_PHRASES:
+        return "lock"
+    if phrase in _UNLOCK_WINDOW_PHRASES:
+        return "unlock"
+    return None
+
+
+def _make_solid_red_png_b64() -> str:
+    """Build a valid 16x16 solid red RGB PNG in pure stdlib and return base64 string."""
+    w = h = 16
+    raw = b"".join(b"\x00" + (b"\xe8\x20\x20" * w) for _ in range(h))
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+    return base64.b64encode(png).decode("ascii")
+
+
 def is_remote_endpoint(url: str) -> bool:
-    """Return True for non-loopback HTTP(S) model endpoints."""
+    """Return True for non-loopback HTTP(S) model endpoints (excluding local `codex://`)."""
+    raw = str(url or "").strip().lower()
+    if raw.startswith("codex://"):
+        return False
     host = endpoint_host(url)
     return bool(host and host not in _LOOPBACK_HOSTS)
 
@@ -1045,7 +1128,10 @@ def _probe_models_url(base_url: str, models_url: str, *, source: str, timeout: f
 
 
 def discover_models(endpoint: str = "", *, timeout: float = 0.35, api_key: str = "") -> list[dict]:
-    """Discover OpenAI-compatible local models and an explicitly configured BYOK endpoint."""
+    """Discover OpenAI-compatible local models, Codex CLI, or an explicitly configured BYOK endpoint."""
+    ep_clean = str(endpoint or "").strip().lower()
+    if ep_clean in ("codex", noca_codex.CODEX_ENDPOINT):
+        return noca_codex.codex_models()
     targets: list[tuple[str, str, str, float, str]] = []
     custom_base, custom_models = _normalize_models_url(endpoint)
     if custom_base:
@@ -2007,6 +2093,8 @@ class NocaManager:
         self._number_targets: list[dict] = []
         self._number_root_id: str = ""
         self._number_expires: float = 0.0
+        self._locked_window: dict | None = None
+        self._codex_bridge: noca_codex.CodexOpenAIBridge | None = None
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
             on_trigger=self._notify_watcher_triggered,
@@ -2120,8 +2208,15 @@ class NocaManager:
         return bool(getattr(self.profile, "noca_enabled", False))
 
     @property
+    def approval_mode(self) -> str:
+        raw = str(getattr(self.profile, "noca_approval_mode", "") or "").strip().lower()
+        if raw in APPROVAL_MODES:
+            return raw
+        return "auto" if bool(getattr(self.profile, "noca_auto_approve", False)) else "always"
+
+    @property
     def auto_approve(self) -> bool:
-        return bool(getattr(self.profile, "noca_auto_approve", False))
+        return self.approval_mode == "auto"
 
     @property
     def talkback(self) -> bool:
@@ -2179,6 +2274,7 @@ class NocaManager:
         *,
         enabled: bool | None = None,
         auto_approve: bool | None = None,
+        approval_mode: str | None = None,
         talkback: bool | None = None,
         continuous: bool | None = None,
         debug_log: bool | None = None,
@@ -2188,8 +2284,15 @@ class NocaManager:
         if self.profile is not None:
             if enabled is not None:
                 self.profile.noca_enabled = bool(enabled)
-            if auto_approve is not None:
+            if approval_mode is not None:
+                mode = str(approval_mode).strip().lower()
+                if mode not in APPROVAL_MODES:
+                    raise ValueError(f"approval_mode must be one of {APPROVAL_MODES}")
+                self.profile.noca_approval_mode = mode
+                self.profile.noca_auto_approve = mode == "auto"
+            elif auto_approve is not None:
                 self.profile.noca_auto_approve = bool(auto_approve)
+                self.profile.noca_approval_mode = "auto" if auto_approve else "always"
             if talkback is not None:
                 self.profile.noca_talkback = bool(talkback)
             if continuous is not None:
@@ -2519,6 +2622,8 @@ class NocaManager:
                 key = self.get_api_key(base_url)
                 if key:
                     env[f"NOCA_AGENT_MODELS__{role.upper()}__API_KEY"] = key
+            elif self._codex_bridge is not None and base_url == self._codex_bridge.base_url:
+                env[f"NOCA_AGENT_MODELS__{role.upper()}__API_KEY"] = self._codex_bridge.token
         return env
 
     def _run_control_cli(self, args: list[str], token: str, *, timeout: float = 15.0) -> dict:
@@ -2611,6 +2716,8 @@ class NocaManager:
                     "approvals": approvals,
                 }
                 if auto_approve_run:
+                    return pending_request
+                if self.approval_mode == "sensitive" and not is_sensitive_action(pending_request):
                     return pending_request
             else:
                 pending_request = {
@@ -2953,8 +3060,114 @@ class NocaManager:
         with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def _ensure_codex_bridge(self) -> noca_codex.CodexOpenAIBridge:
+        with self._lock:
+            bridge = self._codex_bridge
+            if bridge is None:
+                bridge = noca_codex.CodexOpenAIBridge()
+                self._codex_bridge = bridge
+        bridge.start()
+        return bridge
+
+    def test_vision_model(
+        self,
+        *,
+        endpoint: str | None = None,
+        model_id: str | None = None,
+    ) -> dict:
+        """Send a tiny 16x16 solid-red PNG to confirm the active model accepts images."""
+        ep = self.endpoint if endpoint is None else str(endpoint).strip()
+        mid = self.selected_model if model_id is None else str(model_id).strip()
+        available = discover_models(ep, timeout=1.0, api_key=self.get_api_key(ep))
+        model = _pick_model(available, endpoint=ep, model_id=mid)
+        if model is None:
+            return {
+                "ok": False,
+                "vision_ok": False,
+                "latency_ms": 0,
+                "model": "",
+                "reply": "",
+                "error": "No model found to test.",
+            }
+        png_b64 = _make_solid_red_png_b64()
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "What color is this image? Reply in one word."},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}},
+                ],
+            }
+        ]
+        t0 = time.monotonic()
+        try:
+            reply = self._llm_chat_once(model, messages, timeout=20.0)
+            elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+            low = reply.lower()
+            vision_ok = any(word in low for word in ("red", "crimson", "scarlet", "maroon"))
+            return {
+                "ok": True,
+                "vision_ok": vision_ok,
+                "latency_ms": elapsed_ms,
+                "model": str(model.get("id") or ""),
+                "reply": reply[:80],
+                "error": "" if vision_ok else f"Model replied '{reply[:40]}' instead of red.",
+            }
+        except Exception as exc:
+            elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+            return {
+                "ok": False,
+                "vision_ok": False,
+                "latency_ms": elapsed_ms,
+                "model": str(model.get("id") or ""),
+                "reply": "",
+                "error": str(exc)[:180],
+            }
+
+    def lock_active_window(self) -> dict:
+        """Restrict NOCA capture and actions strictly to the currently active window."""
+        if not (self.token_path.is_file() and self.ca_path.is_file()):
+            raise RuntimeError("Screen controller is not running yet.")
+        win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+        roots = ((win_env.get("data") or {}).get("roots")) or []
+        non_flow = [
+            r for r in roots
+            if isinstance(r, dict)
+            and r.get("provider") == "macos_ax"
+            and r.get("root_id")
+            and "flow" not in str(r.get("app_name") or "").lower()
+        ]
+        chosen = next((r for r in non_flow if r.get("focused") or r.get("active")), None)
+        if chosen is None and non_flow:
+            chosen = non_flow[0]
+        if chosen is None:
+            raise RuntimeError("No active window found to lock.")
+        locked = {
+            "root_id": str(chosen.get("root_id") or ""),
+            "app_name": str(chosen.get("app_name") or ""),
+            "title": str(chosen.get("title") or ""),
+            "bounds": dict(chosen.get("bounds") or {}),
+        }
+        with self._lock:
+            self._locked_window = locked
+            self._revision += 1
+        self.log_event("window_locked", **locked)
+        self._bump()
+        return self.snapshot()
+
+    def unlock_window(self) -> dict:
+        """Clear any active single-window scope lock."""
+        with self._lock:
+            self._locked_window = None
+            self._revision += 1
+        self.log_event("window_unlocked")
+        self._bump()
+        return self.snapshot()
+
     def _llm_chat_once(self, model: dict, messages: list[dict], *, timeout: float = 30.0) -> str:
         base_url = str(model.get("base_url") or "")
+        if base_url == noca_codex.CODEX_ENDPOINT:
+            return noca_codex.chat_once(messages, model_id=str(model.get("id") or ""), timeout=max(timeout, 45.0))
         url = f"{base_url.rstrip('/')}/chat/completions"
         remote = is_remote_endpoint(base_url)
         is_openrouter = endpoint_host(base_url) == "openrouter.ai"
@@ -3389,6 +3602,8 @@ class NocaManager:
         if kind == "undo_last":
             return self._execute_undo()
         if kind == "open_folder":
+            if self._locked_window is not None:
+                return f"Locked to {self._locked_window.get('app_name') or 'this window'}. Say 'unlock window' first."
             key = str(cmd.get("folder") or "").lower()
             sub = _INSTANT_FOLDERS.get(key)
             if sub is None:
@@ -3401,6 +3616,8 @@ class NocaManager:
                 return f"Opened {label}."
             return None
         if kind == "open_app":
+            if self._locked_window is not None:
+                return f"Locked to {self._locked_window.get('app_name') or 'this window'}. Say 'unlock window' first."
             app = cmd["app"]
             self._set_task_step(task_id, f"Opening {app}…")
             proc = subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, text=True, timeout=10, check=False)
@@ -3410,6 +3627,8 @@ class NocaManager:
                 return f"Opened {app}."
             return None
         if kind == "open_url":
+            if self._locked_window is not None:
+                return f"Locked to {self._locked_window.get('app_name') or 'this window'}. Say 'unlock window' first."
             url = cmd["url"]
             browser = cmd.get("browser", "Google Chrome")
             self._set_task_step(task_id, f"Opening {url}…")
@@ -3544,6 +3763,18 @@ class NocaManager:
     ) -> dict | None:
         ax_roots = [r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and r.get("root_id")]
         if not ax_roots:
+            return None
+        locked = self._locked_window
+        if locked is not None:
+            l_root = str(locked.get("root_id") or "")
+            l_app = str(locked.get("app_name") or "").lower()
+            exact = next((r for r in ax_roots if str(r.get("root_id") or "") == l_root), None)
+            if exact is not None:
+                return exact
+            if l_app:
+                same_app = [r for r in ax_roots if str(r.get("app_name") or "").lower() == l_app]
+                if same_app:
+                    return next((r for r in same_app if r.get("focused") or r.get("active")), same_app[0])
             return None
         non_flow = [r for r in ax_roots if "flow" not in str(r.get("app_name") or "").lower()]
         pool = non_flow or ax_roots
@@ -3944,6 +4175,35 @@ class NocaManager:
                     if routine_hit["kind"] == "noca" and routine_hit["expanded_prompt"]:
                         active_text = routine_hit["expanded_prompt"]
                         active_cli_query = self._format_query_with_context(active_text) if include_context else active_text
+                lock_cmd = parse_window_lock_command(active_text)
+                if lock_cmd == "lock" and sys.platform == "darwin":
+                    try:
+                        snap_lk = self.lock_active_window()
+                        lw = snap_lk.get("locked_window") or {}
+                        conclusion = f"Locked to {lw.get('app_name') or 'this window'} only. Say 'unlock window' anytime."
+                    except Exception as exc:
+                        self._fail_task(task_id, str(exc))
+                        return
+                    self._finish_fast_task(
+                        task_id,
+                        active_text,
+                        conclusion,
+                        model_label="Scope Lock",
+                        used_requests=0,
+                        log_kind="window_lock",
+                    )
+                    return
+                if lock_cmd == "unlock":
+                    self.unlock_window()
+                    self._finish_fast_task(
+                        task_id,
+                        active_text,
+                        "Window lock cleared. NOCA can use all windows again.",
+                        model_label="Scope Lock",
+                        used_requests=0,
+                        log_kind="window_unlock",
+                    )
+                    return
                 num_active = bool(self._number_targets and time.monotonic() <= self._number_expires)
                 num_cmd = noca_numbers.parse_number_command(active_text, active=num_active)
                 if num_cmd is not None and sys.platform == "darwin":
@@ -4098,12 +4358,30 @@ class NocaManager:
                         )
                         return
                 ensure_creds(self.creds_dir)
+                cfg_model = model
+                cfg_roles = role_models
+                if str(model.get("base_url") or "") == noca_codex.CODEX_ENDPOINT:
+                    bridge = self._ensure_codex_bridge()
+                    cfg_model = {**model, "base_url": bridge.base_url}
+                    cfg_roles = {
+                        r: ({**m, "base_url": bridge.base_url} if str(m.get("base_url") or "") == noca_codex.CODEX_ENDPOINT else m)
+                        for r, m in role_models.items()
+                    }
+                    with self._lock:
+                        self._active_role_models = cfg_roles
+                if self._locked_window is not None:
+                    lw_app = str(self._locked_window.get("app_name") or "")
+                    lw_title = str(self._locked_window.get("title") or "")
+                    active_cli_query = (
+                        f"[STRICT WINDOW LOCK: Operate ONLY inside {lw_app!r} ({lw_title!r}). "
+                        f"Do NOT switch apps or open other windows.]\n\n{active_cli_query}"
+                    )
                 write_agent_config(
                     self.config_path,
                     self.state_dir,
                     self.ca_path,
-                    model,
-                    role_models=role_models,
+                    cfg_model,
+                    role_models=cfg_roles,
                 )
                 write_runtime_shims(self.runtime_dir)
                 write_skills(self.skills_dir)
@@ -4474,6 +4752,8 @@ class NocaManager:
                 "supported": platform_key() is not None,
                 "enabled": self.enabled,
                 "auto_approve": self.auto_approve,
+                "approval_mode": self.approval_mode,
+                "locked_window": dict(self._locked_window) if self._locked_window else None,
                 "talkback": self.talkback,
                 "continuous": self.continuous,
                 "debug_log": self.debug_log,
@@ -4511,6 +4791,9 @@ class NocaManager:
         self.watchers.stop()
         self.clear_recent_turns()
         self.stop_task()
+        bridge, self._codex_bridge = self._codex_bridge, None
+        if bridge is not None:
+            bridge.close()
         if self._services_started_by_flow:
             try:
                 self.stop_services()

@@ -376,6 +376,24 @@ class SettingsService:
             new_model = str(body.get("model") or "").strip()
             mgr.configure(endpoint=new_ep, model=new_model)
             return mgr.refresh_sync()
+        if action == "approval_mode":
+            self.api._need_profile()
+            try:
+                return mgr.configure(approval_mode=str(body.get("mode") or ""))
+            except ValueError as exc:
+                raise ApiError(str(exc)) from exc
+        if action == "test_model":
+            result = mgr.test_vision_model()
+            snap = mgr.snapshot()
+            snap["model_test"] = result
+            return snap
+        if action == "lock_window":
+            try:
+                return mgr.lock_active_window()
+            except Exception as exc:
+                raise ApiError(str(exc)) from exc
+        if action == "unlock_window":
+            return mgr.unlock_window()
         if action == "install":
             return mgr.install_async()
         if action == "start_services":
