@@ -268,7 +268,7 @@ const html = registered.agent.render({{
     services: {{terminal_ready: true, browser_ready: true, computer_up: true, computer_ready: true}},
   }},
 }}, {{HERE: 'this Mac', icon: () => '', C: {{text: '#fff', soft: '#999'}}, current: () => 'settings', api: () => Promise.resolve({{}})}});
-for (const token of ['OpenRouter', 'OpenAI', 'Groq', 'noca-model-filter', 'noca-api-key', 'Keychain · openrouter.ai (…9f2a)', '[Free · Vision]', 'Remove key']) {{
+for (const token of ['OpenRouter', 'OpenAI', 'Groq', 'Custom', 'noca-segmented', 'noca-chip', 'noca-model-filter', 'noca-api-key', 'Keychain · openrouter.ai (…9f2a)', '[Free · Vision]', 'Remove key', 'Custom endpoint or port', 'Diagnostics', 'noca-status-bar']) {{
   if (!html.includes(token)) throw new Error('missing ' + token);
 }}
 console.log('OK');
