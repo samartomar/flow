@@ -63,7 +63,7 @@
     }, "Default rewrite style saved");
   });
 
-  const cleanupLabels = [["none", "None"], ["light", "Light"], ["medium", "Medium"]];
+  const cleanupLabels = [["none", "None"], ["light", "Light"], ["medium", "Medium"], ["smart", "Smart"]];
   const agentLabels = {claude: "Claude Code", codex: "Codex", agy: "Antigravity", "kiro-cli": "Kiro CLI"};
 
   const settingsPanel = (context) => {
