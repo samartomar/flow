@@ -39,7 +39,9 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_codex, noca_direct, noca_numbers, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_codex, noca_direct, noca_numbers, noca_verify, privacy_shield, routines, watchers
+
+_NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -2256,6 +2258,8 @@ class NocaManager:
         self._codex_session: noca_codex.CodexSession | None = None
         self._direct_history = noca_direct.DirectVisionHistory()
         self._direct_runner: noca_direct.DirectVisionRunner | None = None
+        self._grounding_cache = grounding.GroundingCache(max_size=16)
+        self._env_context_cache: str | None = None
         self._on_hud_duck = None
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
@@ -4564,9 +4568,11 @@ class NocaManager:
                             point_target=point_target,
                         )
                         return
-                if sys.platform == "darwin" and effective_auto:
+                if sys.platform == "darwin":
                     instant_cmd = match_instant_command(active_text)
-                    if instant_cmd is not None:
+                    if instant_cmd is not None and (
+                        effective_auto or instant_cmd.get("kind") in _NON_MUTATING_INSTANT_KINDS
+                    ):
                         conclusion = self._execute_instant_command(task_id, active_text, instant_cmd)
                         if self._stop_event.is_set():
                             return
@@ -4581,7 +4587,14 @@ class NocaManager:
                                 instant_kind=instant_cmd["kind"],
                             )
                             return
-                available = discover_models(self.endpoint, timeout=0.6, api_key=self.get_api_key(self.endpoint))
+                with self._lock:
+                    warm_cache = (time.monotonic() - self._last_refresh) < CACHE_TTL_SEC
+                    cached_models = list(self._models) if (warm_cache and self._models) else []
+                    cached_services = dict(self._services) if (warm_cache and self._services) else {}
+                if cached_models:
+                    available = cached_models
+                else:
+                    available = discover_models(self.endpoint, timeout=0.6, api_key=self.get_api_key(self.endpoint))
                 model = _pick_model(available, endpoint=self.endpoint, model_id=self.selected_model)
                 if self._stop_event.is_set():
                     return
@@ -4616,10 +4629,18 @@ class NocaManager:
                     auto_approve=effective_auto,
                     include_context=include_context,
                 )
-                services = self._probe_services(timeout=0.45)
+                if cached_services and cached_services.get("computer_ready"):
+                    services = cached_services
+                else:
+                    services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return
-                if not (services["terminal_ready"] and services["browser_ready"]):
+                direct_eligible = (
+                    bool(services.get("computer_ready"))
+                    and model.get("vision", True) is not False
+                    and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
+                )
+                if not direct_eligible and not (services["terminal_ready"] and services["browser_ready"]):
                     self._set_task_step(task_id, "Starting local services…")
                     self.start_services()
                     services = self._probe_services(timeout=0.6)
@@ -4688,12 +4709,22 @@ class NocaManager:
                             log_kind="task_fast_ax",
                         )
                         return
+                elif sys.platform == "darwin" and services.get("computer_ready") and browser_bridge.asks_about_page(active_text):
+                    ro_conclusion = self._try_readonly_browser_query(task_id, active_text, model, services)
+                    if ro_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
+                        return
+                    if ro_conclusion:
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            ro_conclusion,
+                            model_label=f"{_short_model_label(model['id'])} · Live DOM",
+                            used_requests=1,
+                            log_kind="task_live_dom_ro",
+                        )
+                        return
                 # Fast in-process direct vision loop (Opensky-style): 1 screenshot -> up to 8 batched actions.
-                if (
-                    services.get("computer_ready")
-                    and model.get("vision", True) is not False
-                    and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
-                ):
+                if direct_eligible:
                     direct_res = self._run_direct_vision_task(
                         task_id,
                         active_text,
@@ -4720,6 +4751,16 @@ class NocaManager:
                             self._fail_task(task_id, d_conc or "Task failed.")
                             return
                         return
+                # Lazy service startup before falling back to noca-agent.
+                if not (services.get("terminal_ready") and services.get("browser_ready")):
+                    self._set_task_step(task_id, "Starting local services…")
+                    self.start_services()
+                    services = self._probe_services(timeout=0.6)
+                    if self._stop_event.is_set():
+                        return
+                    with self._lock:
+                        self._services = services
+                        self._last_refresh = time.monotonic()
                 ensure_creds(self.creds_dir)
                 cfg_model = model
                 cfg_roles = role_models
@@ -4765,6 +4806,48 @@ class NocaManager:
         threading.Thread(target=prepare_and_run, daemon=True, name=f"noca-prep-{task_id}").start()
         return self.snapshot()
 
+    def _try_readonly_browser_query(
+        self,
+        task_id: str,
+        text: str,
+        model: dict,
+        services: dict,
+    ) -> str | None:
+        if sys.platform != "darwin" or not services.get("computer_ready"):
+            return None
+        try:
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+            if front is None:
+                front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+            if front is None:
+                return None
+            browser = browser_bridge.normalize_browser(str(front.get("app_name") or ""))
+            if not browser:
+                return None
+            page_text, why = browser_bridge.read_page_context(
+                browser,
+                privacy_shield_enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            )
+            if why.startswith("Privacy Shield blocked"):
+                self._fail_task(task_id, why)
+                return "__PRIVACY_SHIELD_BLOCKED__"
+            if not page_text:
+                return None
+            reply = self._llm_chat_once(
+                model,
+                [
+                    {"role": "system", "content": "Answer the user's question concisely using ONLY the browser page text provided. Do not invent facts."},
+                    {"role": "user", "content": f"Question: {text}\n\n{page_text}"},
+                ],
+                timeout=25.0,
+            )
+            return str(reply or "").strip() or None
+        except Exception:
+            return None
+
     def _run_direct_vision_task(
         self,
         task_id: str,
@@ -4775,6 +4858,16 @@ class NocaManager:
     ) -> dict:
         mode = "auto" if auto_approve else self.approval_mode
         locked_root = str((self._locked_window or {}).get("root_id") or "")
+        latest_geometry: list[dict | None] = [None]
+        latest_ax_state_id: list[str] = [""]
+
+        def _tracked_computer_request(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
+            resp = self._computer_request(method, route, payload=payload, timeout=timeout)
+            if method == "GET" and str(route).startswith("/screenshot") and isinstance(resp, dict):
+                geom = (((resp.get("data") or {}).get("state")) or {}).get("geometry")
+                if isinstance(geom, dict):
+                    latest_geometry[0] = geom
+            return resp
 
         def _privacy_check() -> str | None:
             if not self.privacy_shield or sys.platform != "darwin":
@@ -4800,6 +4893,98 @@ class NocaManager:
             except Exception:
                 pass
             return None
+
+        def _ax_snapshot() -> tuple[list[dict], dict | None]:
+            try:
+                win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=0.25)
+                roots = ((win_env.get("data") or {}).get("roots")) or []
+                front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+                if front is None:
+                    front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+                if front is None or not front.get("root_id"):
+                    return [], front if isinstance(front, dict) else None
+                if self.privacy_shield:
+                    dec = privacy_shield.check_target(
+                        app=str(front.get("app_name") or ""),
+                        title=str(front.get("title") or ""),
+                        enabled=True,
+                        extra_apps=self.privacy_shield_apps,
+                    )
+                    if dec.blocked:
+                        return [], front
+                snap_env = self._computer_request(
+                    "POST",
+                    "/accessibility/snapshot",
+                    payload={
+                        "scope": {"type": "root", "root_id": str(front["root_id"])},
+                        "view": "actionable",
+                        "retain": True,
+                        "max_nodes": 80,
+                    },
+                    timeout=0.25,
+                )
+                state = ((snap_env.get("data") or {}).get("state")) or {}
+                sid = str((state.get("header") or {}).get("state_id") or "")
+                if sid:
+                    latest_ax_state_id[0] = sid
+                outline = state.get("outline") or []
+                if not isinstance(outline, list):
+                    return [], front
+                if self.privacy_shield:
+                    outline, _ = privacy_shield.redact_ax_nodes(outline)
+                return outline, front
+            except Exception:
+                return [], None
+
+        def _ax_press(ref: str) -> bool:
+            if not ref or not latest_ax_state_id[0]:
+                return False
+            try:
+                resp = self._computer_request(
+                    "POST",
+                    "/actions",
+                    payload={
+                        "state_id": latest_ax_state_id[0],
+                        "actions": [{"action": "press", "target": {"ref": ref}}],
+                        "deadline_ms": 4000,
+                    },
+                    timeout=4.0,
+                )
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    return False
+                results = ((resp.get("data") or {}).get("results")) or []
+                if results and isinstance(results[0], dict):
+                    return bool(results[0].get("dispatched", True))
+                return True
+            except Exception:
+                return False
+
+        def _env_context() -> str:
+            if self._env_context_cache is not None:
+                return self._env_context_cache
+            parts: list[str] = []
+            try:
+                apps = list_installed_macos_apps() if sys.platform == "darwin" else []
+                if apps:
+                    parts.append("Installed apps: " + ", ".join(apps[:36]))
+            except Exception:
+                pass
+            header = ("Environment: " + " | ".join(parts)) if parts else ""
+            self._env_context_cache = header
+            return header
+
+        def _fresh_capture() -> tuple[bytes, dict | None, dict | None]:
+            route = f"/screenshot/?root_id={locked_root}" if locked_root else "/screenshot/"
+            try:
+                shot_env = _tracked_computer_request("GET", route, timeout=2.5)
+                state = ((shot_env.get("data") or {}).get("state")) or {}
+                geom = state.get("geometry") if isinstance(state.get("geometry"), dict) else None
+                img_b64 = str((state.get("image") or {}).get("base64") or "")
+                if not img_b64:
+                    return b"", geom, None
+                return base64.b64decode(img_b64), geom, None
+            except Exception:
+                return b"", None, None
 
         def _on_progress(step_label: str, action_label: str, used: int, steps: list[dict]) -> None:
             with self._lock:
@@ -4833,13 +5018,69 @@ class NocaManager:
                     self._revision += 1
             self._bump()
 
+        def _on_ledger_span(span: dict) -> None:
+            try:
+                self.log_event("direct_vision_span", task_id=task_id, **span)
+            except Exception:
+                pass
+
         def _zoom_refine(label: str, raw_png: bytes, w: int, h: int, ax: float, ay: float):
-            if not raw_png or w <= 0 or h <= 0:
+            if not raw_png:
                 return None
-            return None
+            decoded = noca_verify.decode_png_rgb(raw_png)
+            if decoded is None:
+                return None
+            rgb_arr, iw, ih = decoded
+            if iw <= 0 or ih <= 0:
+                return None
+            geom = latest_geometry[0]
+            ix, iy = noca_direct._desktop_to_image_px(ax, ay, iw, ih, geom)
+            box = grounding.compute_crop_box(iw, ih, ix, iy, zoom=2.0, keep_full_row_right=True)
+            clean_lbl = grounding.clean_target(label) or "target"
+            frame_sha1 = hashlib.sha1(raw_png).hexdigest()
+            cached = self._grounding_cache.get(frame_sha1, box, clean_lbl)
+            if cached is not None:
+                return cached
+            try:
+                png_bytes, crop_w, crop_h = grounding.crop_rgb_and_encode_png(
+                    rgb_arr.tobytes(), iw, ih, box, scale=2
+                )
+                b64 = base64.b64encode(png_bytes).decode("ascii")
+                chosen = self.resolve_grounding_model() or model
+                prompt = (
+                    f'Locate the exact center of the UI control "{clean_lbl}" in this zoomed image. '
+                    'Reply ONLY with JSON {"x": <0-1000>, "y": <0-1000>} or {"not_found": true}.'
+                )
+                reply = self._llm_chat_once(
+                    chosen,
+                    [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                        ],
+                    }],
+                    timeout=15.0,
+                )
+                res = grounding.parse_grounding_result(reply)
+                if not res.get("found"):
+                    return None
+                img_x, img_y = grounding.map_crop_point_to_screen(box, crop_w, crop_h, res["x"], res["y"])
+                if isinstance(geom, dict):
+                    dx, dy = noca_direct.map_norm_to_desktop(
+                        (img_x / float(iw)) * 1000.0,
+                        (img_y / float(ih)) * 1000.0,
+                        geom,
+                    )
+                else:
+                    dx, dy = img_x, img_y
+                self._grounding_cache.put(frame_sha1, box, clean_lbl, (dx, dy))
+                return (dx, dy)
+            except Exception:
+                return None
 
         runner = noca_direct.DirectVisionRunner(
-            computer_fn=self._computer_request,
+            computer_fn=_tracked_computer_request,
             llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0),
             history=self._direct_history,
             approval_mode=mode,
@@ -4850,6 +5091,11 @@ class NocaManager:
             on_duck=_on_duck,
             on_approval_request=_on_approval,
             zoom_refine_fn=_zoom_refine,
+            ax_snapshot_fn=_ax_snapshot,
+            env_context_fn=_env_context,
+            ax_press_fn=_ax_press,
+            fresh_capture_fn=_fresh_capture,
+            on_ledger_span=_on_ledger_span,
         )
         with self._lock:
             self._direct_runner = runner
