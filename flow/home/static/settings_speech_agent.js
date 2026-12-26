@@ -318,6 +318,8 @@
     const presets = Array.isArray(n.providers) && n.providers.length ? n.providers : [
       {id: "local", label: "Local (Auto)", endpoint: ""},
       {id: "codex", label: "ChatGPT (Codex)", endpoint: "codex://local"},
+      {id: "gemini", label: "Gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta/openai"},
+      {id: "anthropic", label: "Anthropic", endpoint: "https://api.anthropic.com/v1"},
       {id: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1"},
       {id: "openai", label: "OpenAI", endpoint: "https://api.openai.com/v1"},
       {id: "groq", label: "Groq", endpoint: "https://api.groq.com/openai/v1"},

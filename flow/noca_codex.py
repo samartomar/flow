@@ -1,9 +1,14 @@
 """Optional ChatGPT/Codex subscription backend for NOCA (pure stdlib).
 
 Zero new dependencies and zero `urllib` imports. Routes NOCA multimodal turns
-through the user's already-authenticated local `codex` CLI (`codex exec -i ...`)
-with shell tool and web search disabled, plus a loopback-only authenticated
-OpenAI-compatible bridge so `noca-agent` can also use Codex without API keys.
+through the user's already-authenticated local `codex` CLI:
+- `CodexSession` keeps a warm persistent `codex app-server` JSON-RPC daemon
+  (`flow.codex_daemon.Daemon(own=True)`) across turns to eliminate cold CLI
+  startup latency, falling back transparently to `chat_once(...)` if needed.
+- `chat_once(...)` runs a one-shot read-only `codex exec -i ...` turn with
+  shell tool and web search disabled.
+- `CodexOpenAIBridge` exposes a loopback-only authenticated OpenAI-compatible
+  bridge so `noca-agent` can also use Codex without API keys.
 """
 
 from __future__ import annotations
@@ -22,6 +27,8 @@ import threading
 import time
 import uuid
 
+from . import codex_daemon
+
 CODEX_ENDPOINT = "codex://local"
 _CODEX_MODELS: tuple[tuple[str, str], ...] = (
     ("codex-default", "ChatGPT (Codex default)"),
@@ -34,6 +41,9 @@ _CANDIDATE_PATHS: tuple[str, ...] = (
     "/Applications/Codex.app/Contents/Resources/codex",
 )
 _DATA_URL_RE = re.compile(r"^data:image/(?P<ext>[a-z0-9+.-]+);base64,(?P<data>.+)$", re.I | re.S)
+_SESSION_IDLE_SEC = 300.0
+_DEFAULT_SESSION_LOCK = threading.Lock()
+_DEFAULT_SESSION: CodexSession | None = None
 
 
 def resolve_codex_binary() -> str | None:
@@ -79,10 +89,10 @@ def codex_models() -> list[dict]:
     ]
 
 
-def _extract_prompt_and_images(messages: list[dict], tmp_dir: Path) -> tuple[str, list[Path]]:
-    """Flatten OpenAI chat messages and materialize base64 image parts into `tmp_dir`."""
+def _extract_prompt_and_images_bytes(messages: list[dict]) -> tuple[str, list[tuple[str, str, bytes]]]:
+    """Flatten OpenAI chat messages and extract `(data_url, ext, raw_bytes)` images."""
     sections: list[str] = []
-    images: list[Path] = []
+    images: list[tuple[str, str, bytes]] = []
     for msg in messages:
         if not isinstance(msg, dict):
             continue
@@ -113,13 +123,206 @@ def _extract_prompt_and_images(messages: list[dict], tmp_dir: Path) -> tuple[str
                         raw_bytes = base64.b64decode(m.group("data"))
                     except (ValueError, TypeError):
                         continue
-                    img_path = tmp_dir / f"img_{len(images) + 1}.{ext}"
-                    img_path.write_bytes(raw_bytes)
-                    images.append(img_path)
+                    images.append((url, ext, raw_bytes))
                     text_parts.append(f"[Attached image {len(images)}]")
         if text_parts:
             sections.append(f"{role}:\n" + "\n".join(text_parts))
     return "\n\n".join(sections), images
+
+
+def _extract_prompt_and_images(messages: list[dict], tmp_dir: Path) -> tuple[str, list[Path]]:
+    """Flatten OpenAI chat messages and materialize base64 image parts into `tmp_dir`."""
+    prompt, img_items = _extract_prompt_and_images_bytes(messages)
+    images: list[Path] = []
+    for idx, (_url, ext, raw_bytes) in enumerate(img_items, 1):
+        img_path = tmp_dir / f"img_{idx}.{ext}"
+        img_path.write_bytes(raw_bytes)
+        images.append(img_path)
+    return prompt, images
+
+
+class CodexSession:
+    """Warm persistent `codex app-server` JSON-RPC session backed by `flow.codex_daemon.Daemon`.
+
+    Reuses one live daemon process and ephemeral read-only thread across turns so
+    repeated multimodal turns avoid cold `codex exec` startup overhead.
+    """
+
+    def __init__(
+        self,
+        *,
+        codex_bin: str | None = None,
+        idle_timeout_sec: float = _SESSION_IDLE_SEC,
+        daemon_factory=None,
+    ) -> None:
+        self._codex_bin = codex_bin
+        self._idle_timeout_sec = max(10.0, float(idle_timeout_sec))
+        self._daemon_factory = daemon_factory
+        self._lock = threading.Lock()
+        self._daemon: codex_daemon.Daemon | None = None
+        self._thread_id: str = ""
+        self._thread_model: str = ""
+        self._last_used: float = 0.0
+
+    def _close_locked(self) -> None:
+        d, self._daemon = self._daemon, None
+        self._thread_id = ""
+        self._thread_model = ""
+        if d is not None:
+            try:
+                d.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def _ensure_thread_locked(self, model_id: str, *, reset_thread: bool = False) -> tuple[codex_daemon.Daemon, str]:
+        now = time.monotonic()
+        if self._daemon is not None and self._last_used and (now - self._last_used) > self._idle_timeout_sec:
+            self._close_locked()
+        if self._daemon is not None and getattr(self._daemon, "proc", None) is not None:
+            if self._daemon.proc.poll() is not None:
+                self._close_locked()
+        if self._daemon is None:
+            exe = self._codex_bin or resolve_codex_binary()
+            if not exe:
+                raise codex_daemon.DaemonError("Codex CLI not found. Install Codex and sign in with ChatGPT first.")
+            if self._daemon_factory is not None:
+                self._daemon = self._daemon_factory(exe)
+            else:
+                self._daemon = codex_daemon.Daemon(exe, own=True)
+            self._thread_id = ""
+            self._thread_model = ""
+        mid = str(model_id or "").strip()
+        if mid == "codex-default":
+            mid = ""
+        if reset_thread or not self._thread_id or self._thread_model != mid:
+            params: dict = {
+                "ephemeral": True,
+                "sandbox": "read-only",
+                "approvalPolicy": "never",
+                "config": {
+                    "web_search": "disabled",
+                    "features.shell_tool": False,
+                    "features.hooks": False,
+                    "features.apps": False,
+                    "project_doc_max_bytes": 0,
+                },
+            }
+            if mid:
+                params["model"] = mid
+            session = self._daemon.call("thread/start", params, timeout=30.0)
+            tid = str(((session.get("thread") or {}).get("id")) or "")
+            if not tid:
+                raise codex_daemon.DaemonError("codex app-server did not return a thread id")
+            self._thread_id = tid
+            self._thread_model = mid
+        self._last_used = time.monotonic()
+        return self._daemon, self._thread_id
+
+    def _run_turn(
+        self,
+        d: codex_daemon.Daemon,
+        thread_id: str,
+        prompt: str,
+        img_paths: list[Path],
+        *,
+        timeout: float,
+        cancel: threading.Event | None = None,
+    ) -> str:
+        turn_input: list[dict] = [{"type": "text", "text": prompt or "Reply briefly."}]
+        for p in img_paths:
+            turn_input.append({"type": "localImage", "path": str(p)})
+        turn = d.call("turn/start", {"threadId": thread_id, "input": turn_input}, timeout=30.0)
+        turn_id = str(((turn.get("turn") or {}).get("id")) or "")
+        parts: list[str] = []
+        end = time.monotonic() + max(5.0, float(timeout))
+        while True:
+            if cancel is not None and cancel.is_set():
+                codex_daemon._interrupt(d, thread_id, turn_id)
+                raise RuntimeError("Codex turn cancelled.")
+            if time.monotonic() >= end:
+                codex_daemon._interrupt(d, thread_id, turn_id)
+                raise TimeoutError(f"Codex timed out after {timeout:.0f}s")
+            note = d.next_note(0.1)
+            if note is None:
+                continue
+            params = note.get("params") or {}
+            if params.get("threadId") not in (thread_id, None):
+                continue
+            method = note.get("method")
+            if method == "item/started" and (params.get("item") or {}).get("type") == "agentMessage":
+                parts.clear()
+            elif method in ("item/agentMessage/delta", "item/plan/delta"):
+                delta = str(params.get("delta") or "")
+                if delta:
+                    parts.append(delta)
+            elif method == "turn/completed":
+                status = str((params.get("turn") or {}).get("status") or "")
+                out = "".join(parts).strip()
+                if status == "completed" and out:
+                    return out
+                if status != "completed":
+                    raise codex_daemon.DaemonError(f"codex turn {status}")
+                raise codex_daemon.DaemonError("codex returned an empty response")
+
+    def chat(
+        self,
+        messages: list[dict],
+        *,
+        model_id: str = "",
+        timeout: float = 45.0,
+        cancel: threading.Event | None = None,
+        reset_thread: bool = False,
+    ) -> str:
+        """Run one turn on the warm app-server, falling back to `chat_once` if the daemon fails."""
+        prompt, img_items = _extract_prompt_and_images_bytes(messages)
+        with self._lock:
+            try:
+                d, tid = self._ensure_thread_locked(model_id, reset_thread=reset_thread)
+                with tempfile.TemporaryDirectory(prefix="flow-codex-s-") as tmp:
+                    tmp_dir = Path(tmp)
+                    img_paths: list[Path] = []
+                    for idx, (_url, ext, raw_bytes) in enumerate(img_items, 1):
+                        p = tmp_dir / f"img_{idx}.{ext}"
+                        p.write_bytes(raw_bytes)
+                        img_paths.append(p)
+                    reply = self._run_turn(d, tid, prompt, img_paths, timeout=timeout, cancel=cancel)
+                    self._last_used = time.monotonic()
+                    return reply
+            except (codex_daemon.DaemonError, KeyError, OSError):
+                self._close_locked()
+        return chat_once(messages, model_id=model_id, timeout=timeout, codex_bin=self._codex_bin)
+
+
+def chat_persistent(
+    messages: list[dict],
+    *,
+    model_id: str = "",
+    timeout: float = 45.0,
+    cancel: threading.Event | None = None,
+    session: CodexSession | None = None,
+    reset_thread: bool = False,
+) -> str:
+    """Execute a turn using a warm shared `CodexSession` (with automatic `chat_once` fallback)."""
+    global _DEFAULT_SESSION
+    if session is not None:
+        return session.chat(messages, model_id=model_id, timeout=timeout, cancel=cancel, reset_thread=reset_thread)
+    with _DEFAULT_SESSION_LOCK:
+        if _DEFAULT_SESSION is None:
+            _DEFAULT_SESSION = CodexSession()
+        sess = _DEFAULT_SESSION
+    return sess.chat(messages, model_id=model_id, timeout=timeout, cancel=cancel, reset_thread=reset_thread)
+
+
+def close_default_session() -> None:
+    global _DEFAULT_SESSION
+    with _DEFAULT_SESSION_LOCK:
+        sess, _DEFAULT_SESSION = _DEFAULT_SESSION, None
+    if sess is not None:
+        sess.close()
 
 
 def chat_once(
@@ -175,8 +378,10 @@ def chat_once(
 class CodexOpenAIBridge:
     """Loopback-only authenticated OpenAI-compatible HTTP bridge backed by `codex exec`."""
 
-    def __init__(self, *, codex_bin: str | None = None) -> None:
+    def __init__(self, *, codex_bin: str | None = None, use_persistent: bool = True) -> None:
         self._codex_bin = codex_bin
+        self._use_persistent = bool(use_persistent and codex_bin is None)
+        self._session: CodexSession | None = CodexSession() if self._use_persistent else None
         self.token = secrets.token_urlsafe(24)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -234,7 +439,10 @@ class CodexOpenAIBridge:
                     req = json.loads(self.rfile.read(length).decode("utf-8"))
                     messages = req.get("messages") or []
                     model_id = str(req.get("model") or "codex-default")
-                    reply = chat_once(messages, model_id=model_id, timeout=90.0, codex_bin=bridge._codex_bin)
+                    if bridge._session is not None:
+                        reply = bridge._session.chat(messages, model_id=model_id, timeout=90.0)
+                    else:
+                        reply = chat_once(messages, model_id=model_id, timeout=90.0, codex_bin=bridge._codex_bin)
                 except Exception as exc:
                     self._send_json(502, {"error": {"message": str(exc)}})
                     return
@@ -266,7 +474,10 @@ class CodexOpenAIBridge:
 
     def close(self) -> None:
         srv, self._server = self._server, None
+        sess, self._session = self._session, None
         self.port = 0
+        if sess is not None:
+            sess.close()
         if srv is not None:
             try:
                 srv.shutdown()

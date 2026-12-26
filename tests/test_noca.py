@@ -106,6 +106,7 @@ class NocaCoreTest(unittest.TestCase):
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
                 }),
+                mock.patch.object(mgr, "_run_direct_vision_task", return_value={"status": "fallback"}),
                 mock.patch.object(mgr, "_run_cli", side_effect=fake_cli),
             ):
                 for q in ("task one", "task two", "task three", "task four"):
@@ -538,6 +539,7 @@ class NocaCoreTest(unittest.TestCase):
                     "id": "Muse-Glimmer", "base_url": "http://127.0.0.1:8095/v1", "context_window": 131072,
                 }]),
                 mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
+                mock.patch.object(mgr, "_run_direct_vision_task", return_value={"status": "fallback"}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
@@ -616,6 +618,7 @@ class NocaCoreTest(unittest.TestCase):
                     "id": "Muse-Glimmer", "base_url": "http://127.0.0.1:8095/v1", "context_window": 131072,
                 }]),
                 mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
+                mock.patch.object(mgr, "_run_direct_vision_task", return_value={"status": "fallback"}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],

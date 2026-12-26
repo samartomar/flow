@@ -39,7 +39,7 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_codex, noca_numbers, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_codex, noca_direct, noca_numbers, privacy_shield, routines, watchers
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -56,6 +56,8 @@ LOCAL_PROBES: tuple[tuple[str, int], ...] = (
 BYOK_PROVIDERS: tuple[dict[str, str], ...] = (
     {"id": "local", "label": "Local (Auto)", "endpoint": ""},
     {"id": "codex", "label": "ChatGPT (Codex)", "endpoint": noca_codex.CODEX_ENDPOINT},
+    {"id": "gemini", "label": "Gemini", "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai"},
+    {"id": "anthropic", "label": "Anthropic", "endpoint": "https://api.anthropic.com/v1"},
     {"id": "openrouter", "label": "OpenRouter", "endpoint": "https://openrouter.ai/api/v1"},
     {"id": "openai", "label": "OpenAI", "endpoint": "https://api.openai.com/v1"},
     {"id": "groq", "label": "Groq", "endpoint": "https://api.groq.com/openai/v1"},
@@ -1054,6 +1056,10 @@ def _vault_key_for_endpoint(url: str) -> str:
 
 def _source_for_endpoint(base_url: str) -> str:
     host = endpoint_host(base_url)
+    if host == "generativelanguage.googleapis.com":
+        return "gemini"
+    if host == "api.anthropic.com":
+        return "anthropic"
     if host == "openrouter.ai":
         return "openrouter"
     if host == "api.openai.com":
@@ -1080,12 +1086,21 @@ def _normalize_models_url(endpoint: str) -> tuple[str, str]:
     if base.endswith("/models"):
         models_url = base
         base = base[: -len("/models")]
-    elif base.endswith("/v1"):
+    elif base.endswith("/v1") or base.endswith("/openai") or "/v1beta/" in base:
         models_url = f"{base}/models"
     else:
         base = f"{base}/v1"
         models_url = f"{base}/models"
     return base, models_url
+
+
+_ANTHROPIC_VERSION = "2023-06-01"
+_NEEDS_TERMINAL_OR_RESEARCH_RE = re.compile(
+    r"\b(?:terminal|shell|bash|zsh|command\s+line|python\s+script|run\s+script|"
+    r"git\s+(?:status|diff|commit|push|pull|clone)|brew\s+|pip\s+|uv\s+|npm\s+|"
+    r"multiple\s+search|research\s+and\s+compare|deep\s+research)\b",
+    re.I,
+)
 
 
 def _probe_all_models_url(
@@ -1096,10 +1111,17 @@ def _probe_all_models_url(
     timeout: float,
     api_key: str = "",
 ) -> list[dict]:
+    host = endpoint_host(base_url)
+    is_anthropic = host == "api.anthropic.com"
+    is_gemini = host == "generativelanguage.googleapis.com"
     headers: dict[str, str] = {}
-    if api_key:
+    if is_anthropic:
+        if api_key:
+            headers["x-api-key"] = api_key
+        headers["anthropic-version"] = _ANTHROPIC_VERSION
+    elif api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    if endpoint_host(base_url) == "openrouter.ai":
+    if host == "openrouter.ai":
         headers.update(_OPENROUTER_HEADERS)
     target: str | urllib.request.Request = (
         urllib.request.Request(models_url, headers=headers) if headers else models_url
@@ -1121,13 +1143,17 @@ def _probe_all_models_url(
         if not model_id:
             continue
         ctx = entry.get("context_length") or entry.get("max_model_len")
-        ctx_int = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else 32768
-        ctx_int = min(131072, max(4096, ctx_int))
+        ctx_int = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else (200000 if is_anthropic else 32768)
+        ctx_int = min(200000 if is_anthropic else 131072, max(4096, ctx_int))
         low_id = model_id.lower()
         arch = entry.get("architecture") if isinstance(entry.get("architecture"), dict) else {}
         modalities = entry.get("input_modalities") or arch.get("input_modalities") or ()
         vision_flag = bool(entry.get("vision", False) or "image" in modalities)
-        if not vision_flag and "vision" not in entry and "input_modalities" not in entry and "input_modalities" not in arch:
+        if is_anthropic and any(k in low_id for k in ("claude-3", "claude-4", "sonnet", "opus", "haiku")):
+            vision_flag = True
+        elif is_gemini and any(k in low_id for k in ("gemini-2", "gemini-3", "gemini-1.5")):
+            vision_flag = True
+        elif not vision_flag and "vision" not in entry and "input_modalities" not in entry and "input_modalities" not in arch:
             vision_flag = any(h in low_id for h in _VISION_HINTS)
         pricing = entry.get("pricing") if isinstance(entry.get("pricing"), dict) else {}
         free_flag = model_id.endswith(":free") or (
@@ -1140,10 +1166,11 @@ def _probe_all_models_url(
         raw_efforts = reasoning.get("efforts")
         efforts = [str(e).strip() for e in raw_efforts if str(e).strip()] if isinstance(raw_efforts, list) else None
         default_effort = str(reasoning.get("default") or "").strip() if reasoning else ""
+        label_raw = str(entry.get("display_name") or "").strip() if is_anthropic else ""
         item = {
             "base_url": base_url,
             "id": model_id,
-            "label": _short_model_label(model_id),
+            "label": label_raw or _short_model_label(model_id),
             "context_window": ctx_int,
             "vision": vision_flag,
             "free": free_flag,
@@ -1157,15 +1184,20 @@ def _probe_all_models_url(
             item["default_reasoning_effort"] = default_effort
         found.append(item)
     if remote:
-        found.sort(
-            key=lambda m: (
+        def _remote_sort_key(m: dict) -> tuple[int, str]:
+            mid = str(m.get("id") or "").lower()
+            if is_gemini and any(p in mid for p in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-3")):
+                return (0, mid)
+            if is_anthropic and any(p in mid for p in ("sonnet", "opus", "haiku")):
+                return (0 if "sonnet" in mid else 1, mid)
+            rank = (
                 0 if (m["free"] and m["vision"] and m["tools"])
                 else 1 if (m["vision"] and m["tools"])
                 else 2 if m["free"]
-                else 3,
-                m["id"],
+                else 3
             )
-        )
+            return (rank, m["id"])
+        found.sort(key=_remote_sort_key)
     return found
 
 
@@ -2142,6 +2174,10 @@ class NocaManager:
         self._number_expires: float = 0.0
         self._locked_window: dict | None = None
         self._codex_bridge: noca_codex.CodexOpenAIBridge | None = None
+        self._codex_session: noca_codex.CodexSession | None = None
+        self._direct_history = noca_direct.DirectVisionHistory()
+        self._direct_runner: noca_direct.DirectVisionRunner | None = None
+        self._on_hud_duck = None
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
             on_trigger=self._notify_watcher_triggered,
@@ -2927,6 +2963,9 @@ class NocaManager:
     def set_overlay_callback(self, callback) -> None:
         self._on_overlay_event = callback
 
+    def set_hud_duck_callback(self, callback) -> None:
+        self._on_hud_duck = callback
+
     def _poll_task_progress(self, task_id: str, done_event: threading.Event, token: str) -> None:
         env = {
             **os.environ,
@@ -3126,6 +3165,7 @@ class NocaManager:
     def clear_recent_turns(self) -> None:
         with self._lock:
             self._recent_turns.clear()
+        self._direct_history.clear()
 
     def _computer_request(
         self,
@@ -3145,6 +3185,14 @@ class NocaManager:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def _ensure_codex_session(self) -> noca_codex.CodexSession:
+        with self._lock:
+            sess = self._codex_session
+            if sess is None:
+                sess = noca_codex.CodexSession()
+                self._codex_session = sess
+        return sess
 
     def _ensure_codex_bridge(self) -> noca_codex.CodexOpenAIBridge:
         with self._lock:
@@ -3250,13 +3298,94 @@ class NocaManager:
         self._bump()
         return self.snapshot()
 
+    def _anthropic_chat_once(self, model: dict, messages: list[dict], *, timeout: float = 30.0) -> str:
+        base_url = str(model.get("base_url") or "")
+        url = f"{base_url.rstrip('/')}/messages"
+        token = self.get_api_key(base_url)
+        system_parts: list[str] = []
+        converted: list[dict] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "user").lower()
+            content = msg.get("content")
+            if role == "system":
+                if isinstance(content, str) and content.strip():
+                    system_parts.append(content.strip())
+                elif isinstance(content, list):
+                    for part in content:
+                        if isinstance(part, dict) and part.get("type") == "text":
+                            t = str(part.get("text") or "").strip()
+                            if t:
+                                system_parts.append(t)
+                continue
+            anth_role = "assistant" if role == "assistant" else "user"
+            if isinstance(content, str):
+                converted.append({"role": anth_role, "content": content})
+                continue
+            blocks: list[dict] = []
+            if isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = str(part.get("type") or "")
+                    if ptype == "text":
+                        blocks.append({"type": "text", "text": str(part.get("text") or "")})
+                    elif ptype == "image_url":
+                        img_obj = part.get("image_url") or {}
+                        data_url = str(img_obj.get("url") if isinstance(img_obj, dict) else img_obj or "")
+                        m = re.match(r"^data:(image/[a-z0-9+.-]+);base64,(.+)$", data_url, re.I | re.S)
+                        if m:
+                            blocks.append({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": m.group(1).lower(),
+                                    "data": m.group(2),
+                                },
+                            })
+            if blocks:
+                converted.append({"role": anth_role, "content": blocks})
+        body: dict = {
+            "model": model["id"],
+            "messages": converted,
+            "max_tokens": 1536,
+        }
+        if system_parts:
+            body["system"] = "\n\n".join(system_parts)
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": _ANTHROPIC_VERSION,
+        }
+        if token:
+            headers["x-api-key"] = token
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+        out_parts: list[str] = []
+        for blk in parsed.get("content") or []:
+            if isinstance(blk, dict) and blk.get("type") == "text":
+                out_parts.append(str(blk.get("text") or ""))
+        return "".join(out_parts)
+
     def _llm_chat_once(self, model: dict, messages: list[dict], *, timeout: float = 30.0) -> str:
         base_url = str(model.get("base_url") or "")
         if base_url == noca_codex.CODEX_ENDPOINT:
-            return noca_codex.chat_once(messages, model_id=str(model.get("id") or ""), timeout=max(timeout, 45.0))
+            return self._ensure_codex_session().chat(
+                messages, model_id=str(model.get("id") or ""), timeout=max(timeout, 45.0)
+            )
+        host = endpoint_host(base_url)
+        if host == "api.anthropic.com":
+            return self._anthropic_chat_once(model, messages, timeout=timeout)
         url = f"{base_url.rstrip('/')}/chat/completions"
         remote = is_remote_endpoint(base_url)
-        is_openrouter = endpoint_host(base_url) == "openrouter.ai"
+        is_openrouter = host == "openrouter.ai"
+        is_gemini = host == "generativelanguage.googleapis.com"
         effort = _pick_reasoning_effort(model)
         body: dict = {
             "model": model["id"],
@@ -3266,7 +3395,7 @@ class NocaManager:
         }
         if is_openrouter:
             body["reasoning"] = {"effort": effort or "minimal"}
-        elif effort:
+        elif effort and not is_gemini:
             body["reasoning_effort"] = effort
         token = self.get_api_key(base_url) if remote else "local"
         headers = {"Content-Type": "application/json"}
@@ -4443,6 +4572,38 @@ class NocaManager:
                             log_kind="task_fast_ax",
                         )
                         return
+                # Fast in-process direct vision loop (Opensky-style): 1 screenshot -> up to 8 batched actions.
+                if (
+                    services.get("computer_ready")
+                    and model.get("vision", True) is not False
+                    and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
+                ):
+                    direct_res = self._run_direct_vision_task(
+                        task_id,
+                        active_text,
+                        model,
+                        auto_approve=effective_auto,
+                    )
+                    if self._stop_event.is_set():
+                        return
+                    d_status = str(direct_res.get("status") or "")
+                    if d_status != "fallback":
+                        d_conc = str(direct_res.get("conclusion") or "").strip()
+                        d_used = int(direct_res.get("used_requests") or 0)
+                        if d_status == "succeeded":
+                            self._finish_fast_task(
+                                task_id,
+                                active_text,
+                                d_conc or "Done.",
+                                model_label=f"{_short_model_label(model['id'])} · Direct",
+                                used_requests=d_used,
+                                log_kind="task_direct_vision",
+                            )
+                            return
+                        if d_status == "failed":
+                            self._fail_task(task_id, d_conc or "Task failed.")
+                            return
+                        return
                 ensure_creds(self.creds_dir)
                 cfg_model = model
                 cfg_roles = role_models
@@ -4488,8 +4649,107 @@ class NocaManager:
         threading.Thread(target=prepare_and_run, daemon=True, name=f"noca-prep-{task_id}").start()
         return self.snapshot()
 
+    def _run_direct_vision_task(
+        self,
+        task_id: str,
+        text: str,
+        model: dict,
+        *,
+        auto_approve: bool,
+    ) -> dict:
+        mode = "auto" if auto_approve else self.approval_mode
+        locked_root = str((self._locked_window or {}).get("root_id") or "")
+
+        def _privacy_check() -> str | None:
+            if not self.privacy_shield or sys.platform != "darwin":
+                return None
+            try:
+                win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                roots = ((win_env.get("data") or {}).get("roots")) or []
+                front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+                if front is None:
+                    front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+                if front is None:
+                    return None
+                f_app = str(front.get("app_name") or "")
+                f_title = str(front.get("title") or "")
+                dec = privacy_shield.check_target(
+                    app=f_app,
+                    title=f_title,
+                    enabled=True,
+                    extra_apps=self.privacy_shield_apps,
+                )
+                if dec.blocked:
+                    return f"Privacy Shield blocked {f_app or 'window'}: {dec.reason}"
+            except Exception:
+                pass
+            return None
+
+        def _on_progress(step_label: str, action_label: str, used: int, steps: list[dict]) -> None:
+            with self._lock:
+                t = self._task
+                if t and t.get("task_id") == task_id and t.get("status") in ACTIVE_STATES:
+                    t["status"] = "running"
+                    t["step_label"] = step_label
+                    t["action_label"] = action_label
+                    t["used_requests"] = used
+                    t["steps"] = list(steps)
+                    t["pending_request"] = None
+                    self._revision += 1
+            self._bump()
+
+        def _on_duck(hidden: bool) -> None:
+            cb = self._on_hud_duck
+            if callable(cb):
+                try:
+                    cb(bool(hidden))
+                except Exception:
+                    pass
+
+        def _on_approval(req: dict) -> None:
+            with self._lock:
+                t = self._task
+                if t and t.get("task_id") == task_id:
+                    t["status"] = "awaiting_input"
+                    t["pending_request"] = req
+                    t["step_label"] = str(req.get("title") or "Approval needed")
+                    t["action_label"] = str(req.get("detail") or "")
+                    self._revision += 1
+            self._bump()
+
+        def _zoom_refine(label: str, raw_png: bytes, w: int, h: int, ax: float, ay: float):
+            if not raw_png or w <= 0 or h <= 0:
+                return None
+            return None
+
+        runner = noca_direct.DirectVisionRunner(
+            computer_fn=self._computer_request,
+            llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0),
+            history=self._direct_history,
+            approval_mode=mode,
+            locked_root_id=locked_root,
+            privacy_check_fn=_privacy_check,
+            on_progress=_on_progress,
+            on_overlay=self._emit_overlay_cue,
+            on_duck=_on_duck,
+            on_approval_request=_on_approval,
+            zoom_refine_fn=_zoom_refine,
+        )
+        with self._lock:
+            self._direct_runner = runner
+            if self._task and self._task.get("task_id") == task_id:
+                self._task["model_label"] = f"{_short_model_label(model['id'])} · Direct"
+                self._revision += 1
+        try:
+            return runner.run(text)
+        finally:
+            with self._lock:
+                if self._direct_runner is runner:
+                    self._direct_runner = None
+
     def approve(self, request_id: str, *, approve_all: bool = False) -> dict:
         with self._lock:
+            runner = self._direct_runner
             task = self._task
             if not task or task.get("status") != "awaiting_input":
                 return self.snapshot()
@@ -4501,6 +4761,10 @@ class NocaManager:
             task["step_label"] = "Continuing…" if not approve_all else "Auto-approving rest of task…"
             task["pending_request"] = None
             self._revision += 1
+        if runner is not None:
+            runner.submit_decision("approve_all" if approve_all else "approve")
+            self._bump()
+            return self.snapshot()
         self._stop_event.clear()
         self._spawn_respond_and_resume(
             task_id,
@@ -4511,6 +4775,7 @@ class NocaManager:
 
     def deny(self, request_id: str) -> dict:
         with self._lock:
+            runner = self._direct_runner
             task = self._task
             if not task or task.get("status") != "awaiting_input":
                 return self.snapshot()
@@ -4520,6 +4785,10 @@ class NocaManager:
             task["step_label"] = "Denied — replanning…"
             task["pending_request"] = None
             self._revision += 1
+        if runner is not None:
+            runner.submit_decision("deny")
+            self._bump()
+            return self.snapshot()
         self._stop_event.clear()
         self._spawn_respond_and_resume(
             task_id,
@@ -4533,6 +4802,7 @@ class NocaManager:
         if not reply:
             return self.snapshot()
         with self._lock:
+            runner = self._direct_runner
             task = self._task
             if not task or task.get("status") != "awaiting_input":
                 return self.snapshot()
@@ -4542,6 +4812,10 @@ class NocaManager:
             task["step_label"] = "Continuing with your reply…"
             task["pending_request"] = None
             self._revision += 1
+        if runner is not None:
+            runner.steer(reply)
+            self._bump()
+            return self.snapshot()
         self._stop_event.clear()
         self._spawn_respond_and_resume(
             task_id,
@@ -4583,6 +4857,7 @@ class NocaManager:
         if not msg:
             raise ValueError("Say or type how to redirect the task.")
         with self._lock:
+            runner = self._direct_runner
             task = self._task
             if not task or task.get("status") not in ACTIVE_STATES:
                 raise RuntimeError("No active computer task to redirect.")
@@ -4597,6 +4872,11 @@ class NocaManager:
                 task["status"] = "running"
                 task["pending_request"] = None
             self._revision += 1
+        if runner is not None:
+            runner.steer(msg)
+            self.log_event("task_replan", task_id=task_id, message=msg, ok=True, mode="direct")
+            self._bump()
+            return self.snapshot()
         if callable(self._on_change):
             try:
                 self._on_change()
@@ -4648,6 +4928,7 @@ class NocaManager:
         if self._number_targets:
             self._clear_number_badges()
         with self._lock:
+            runner = self._direct_runner
             task = self._task
             proc = self._active_proc
             task_id = task["task_id"] if task else ""
@@ -4673,6 +4954,8 @@ class NocaManager:
                 task["action_label"] = 'Paused — click Resume or say "continue"'
                 task["pending_request"] = None
                 self._revision += 1
+        if runner is not None:
+            runner.pause()
         if task_id:
             self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -4728,6 +5011,7 @@ class NocaManager:
             self._clear_number_badges()
         with self._lock:
             self._paused_context = None
+            runner = self._direct_runner
             task = self._task
             proc = self._active_proc
             task_id = task["task_id"] if task else ""
@@ -4739,6 +5023,8 @@ class NocaManager:
                 task["pending_request"] = None
                 task["finished_at"] = time.monotonic()
                 self._revision += 1
+        if runner is not None:
+            runner.stop()
         if task_id:
             self.log_event("task_stop", task_id=task_id)
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -4876,6 +5162,9 @@ class NocaManager:
         self.watchers.stop()
         self.clear_recent_turns()
         self.stop_task()
+        sess, self._codex_session = self._codex_session, None
+        if sess is not None:
+            sess.close()
         bridge, self._codex_bridge = self._codex_bridge, None
         if bridge is not None:
             bridge.close()
