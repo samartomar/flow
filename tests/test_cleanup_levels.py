@@ -26,6 +26,7 @@ class CleanupLevels(TestCase):
         self.model = mock.Mock()
         self.enterContext(mock.patch("flow.parakeet.model_present", return_value=True))
         self.enterContext(mock.patch("flow.parakeet.load_model", return_value=self.model))
+        self.enterContext(mock.patch("flow.noca.smart_polish_text", return_value=None))
         asr = ParakeetTranscriber("v2-int8", lexicon=Lexicon(self.h.folder / "lexicon.txt"))
         self.s = Session(asr=asr, mic=FakeMic(), profile=self.h.profile)
         self.addCleanup(self.s.close)
@@ -158,7 +159,7 @@ class CleanupLevels(TestCase):
         self.assertEqual(self.s.draft.text, "number one")
 
     def test_preview_is_local_bounded_and_matches_actual_dictation(self):
-        expected = {"none": RAW, "light": LIGHT, "medium": MEDIUM}
+        expected = {"none": RAW, "light": LIGHT, "medium": MEDIUM, "smart": MEDIUM}
         self.assertEqual(self.h.call("GET", "/api/refine")[1]["cleanup_examples"], expected)
         self.assertEqual(self.h.call("GET", "/api/dictate")[1]["cleanup_level"], "light")
         preview = "/api/dictate/cleanup/preview"

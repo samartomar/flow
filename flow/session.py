@@ -4331,7 +4331,7 @@ class Session:
             return
         self._recent.append((role, text))
 
-    def _dictation_text(self, text: str, decode: dict | None) -> str:
+    def _dictation_text(self, text: str, decode: dict | None, *, allow_smart: bool = False) -> str:
         """Apply the chosen level only to speech accepted for the dictation draft.
 
         The router always sees the original command grammar. Neither a cleanup
@@ -4339,10 +4339,12 @@ class Session:
         """
         if self.mode == DICTATE:
             return draft_speech(text, decode, self.profile, self.asr,
-                                verbatim=self.dictate_style == "verbatim")
+                                verbatim=self.dictate_style == "verbatim",
+                                allow_smart=allow_smart)
         if self.mode == CONVERSE:
             return draft_speech(text, decode, self.profile, self.asr,
-                                verbatim=False, lists_and_numbers_only=True)
+                                verbatim=False, lists_and_numbers_only=True,
+                                allow_smart=allow_smart)
         return text
 
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
@@ -4354,7 +4356,7 @@ class Session:
         serve, and reading the slot paired the words with the wrong sound.
         """
         if record is not None:
-            output = self._dictation_text(utterance, self._last_decode)
+            output = self._dictation_text(utterance, self._last_decode, allow_smart=True)
             if output != utterance and self._last_decode:
                 self._last_decode["corrected"] = output
             utterance = output

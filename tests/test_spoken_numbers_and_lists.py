@@ -225,6 +225,142 @@ class AllSurfacesIntegrationTest(unittest.TestCase):
                 self._decode(raw, index=idx_offset * 10 + mode_i)
                 self.assertEqual(self.s.draft.text, expected, msg=f"{mode}: {raw!r}")
 
+    def test_smart_cleanup_tier_only_runs_on_final_dictate_and_converse(self):
+        with mock.patch("flow.noca.smart_polish_text", return_value="1. First\n2. Second") as smart:
+            # Never runs on none/light/medium
+            for lvl in ("none", "light", "medium"):
+                self.h.profile.cleanup_level = lvl
+                self.s.mode = DICTATE
+                self.s.dictate_style = "clean"
+                self.s.draft.clear()
+                self._decode("First one and second two", index=300)
+            smart.assert_not_called()
+
+            # cleanup_examples stays 100% offline
+            ex = clean.cleanup_examples("Um, triple seven in order to test.")
+            self.assertIn("smart", ex)
+            self.assertEqual(ex["smart"], "777 to test.")
+            smart.assert_not_called()
+
+            # Partials never trigger smart polish
+            self.h.profile.cleanup_level = "smart"
+            self.s.mode = DICTATE
+            self.s.draft.clear()
+            self._decode("First one and second two", index=301, kind="partial")
+            smart.assert_not_called()
+
+            # Finals DO trigger smart polish in DICTATE and CONVERSE
+            self._decode("First one and second two", index=302, kind="final")
+            self.assertEqual(self.s.draft.text, "1. First\n2. Second")
+            self.assertEqual(smart.call_count, 1)
+
+            self.s.mode = CONVERSE
+            self.s.draft.clear()
+            self._decode("First one and second two", index=303, kind="final")
+            self.assertEqual(self.s.draft.text, "1. First\n2. Second")
+            self.assertEqual(smart.call_count, 2)
+
+            # Verbatim and REFINE never call smart polish
+            self.s.mode = DICTATE
+            self.s.dictate_style = "verbatim"
+            self.s.draft.clear()
+            self._decode("First one and second two", index=304, kind="final")
+            self.s.mode = REFINE
+            self.s.draft.clear()
+            self._decode("First one and second two", index=305, kind="final")
+            self.assertEqual(smart.call_count, 2)
+
+
+class ItnAndSmartPolishUnitTest(unittest.TestCase):
+    def test_indian_numbering_and_four_digit_shorthand_and_multi_and(self):
+        self.assertEqual(clean.format_numbers("Four lakhs, fifty thousand."), "4,50,000.")
+        self.assertEqual(clean.format_numbers("Two lakhs fifty thousand."), "2,50,000.")
+        self.assertEqual(clean.format_numbers("Let's write five lakhs fifty thousand."), "Let's write 5,50,000.")
+        self.assertEqual(clean.format_numbers("One lakh four thousand fifty. Okay."), "1,04,050. Okay.")
+        self.assertEqual(clean.format_numbers("two crores fifty lakhs"), "2,50,00,000")
+        self.assertEqual(clean.format_numbers("Twelve thirty four."), "1234.")
+        self.assertEqual(clean.format_numbers("nineteen ninety-nine"), "1999")
+        self.assertEqual(clean.format_numbers("twelve thirty pm"), "twelve thirty pm")
+        self.assertEqual(clean.format_numbers("Four thousand and two hundred and fifty."), "4,250.")
+        self.assertEqual(clean.format_numbers("One million two hundred"), "1,000,200")
+        self.assertEqual(clean.format_numbers("Four million."), "4,000,000.")
+        self.assertEqual(clean.format_numbers("four oh oh four"), "4004")
+
+    def test_explicit_dot_with_comma_and_anti_hijacking_paragraph(self):
+        self.assertEqual(
+            clean.format_numbered_list("One dot, everything is good."),
+            "1. Everything is good.",
+        )
+        messy = (
+            "One I wanted to ask Two. Is it good? Sure. One dot, everything is good. "
+            "One, two, three, four, five, six. One, two, three, four. "
+            "Twelve thirty four. Fourteen, thirteen. Twelve. Eleven. One one. "
+            "Four hundred and fifty. Four thousand and two hundred and fifty. 42.50."
+        )
+        out = clean.format_numbered_list(clean.format_numbers(messy))
+        self.assertIn("1, 2, 3, 4, 5, 6.", out)
+        self.assertIn("1, 2, 3, 4.", out)
+        self.assertIn("1234.", out)
+        self.assertIn("450.", out)
+        self.assertIn("4,250.", out)
+        self.assertIn("42.50.", out)
+        self.assertIn("1. Everything is good.", out)
+        self.assertNotIn("3. 4, 5, 6.", out)
+        self.assertNotIn("4. Twelve", out)
+
+    def test_smart_polish_model_picker_validation_and_fallback(self):
+        import io
+        import json
+        from flow import noca, noca_codex
+
+        # Never picks codex subprocess
+        prof = SimpleNamespace(noca_endpoint=noca_codex.CODEX_ENDPOINT, noca_model="gpt-5")
+        with (
+            mock.patch.object(noca, "_read_vault_key", return_value=""),
+            mock.patch.object(noca, "discover_models", return_value=[
+                {"id": "codex-default", "base_url": noca_codex.CODEX_ENDPOINT},
+            ]),
+        ):
+            noca._SMART_LOCAL_CACHE["at"] = 0.0
+            self.assertIsNone(noca.pick_smart_cleanup_model(prof))
+
+        # Prefers fast BYOK provider with saved key
+        with mock.patch.object(noca, "_read_vault_key", side_effect=lambda ep: "gk" if "groq.com" in ep else ""):
+            picked = noca.pick_smart_cleanup_model(SimpleNamespace(noca_endpoint="", noca_model=""))
+            self.assertIsNotNone(picked)
+            self.assertEqual(picked[0]["id"], "llama-3.3-70b-versatile")
+            self.assertEqual(picked[1], "gk")
+
+        # Validation guards
+        self.assertEqual(noca._validate_smart_polish("hello world", "```text\nHello world.\n```"), "Hello world.")
+        self.assertIsNone(noca._validate_smart_polish("hello world", ""))
+        self.assertIsNone(noca._validate_smart_polish("hello world", "Here is the formatted text: Hello world."))
+        self.assertIsNone(noca._validate_smart_polish("hello world", "x" * 200))
+
+        # Mocked HTTP success & graceful fallback on error
+        body = json.dumps({"choices": [{"message": {"content": "I added OpenRouter keys; they just say 1, 1, 2, 3."}}]}).encode()
+
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with (
+            mock.patch.object(noca, "pick_smart_cleanup_model", return_value=({"id": "llama-3.3-70b-versatile", "base_url": "https://api.groq.com/openai/v1"}, "gk")),
+            mock.patch("urllib.request.urlopen", return_value=_Resp(body)),
+        ):
+            out = noca.smart_polish_text(
+                "I added open router keys; they just say 1123.",
+                SimpleNamespace(),
+                heard="I added open router keys; they just say one one two three.",
+            )
+            self.assertEqual(out, "I added OpenRouter keys; they just say 1, 1, 2, 3.")
+
+        with (
+            mock.patch.object(noca, "pick_smart_cleanup_model", return_value=({"id": "llama-3.3-70b-versatile", "base_url": "https://api.groq.com/openai/v1"}, "gk")),
+            mock.patch("urllib.request.urlopen", side_effect=TimeoutError("slow")),
+        ):
+            self.assertIsNone(noca.smart_polish_text("Hello world", SimpleNamespace()))
+
 
 if __name__ == "__main__":
     unittest.main()

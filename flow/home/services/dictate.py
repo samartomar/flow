@@ -90,7 +90,7 @@ class DictateService:
     def dictate_cleanup(self, body: dict) -> dict:
         level = body.get("level")
         if level not in clean.CLEANUP_LEVELS:
-            raise ApiError("Choose None, Light or Medium.")
+            raise ApiError("Choose None, Light, Medium or Smart.")
         profile = self.api.profile
         if profile is None:
             raise ApiError("A profile is needed to save this setting.")

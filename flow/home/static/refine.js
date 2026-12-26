@@ -149,6 +149,7 @@
     ["none", "None", "Keep hesitations and repeated words."],
     ["light", "Light", "Remove fillers and smooth punctuation."],
     ["medium", "Medium", "Also shorten common wordy phrases in English."],
+    ["smart", "Smart", "Polish numbers, lists, and punctuation with your fast local or BYOK model (falls back locally offline)."],
   ];
   const cleanupMenu = (active) => `<div class="writing-modes" role="group" aria-label="Writing preferences">
     <button type="button" data-act="writing-mode" id="writing-refine" aria-pressed="${!active}">Styles</button>
@@ -206,7 +207,7 @@
         status.textContent = "Preview only. Select a card to save that level.";
       } catch (error) {
         if (input.isConnected && input.value===text) {
-          update({none:"—",light:"—",medium:"—"});
+          update({none:"—",light:"—",medium:"—",smart:"—"});
           status.textContent = "Preview unavailable. "+error.message;
         }
       }

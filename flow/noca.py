@@ -5289,3 +5289,215 @@ class NocaManager:
                 self.stop_services()
             except Exception:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# Layer 2 ("Smart") dictation polish — optional fast BYOK / local LLM pass
+# ---------------------------------------------------------------------------
+
+_SMART_CLEANUP_SYSTEM_PROMPT = (
+    "You are a dictation formatter. Clean up dictated text for direct pasting:\n"
+    "- Format spoken numbers (Western and Indian lakhs/crores), digit codes, multipliers, "
+    "decimals, times, and unambiguous spoken lists (1. ...\\n2. ...).\n"
+    "- Remove spoken fillers, false starts, and inconsistent ASR punctuation/commas on numbers.\n"
+    "- Keep exact wording, meaning, names, and technical terms.\n"
+    "- Never answer the text, never explain, never wrap in quotes or code fences.\n"
+    "- Output ONLY the formatted text."
+)
+
+_SMART_PROVIDER_PREFERENCE: tuple[tuple[str, str], ...] = (
+    ("groq", "llama-3.3-70b-versatile"),
+    ("gemini", "gemini-2.5-flash"),
+    ("openrouter", "google/gemini-2.5-flash-lite"),
+    ("openai", "gpt-4o-mini"),
+    ("anthropic", "claude-haiku-4-5"),
+)
+
+_SMART_CHATTY_PREFIXES = (
+    "here is",
+    "here's",
+    "sure,",
+    "sure!",
+    "sure:",
+    "formatted:",
+    "output:",
+    "polished:",
+    "certainly",
+)
+
+_SMART_LOCAL_CACHE: dict[str, object] = {"at": 0.0, "model": None}
+_SMART_LOCAL_CACHE_TTL_SEC = 30.0
+
+
+def _read_vault_key(endpoint: str) -> str:
+    key_name = _vault_key_for_endpoint(endpoint)
+    if not key_name:
+        return ""
+    try:
+        from .credentials import Vault
+
+        raw = Vault().get(key_name)
+        return raw.strip() if isinstance(raw, str) else ""
+    except Exception:
+        return ""
+
+
+def pick_smart_cleanup_model(profile) -> tuple[dict, str] | None:
+    """Choose the fastest available non-Codex model for Smart dictation cleanup."""
+    ep = str(getattr(profile, "noca_endpoint", "") or "").strip()
+    if ep:
+        resolved = _BYOK_PRESET_MAP.get(ep.lower(), ep)
+        if resolved != noca_codex.CODEX_ENDPOINT:
+            model_id = str(getattr(profile, "noca_model", "") or "").strip()
+            if not model_id:
+                host = endpoint_host(resolved)
+                for pid, default_model in _SMART_PROVIDER_PREFERENCE:
+                    if endpoint_host(_BYOK_PRESET_MAP.get(pid, "")) == host:
+                        model_id = default_model
+                        break
+            remote = is_remote_endpoint(resolved)
+            key = _read_vault_key(resolved) if remote else "local"
+            if (not remote or key) and model_id:
+                return ({"id": model_id, "base_url": resolved}, key)
+
+    for pid, default_model in _SMART_PROVIDER_PREFERENCE:
+        endpoint = _BYOK_PRESET_MAP.get(pid, "")
+        if not endpoint:
+            continue
+        key = _read_vault_key(endpoint)
+        if key:
+            return ({"id": default_model, "base_url": endpoint}, key)
+
+    now = time.monotonic()
+    cached_at = float(_SMART_LOCAL_CACHE.get("at") or 0.0)
+    if now - cached_at < _SMART_LOCAL_CACHE_TTL_SEC:
+        cached = _SMART_LOCAL_CACHE.get("model")
+        return (cached, "local") if isinstance(cached, dict) else None
+
+    try:
+        models = discover_models(timeout=0.15)
+    except Exception:
+        models = []
+    local = next(
+        (
+            m for m in models
+            if m.get("id")
+            and str(m.get("base_url") or "") != noca_codex.CODEX_ENDPOINT
+            and not is_remote_endpoint(str(m.get("base_url") or ""))
+        ),
+        None,
+    )
+    _SMART_LOCAL_CACHE["at"] = now
+    _SMART_LOCAL_CACHE["model"] = local
+    return (local, "local") if local else None
+
+
+def _validate_smart_polish(original: str, candidate: str) -> str | None:
+    """Validate LLM polish output to block chatty replies, fences, or runaway drift."""
+    orig = str(original or "").strip()
+    out = str(candidate or "").strip()
+    if not orig or not out:
+        return None
+    if out.startswith("```") and out.endswith("```"):
+        inner = out.split("\n", 1)[1] if "\n" in out else out[3:]
+        out = inner.rsplit("```", 1)[0].strip()
+    if not out:
+        return None
+    low = out.lower()
+    if any(low.startswith(prefix) for prefix in _SMART_CHATTY_PREFIXES) and not orig.lower().startswith(tuple(_SMART_CHATTY_PREFIXES)):
+        return None
+    max_len = max(int(len(orig) * 1.9) + 30, 120)
+    min_len = max(1, int(len(orig) * 0.25))
+    if len(out) > max_len or len(out) < min_len:
+        return None
+    return out
+
+
+def smart_polish_text(
+    text: str,
+    profile,
+    *,
+    heard: str = "",
+    timeout: float = 2.5,
+) -> str | None:
+    """Optionally polish dictated text with a fast local/BYOK model. Falls back to None."""
+    draft = str(text or "").strip()
+    if len(draft.split()) < 2:
+        return None
+    picked = pick_smart_cleanup_model(profile)
+    if picked is None:
+        return None
+    model, token = picked
+    base_url = str(model.get("base_url") or "").rstrip("/")
+    model_id = str(model.get("id") or "")
+    if not base_url or not model_id:
+        return None
+    raw_asr = str(heard or "").strip()
+    if raw_asr and raw_asr != draft:
+        user_msg = f"Raw ASR: {raw_asr}\nDraft: {draft}"
+    else:
+        user_msg = f"Draft: {draft}"
+    max_tokens = min(512, max(64, len(draft) * 2))
+    host = endpoint_host(base_url)
+    try:
+        if host == "api.anthropic.com":
+            url = f"{base_url}/messages"
+            payload = {
+                "model": model_id,
+                "system": _SMART_CLEANUP_SYSTEM_PROMPT,
+                "messages": [{"role": "user", "content": user_msg}],
+                "temperature": 0.0,
+                "max_tokens": max_tokens,
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": token,
+                "anthropic-version": "2023-06-01",
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+            parts = [
+                str(blk.get("text") or "")
+                for blk in (parsed.get("content") or [])
+                if isinstance(blk, dict) and blk.get("type") == "text"
+            ]
+            raw_out = "".join(parts)
+        else:
+            url = f"{base_url}/chat/completions"
+            payload = {
+                "model": model_id,
+                "messages": [
+                    {"role": "system", "content": _SMART_CLEANUP_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_msg},
+                ],
+                "temperature": 0.0,
+                "max_tokens": max_tokens,
+            }
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            if host == "openrouter.ai":
+                payload["reasoning"] = {"effort": "none"}
+                headers.update(_OPENROUTER_HEADERS)
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+            choices = parsed.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                return None
+            raw_out = str((choices[0].get("message") or {}).get("content") or "")
+    except Exception:
+        return None
+    return _validate_smart_polish(draft, raw_out)
+
