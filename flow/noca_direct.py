@@ -1,0 +1,1021 @@
+"""Pure-stdlib direct vision desktop-control loop for NOCA (Opensky-style fast lane).
+
+Zero new dependencies and zero `urllib` / `http.client` / `socket` imports — all
+HTTP, screenshot, controller action, and LLM calls are injected from `flow.noca`.
+
+Key techniques:
+- 1 normalized `[0..1000, 0..1000]` screenshot -> up to 8 batched actions per round
+- `split_up_to_next_look` stops right before a second click that depends on fresh pixels
+- Rolling 4-turn visual conversation history for seamless multi-turn follow-ups
+- Cursor borrow & restore, top-bar auto-ducking, macOS `sips` JPEG compression & `copy_region`
+- Privacy Shield gate before every screenshot and 3-tier approval (`auto` | `sensitive` | `always`)
+- In-process mid-flight steering (`steer`), pause (`pause`), and instant stop (`stop`)
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Callable
+
+from . import grounding
+
+MAX_ACTIONS_PER_ROUND = 8
+MAX_ROUNDS_PER_TASK = 14
+MAX_HISTORY_TURNS = 4
+HISTORY_TTL_SEC = 300.0
+TOP_BAR_DUCK_Y = 140.0
+TOP_BAR_DUCK_WAIT_SEC = 0.035
+
+ALLOWED_DIRECT_ACTIONS = frozenset({
+    "click",
+    "double_click",
+    "right_click",
+    "move_pointer",
+    "drag",
+    "type_text",
+    "key_press",
+    "hotkey",
+    "scroll",
+    "wait",
+    "open_app",
+    "open_url",
+    "copy_region",
+    "zoom_click",
+})
+_POINTER_ACTIONS = frozenset({"click", "double_click", "right_click", "drag", "zoom_click"})
+_STATE_CHANGING_KEYS = frozenset({"return", "enter", "escape", "esc"})
+_SENSITIVE_ACTION_TEXT_RE = re.compile(
+    r"\b(?:send|pay|payment|checkout|purchase|buy|order|delete|remove|trash|erase|wipe|"
+    r"format|overwrite|submit|publish|post|transfer|wire|wallpaper|set as wallpaper|"
+    r"sign\s+out|log\s+out|sudo|chmod|chown|password|credential|secret|token|rm\s+-)\b",
+    re.I,
+)
+_SAFE_URL_RE = re.compile(r"^https?://[^\s\x00-\x1f]+$", re.I)
+
+DIRECT_SYSTEM_PROMPT = """You are Flow's fast desktop-control agent. You see one screenshot of the user's Mac screen and control it directly using normalized coordinates from 0 to 1000 (origin 0,0 is top-left; 1000,1000 is bottom-right).
+
+Return STRICT JSON ONLY (no markdown prose outside JSON):
+{
+  "thought": "brief reasoning",
+  "actions": [ ... up to 8 actions ... ],
+  "done": false,
+  "reply": "",
+  "needs_confirm": false,
+  "confirm_reason": "",
+  "fallback_to_noca": false
+}
+
+Allowed actions:
+- {"action": "click", "x": 500, "y": 500, "label": "search box"}
+- {"action": "double_click", "x": 500, "y": 500, "label": "file"}
+- {"action": "right_click", "x": 500, "y": 500, "label": "item"}
+- {"action": "move_pointer", "x": 500, "y": 500}
+- {"action": "drag", "x1": 200, "y1": 300, "x2": 500, "y2": 300, "label": "move box"}
+- {"action": "type_text", "text": "hello"}
+- {"action": "key_press", "key": "return"}   (keys: return, tab, escape, space, backspace, left, right, up, down)
+- {"action": "hotkey", "keys": ["command", "l"]}
+- {"action": "scroll", "direction": "down", "amount": 5, "x": 500, "y": 500}
+- {"action": "wait", "ms": 400}
+- {"action": "open_app", "app": "Google Chrome"}
+- {"action": "open_url", "url": "https://example.com", "browser": "Google Chrome"}
+- {"action": "copy_region", "x1": 100, "y1": 150, "x2": 600, "y2": 650, "label": "game board"}
+- {"action": "zoom_click", "x": 500, "y": 500, "label": "small icon"}
+
+Rules:
+1. Batch safe sequential actions in one turn (for example: click a search input, type_text, key_press "return"; or multiple arrow keys in a row).
+2. Never guess coordinates after a page load, navigation, or menu open — wait for the next screenshot.
+3. Set "needs_confirm": true and explain in "confirm_reason" before irreversible/sensitive actions (sending messages/emails, paying/checkout, deleting files, publishing, changing system wallpaper/settings, logging out).
+4. Set "done": true with a concise, factual 1-2 sentence "reply" as soon as the user's request is finished (e.g., prices, review counts, cart contents, or what was done). Include exact values visible on screen.
+5. Set "fallback_to_noca": true (with empty actions) ONLY if the task strictly requires terminal commands, local scripting, or deep multi-page headless research.
+"""
+
+
+def _strip_json_object(raw_reply: str) -> dict | None:
+    text = str(raw_reply or "").strip()
+    if not text:
+        return None
+    if "```" in text:
+        for chunk in text.split("```"):
+            s = chunk.strip()
+            if s.lower().startswith("json"):
+                s = s[4:].strip()
+            if s.startswith("{"):
+                text = s
+                break
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        obj = json.loads(text[start : end + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _clamp_norm(val: object, default: float = 500.0) -> float:
+    try:
+        f = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, min(1000.0, f))
+
+
+def _sanitize_action(item: object) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("action") or "").strip().lower()
+    if name not in ALLOWED_DIRECT_ACTIONS:
+        return None
+    label = str(item.get("label") or "").strip()[:48]
+    if name in ("click", "double_click", "right_click", "move_pointer", "zoom_click"):
+        out: dict = {
+            "action": name,
+            "x": round(_clamp_norm(item.get("x")), 1),
+            "y": round(_clamp_norm(item.get("y")), 1),
+        }
+        if label:
+            out["label"] = label
+        return out
+    if name in ("drag", "copy_region"):
+        out = {
+            "action": name,
+            "x1": round(_clamp_norm(item.get("x1")), 1),
+            "y1": round(_clamp_norm(item.get("y1")), 1),
+            "x2": round(_clamp_norm(item.get("x2")), 1),
+            "y2": round(_clamp_norm(item.get("y2")), 1),
+        }
+        if label:
+            out["label"] = label
+        return out
+    if name == "type_text":
+        text = str(item.get("text") or "")
+        if not text:
+            return None
+        return {"action": "type_text", "text": text[:2000]}
+    if name == "key_press":
+        key = str(item.get("key") or "").strip().lower()
+        if not key or len(key) > 32:
+            return None
+        return {"action": "key_press", "key": key}
+    if name == "hotkey":
+        raw_keys = item.get("keys")
+        if not isinstance(raw_keys, list) or not (1 <= len(raw_keys) <= 5):
+            return None
+        keys = [str(k).strip().lower() for k in raw_keys if str(k).strip()]
+        if not keys:
+            return None
+        return {"action": "hotkey", "keys": keys}
+    if name == "scroll":
+        direction = str(item.get("direction") or "down").strip().lower()
+        if direction not in ("up", "down", "left", "right"):
+            direction = "down"
+        try:
+            amount = max(1, min(25, int(item.get("amount") or 5)))
+        except (TypeError, ValueError):
+            amount = 5
+        return {
+            "action": "scroll",
+            "direction": direction,
+            "amount": amount,
+            "x": round(_clamp_norm(item.get("x", 500.0)), 1),
+            "y": round(_clamp_norm(item.get("y", 500.0)), 1),
+        }
+    if name == "wait":
+        try:
+            ms = max(50, min(5000, int(item.get("ms") or 300)))
+        except (TypeError, ValueError):
+            ms = 300
+        return {"action": "wait", "ms": ms}
+    if name == "open_app":
+        app = str(item.get("app") or "").strip()[:80]
+        if not app or app.startswith("-"):
+            return None
+        return {"action": "open_app", "app": app}
+    if name == "open_url":
+        url = str(item.get("url") or "").strip()[:500]
+        if not url or not _SAFE_URL_RE.match(url):
+            return None
+        browser = str(item.get("browser") or "Google Chrome").strip()[:60]
+        if browser.startswith("-"):
+            browser = "Google Chrome"
+        return {"action": "open_url", "url": url, "browser": browser}
+    return None
+
+
+def parse_direct_response(raw_reply: str) -> dict | None:
+    """Validate a direct vision round JSON response."""
+    obj = _strip_json_object(raw_reply)
+    if obj is None:
+        return None
+    raw_actions = obj.get("actions")
+    actions: list[dict] = []
+    if isinstance(raw_actions, list):
+        for item in raw_actions:
+            clean = _sanitize_action(item)
+            if clean is not None:
+                actions.append(clean)
+            if len(actions) >= MAX_ACTIONS_PER_ROUND:
+                break
+    thought = str(obj.get("thought") or "").strip()[:300]
+    reply = str(obj.get("reply") or "").strip()[:500]
+    done = bool(obj.get("done", False))
+    needs_confirm = bool(obj.get("needs_confirm", False))
+    confirm_reason = str(obj.get("confirm_reason") or "").strip()[:220]
+    fallback_to_noca = bool(obj.get("fallback_to_noca", False))
+    return {
+        "thought": thought,
+        "actions": actions,
+        "done": done,
+        "reply": reply,
+        "needs_confirm": needs_confirm,
+        "confirm_reason": confirm_reason,
+        "fallback_to_noca": fallback_to_noca,
+    }
+
+
+def split_up_to_next_look(actions: list[dict]) -> list[dict]:
+    """Return the safe action prefix to execute before taking a fresh screenshot.
+
+    Allows:
+    - `click` followed by `type_text` / `key_press` / `hotkey` / `wait` (1-turn search/form submit)
+    - Sequences of `key_press`, `hotkey`, `scroll`, `type_text`, `wait` (e.g. batched arrow moves)
+    Stops:
+    - Immediately after `open_app`, `open_url`, `copy_region`, or `zoom_click`
+    - Right before a second pointer action once a prior click or state-changing action ran
+    """
+    if not actions:
+        return []
+    out: list[dict] = []
+    saw_pointer = False
+    saw_state_change = False
+    for act in actions[:MAX_ACTIONS_PER_ROUND]:
+        name = str(act.get("action") or "").lower()
+        is_pointer = name in _POINTER_ACTIONS
+        if is_pointer and (saw_pointer or saw_state_change):
+            break
+        out.append(act)
+        if name in ("open_app", "open_url", "copy_region", "zoom_click"):
+            break
+        if is_pointer:
+            saw_pointer = True
+        elif name == "key_press" and str(act.get("key") or "").lower() in _STATE_CHANGING_KEYS:
+            saw_state_change = True
+        elif name == "hotkey":
+            saw_state_change = True
+    return out
+
+
+def map_norm_to_desktop(nx: float, ny: float, geometry: dict | None) -> tuple[float, float]:
+    """Map normalized `[0..1000, 0..1000]` coordinates to desktop pixels."""
+    cx = _clamp_norm(nx)
+    cy = _clamp_norm(ny)
+    if isinstance(geometry, dict):
+        bounds = geometry.get("capture_bounds_desktop_px")
+        if isinstance(bounds, dict):
+            try:
+                bx = float(bounds.get("x", 0.0))
+                by = float(bounds.get("y", 0.0))
+                bw = float(bounds["width"])
+                bh = float(bounds["height"])
+                if bw > 0 and bh > 0:
+                    return round(bx + (cx / 1000.0) * bw, 1), round(by + (cy / 1000.0) * bh, 1)
+            except (KeyError, TypeError, ValueError):
+                pass
+        img_w = geometry.get("image_width_px")
+        img_h = geometry.get("image_height_px")
+        scale = geometry.get("display_scale")
+        origin = geometry.get("capture_origin_desktop_px") or {}
+        if (
+            isinstance(img_w, (int, float))
+            and isinstance(img_h, (int, float))
+            and isinstance(scale, (int, float))
+            and img_w > 0
+            and img_h > 0
+            and scale > 0
+        ):
+            ox = float(origin.get("x", 0.0)) if isinstance(origin, dict) else 0.0
+            oy = float(origin.get("y", 0.0)) if isinstance(origin, dict) else 0.0
+            bw = float(img_w) / float(scale)
+            bh = float(img_h) / float(scale)
+            return round(ox + (cx / 1000.0) * bw, 1), round(oy + (cy / 1000.0) * bh, 1)
+    return round(cx, 1), round(cy, 1)
+
+
+def compress_screenshot_b64(
+    raw_b64: str,
+    media_type: str = "image/png",
+    *,
+    max_edge: int = 1280,
+    quality: int = 78,
+) -> tuple[str, str]:
+    """Shrink and JPEG-compress a screenshot via macOS `sips` for faster VLM round-trips."""
+    if not raw_b64 or sys.platform != "darwin" or not Path("/usr/bin/sips").is_file():
+        return raw_b64, media_type
+    try:
+        raw_bytes = base64.b64decode(raw_b64)
+    except (ValueError, TypeError):
+        return raw_b64, media_type
+    ext = ".png" if "png" in media_type.lower() else ".jpg"
+    try:
+        with tempfile.TemporaryDirectory(prefix="flow-shot-") as tmp:
+            src = Path(tmp) / f"in{ext}"
+            dst = Path(tmp) / "out.jpg"
+            src.write_bytes(raw_bytes)
+            proc = subprocess.run(
+                [
+                    "/usr/bin/sips",
+                    "-Z", str(max(320, int(max_edge))),
+                    "-s", "format", "jpeg",
+                    "-s", "formatOptions", str(max(40, min(95, int(quality)))),
+                    str(src),
+                    "--out", str(dst),
+                ],
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
+            if proc.returncode == 0 and dst.is_file():
+                out_bytes = dst.read_bytes()
+                if out_bytes and len(out_bytes) < len(raw_bytes):
+                    return base64.b64encode(out_bytes).decode("ascii"), "image/jpeg"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return raw_b64, media_type
+
+
+def copy_region_to_clipboard(
+    raw_png_bytes: bytes,
+    img_w: int,
+    img_h: int,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+) -> bool:
+    """Crop a normalized `[0..1000]` screen region via `sips` and place PNG bytes on clipboard."""
+    if sys.platform != "darwin" or not raw_png_bytes or img_w <= 0 or img_h <= 0:
+        return False
+    left_n, right_n = sorted((_clamp_norm(x1, 0.0), _clamp_norm(x2, 1000.0)))
+    top_n, bottom_n = sorted((_clamp_norm(y1, 0.0), _clamp_norm(y2, 1000.0)))
+    px = max(0, min(img_w - 1, round((left_n / 1000.0) * img_w)))
+    py = max(0, min(img_h - 1, round((top_n / 1000.0) * img_h)))
+    pw = max(1, min(img_w - px, round(((right_n - left_n) / 1000.0) * img_w)))
+    ph = max(1, min(img_h - py, round(((bottom_n - top_n) / 1000.0) * img_h)))
+    try:
+        with tempfile.TemporaryDirectory(prefix="flow-crop-") as tmp:
+            src = Path(tmp) / "src.png"
+            dst = Path(tmp) / "crop.png"
+            src.write_bytes(raw_png_bytes)
+            # `sips` takes --cropOffset <offsetY> <offsetX> and --cropToHeightWidth <height> <width>.
+            proc = subprocess.run(
+                [
+                    "/usr/bin/sips",
+                    "--cropOffset", str(py), str(px),
+                    "--cropToHeightWidth", str(ph), str(pw),
+                    str(src),
+                    "--out", str(dst),
+                ],
+                capture_output=True,
+                timeout=4.0,
+                check=False,
+            )
+            if proc.returncode != 0 or not dst.is_file():
+                return False
+            escaped = str(dst).replace("\\", "\\\\").replace('"', '\\"')
+            clip = subprocess.run(
+                [
+                    "/usr/bin/osascript",
+                    "-e",
+                    f'set the clipboard to (read (POSIX file "{escaped}") as «class PNGf»)',
+                ],
+                capture_output=True,
+                timeout=4.0,
+                check=False,
+            )
+            return clip.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def is_direct_batch_sensitive(actions: list[dict], *, confirm_reason: str = "") -> bool:
+    """Return True when a direct vision batch should pause for approval in `sensitive` mode."""
+    hay_parts = [confirm_reason]
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        hay_parts.append(str(act.get("label") or ""))
+        hay_parts.append(str(act.get("text") or ""))
+        hay_parts.append(str(act.get("url") or ""))
+        hay_parts.append(str(act.get("app") or ""))
+    hay = " ".join(p for p in hay_parts if p).strip()
+    return bool(hay and _SENSITIVE_ACTION_TEXT_RE.search(hay))
+
+
+def summarize_batch(actions: list[dict]) -> str:
+    """Build a short human-readable summary of a direct action batch."""
+    if not actions:
+        return "Thinking…"
+    parts: list[str] = []
+    for act in actions[:4]:
+        name = str(act.get("action") or "")
+        label = str(act.get("label") or "").strip()
+        if name in ("click", "double_click", "right_click", "zoom_click"):
+            verb = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click", "zoom_click": "Click"}.get(name, name)
+            parts.append(f'{verb} "{label}"' if label else verb)
+        elif name == "type_text":
+            txt = str(act.get("text") or "")[:20]
+            parts.append(f'Type "{txt}"')
+        elif name == "key_press":
+            parts.append(f'Key "{act.get("key")}"')
+        elif name == "hotkey":
+            parts.append("+".join(act.get("keys") or []))
+        elif name == "scroll":
+            parts.append(f"Scroll {act.get('direction') or 'down'}")
+        elif name == "drag":
+            parts.append(f'Drag "{label}"' if label else "Drag")
+        elif name == "open_app":
+            parts.append(f"Open {act.get('app')}")
+        elif name == "open_url":
+            parts.append(f"Open {act.get('url', '')[:28]}")
+        elif name == "copy_region":
+            parts.append(f'Copy region "{label}"' if label else "Copy region")
+        elif name == "wait":
+            parts.append("Wait")
+    more = f" +{len(actions) - 4}" if len(actions) > 4 else ""
+    return " · ".join(parts) + more
+
+
+@dataclass
+class _HistoryEntry:
+    query: str
+    actions_summary: str
+    reply: str
+    ts: float = field(default_factory=time.monotonic)
+
+
+class DirectVisionHistory:
+    """Rolling 4-turn conversation memory for continuous multi-turn desktop tasks."""
+
+    def __init__(self, *, max_turns: int = MAX_HISTORY_TURNS, ttl_sec: float = HISTORY_TTL_SEC) -> None:
+        self._max_turns = max(1, int(max_turns))
+        self._ttl_sec = max(10.0, float(ttl_sec))
+        self._lock = threading.Lock()
+        self._entries: list[_HistoryEntry] = []
+
+    def add(self, query: str, actions_summary: str, reply: str) -> None:
+        q = str(query or "").strip()
+        r = str(reply or "").strip()
+        if not q:
+            return
+        with self._lock:
+            self._prune_locked()
+            self._entries.append(_HistoryEntry(query=q, actions_summary=actions_summary[:220], reply=r[:320]))
+            if len(self._entries) > self._max_turns:
+                self._entries = self._entries[-self._max_turns :]
+
+    def format_context(self) -> str:
+        with self._lock:
+            self._prune_locked()
+            if not self._entries:
+                return ""
+            lines = ["Recent completed turns in this desktop session:"]
+            for i, e in enumerate(self._entries, 1):
+                act = f" [did: {e.actions_summary}]" if e.actions_summary else ""
+                rep = f" -> {e.reply}" if e.reply else ""
+                lines.append(f"{i}. User: {e.query}{act}{rep}")
+            return "\n".join(lines)
+
+    def snapshot(self) -> list[dict]:
+        with self._lock:
+            self._prune_locked()
+            return [
+                {"query": e.query, "actions_summary": e.actions_summary, "reply": e.reply}
+                for e in self._entries
+            ]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def _prune_locked(self) -> None:
+        now = time.monotonic()
+        self._entries = [e for e in self._entries if (now - e.ts) <= self._ttl_sec]
+
+
+def _translate_to_controller_action(
+    act: dict,
+    geometry: dict | None,
+) -> tuple[dict | None, dict | None]:
+    """Translate one direct action to `(controller_action, overlay_cue)`."""
+    name = str(act.get("action") or "")
+    label = str(act.get("label") or "").strip()
+    if name in ("click", "double_click", "right_click", "move_pointer"):
+        dx, dy = map_norm_to_desktop(act["x"], act["y"], geometry)
+        pt = {"space": "desktop_px", "x": dx, "y": dy}
+        if name == "move_pointer":
+            return {"action": "move_pointer", "target": {"point": pt}}, {
+                "kind": "move",
+                "x": dx,
+                "y": dy,
+                "rect": None,
+                "label": label,
+            }
+        ctrl: dict = {"action": "click", "target": {"point": pt}}
+        if name == "double_click":
+            ctrl["count"] = 2
+        elif name == "right_click":
+            ctrl["button"] = "right"
+        cue_label = label or ("Double-click" if name == "double_click" else ("Right-click" if name == "right_click" else "Click"))
+        return ctrl, {"kind": name, "x": dx, "y": dy, "rect": None, "label": cue_label}
+    if name == "drag":
+        sx, sy = map_norm_to_desktop(act["x1"], act["y1"], geometry)
+        ex, ey = map_norm_to_desktop(act["x2"], act["y2"], geometry)
+        return {
+            "action": "drag",
+            "target": {"point": {"space": "desktop_px", "x": sx, "y": sy}},
+            "to": {"point": {"space": "desktop_px", "x": ex, "y": ey}},
+        }, {
+            "kind": "drag",
+            "x": ex,
+            "y": ey,
+            "rect": [min(sx, ex), min(sy, ey), max(12.0, abs(ex - sx)), max(12.0, abs(ey - sy))],
+            "label": label or "Drag",
+        }
+    if name == "type_text":
+        return {"action": "type_text", "target": {"focused": True}, "text": act["text"]}, None
+    if name == "key_press":
+        return {"action": "key_press", "target": {"focused": True}, "key": act["key"]}, None
+    if name == "hotkey":
+        return {"action": "hotkey", "target": {"focused": True}, "keys": act["keys"]}, None
+    if name == "scroll":
+        dx, dy = map_norm_to_desktop(act.get("x", 500.0), act.get("y", 500.0), geometry)
+        return {
+            "action": "scroll",
+            "target": {"point": {"space": "desktop_px", "x": dx, "y": dy}},
+            "direction": act["direction"],
+            "amount": int(act["amount"]),
+        }, {"kind": "scroll", "x": dx, "y": dy, "rect": None, "label": f"Scroll {act['direction']}"}
+    return None, None
+
+
+def _batch_touches_top_bar(actions: list[dict], geometry: dict | None) -> bool:
+    for act in actions:
+        name = str(act.get("action") or "")
+        if name in ("click", "double_click", "right_click", "zoom_click"):
+            _dx, dy = map_norm_to_desktop(act["x"], act["y"], geometry)
+            if dy < TOP_BAR_DUCK_Y:
+                return True
+        elif name == "drag":
+            _dx1, dy1 = map_norm_to_desktop(act["x1"], act["y1"], geometry)
+            _dx2, dy2 = map_norm_to_desktop(act["x2"], act["y2"], geometry)
+            if min(dy1, dy2) < TOP_BAR_DUCK_Y:
+                return True
+    return False
+
+
+def _extract_cursor_pos(state: dict) -> tuple[float, float] | None:
+    cur = state.get("cursor")
+    if not isinstance(cur, dict):
+        return None
+    for xk, yk in (("x", "y"), ("desktop_x", "desktop_y")):
+        if isinstance(cur.get(xk), (int, float)) and isinstance(cur.get(yk), (int, float)):
+            return float(cur[xk]), float(cur[yk])
+    pos = cur.get("position") or cur.get("point")
+    if isinstance(pos, dict) and isinstance(pos.get("x"), (int, float)) and isinstance(pos.get("y"), (int, float)):
+        return float(pos["x"]), float(pos["y"])
+    return None
+
+
+class DirectVisionRunner:
+    """In-process Opensky-style screenshot -> batched actions loop with live steering & approvals."""
+
+    def __init__(
+        self,
+        *,
+        computer_fn: Callable[..., dict],
+        llm_fn: Callable[[list[dict]], str],
+        history: DirectVisionHistory | None = None,
+        approval_mode: str = "sensitive",
+        locked_root_id: str = "",
+        max_rounds: int = MAX_ROUNDS_PER_TASK,
+        privacy_check_fn: Callable[[], str | None] | None = None,
+        on_progress: Callable[[str, str, int, list[dict]], None] | None = None,
+        on_overlay: Callable[[dict], None] | None = None,
+        on_duck: Callable[[bool], None] | None = None,
+        on_approval_request: Callable[[dict], None] | None = None,
+        open_app_fn: Callable[[str], bool] | None = None,
+        open_url_fn: Callable[[str, str], bool] | None = None,
+        copy_region_fn: Callable[[bytes, int, int, float, float, float, float], bool] | None = None,
+        zoom_refine_fn: Callable[[str, bytes, int, int, float, float], tuple[float, float] | None] | None = None,
+        compress_fn: Callable[[str, str], tuple[str, str]] | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._computer_fn = computer_fn
+        self._llm_fn = llm_fn
+        self._history = history if history is not None else DirectVisionHistory()
+        self.approval_mode = approval_mode if approval_mode in ("sensitive", "always", "auto") else "sensitive"
+        self._locked_root_id = locked_root_id
+        self._max_rounds = max(1, int(max_rounds))
+        self._privacy_check_fn = privacy_check_fn
+        self._on_progress = on_progress
+        self._on_overlay = on_overlay
+        self._on_duck = on_duck
+        self._on_approval_request = on_approval_request
+        self._open_app_fn = open_app_fn or self._default_open_app
+        self._open_url_fn = open_url_fn or self._default_open_url
+        self._copy_region_fn = copy_region_fn or copy_region_to_clipboard
+        self._zoom_refine_fn = zoom_refine_fn
+        self._compress_fn = compress_fn or compress_screenshot_b64
+        self._sleep = sleep_fn
+
+        self._stop_event = threading.Event()
+        self._pause_event = threading.Event()
+        self._decision_event = threading.Event()
+        self._decision_lock = threading.Lock()
+        self._decision_value: tuple[str, str] = ("", "")
+        self._steer_queue: queue.Queue[str] = queue.Queue()
+
+    @staticmethod
+    def _default_open_app(app: str) -> bool:
+        if sys.platform != "darwin":
+            return False
+        proc = subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, timeout=10, check=False)
+        return proc.returncode == 0
+
+    @staticmethod
+    def _default_open_url(url: str, browser: str) -> bool:
+        if sys.platform != "darwin":
+            return False
+        proc = subprocess.run(["/usr/bin/open", "-a", browser, url], capture_output=True, timeout=10, check=False)
+        return proc.returncode == 0
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._decision_event.set()
+
+    def pause(self) -> None:
+        self._pause_event.set()
+        self._decision_event.set()
+
+    def steer(self, message: str) -> None:
+        msg = str(message or "").strip()
+        if msg:
+            self._steer_queue.put(msg)
+            self._decision_event.set()
+
+    def submit_decision(self, decision: str, text: str = "") -> None:
+        with self._decision_lock:
+            self._decision_value = (str(decision or "").strip().lower(), str(text or "").strip())
+            if decision == "approve_all":
+                self.approval_mode = "auto"
+        self._decision_event.set()
+
+    def _emit_progress(self, step_label: str, action_label: str, used: int, steps: list[dict]) -> None:
+        if callable(self._on_progress):
+            try:
+                self._on_progress(step_label, action_label, used, steps)
+            except Exception:
+                pass
+
+    def _emit_overlay(self, cue: dict) -> None:
+        if callable(self._on_overlay):
+            try:
+                self._on_overlay(cue)
+            except Exception:
+                pass
+
+    def _duck(self, hidden: bool) -> None:
+        if callable(self._on_duck):
+            try:
+                self._on_duck(hidden)
+            except Exception:
+                pass
+
+    def _wait_for_approval(self, title: str, detail: str, req_id: str) -> tuple[str, str]:
+        self._decision_event.clear()
+        with self._decision_lock:
+            self._decision_value = ("", "")
+        if callable(self._on_approval_request):
+            try:
+                self._on_approval_request({
+                    "id": req_id,
+                    "kind": "approval",
+                    "title": title,
+                    "detail": detail,
+                    "question": detail,
+                    "approvals": [{"tool": "computer", "summary": detail}],
+                })
+            except Exception:
+                pass
+        self._decision_event.wait(timeout=300.0)
+        if self._stop_event.is_set():
+            return "stop", ""
+        if self._pause_event.is_set():
+            return "pause", ""
+        try:
+            steered = self._steer_queue.get_nowait()
+            return "steer", steered
+        except queue.Empty:
+            pass
+        with self._decision_lock:
+            return self._decision_value
+
+    def run(self, query: str) -> dict:
+        active_query = str(query or "").strip()
+        history_text = self._history.format_context()
+        ledger: list[str] = []
+        steps: list[dict] = []
+        used_rounds = 0
+
+        for round_idx in range(self._max_rounds):
+            if self._stop_event.is_set():
+                return {"status": "stopped", "conclusion": "Task stopped.", "used_requests": used_rounds}
+            if self._pause_event.is_set():
+                return {"status": "paused", "conclusion": "Task paused.", "used_requests": used_rounds}
+
+            while True:
+                try:
+                    steered = self._steer_queue.get_nowait()
+                    ledger.append(f"USER STEER: {steered}")
+                    active_query = f"{active_query}\n[Updated direction: {steered}]"
+                except queue.Empty:
+                    break
+
+            if callable(self._privacy_check_fn):
+                blocked_msg = self._privacy_check_fn()
+                if blocked_msg:
+                    return {"status": "failed", "conclusion": blocked_msg, "used_requests": used_rounds}
+
+            self._emit_progress(
+                f"Step {round_idx + 1} · Looking at screen…",
+                "Capturing screen…",
+                used_rounds,
+                steps,
+            )
+            route = f"/screenshot/?root_id={self._locked_root_id}" if self._locked_root_id else "/screenshot/"
+            try:
+                shot_env = self._computer_fn("GET", route, timeout=8.0)
+            except Exception as exc:
+                if round_idx == 0:
+                    return {"status": "fallback", "conclusion": "", "used_requests": used_rounds}
+                return {"status": "failed", "conclusion": f"Screen capture failed: {exc}", "used_requests": used_rounds}
+            state = ((shot_env.get("data") or {}).get("state")) or {}
+            header = state.get("header") or {}
+            state_id = str(header.get("state_id") or "")
+            geometry = state.get("geometry") or {}
+            image_info = state.get("image") or {}
+            raw_b64 = str(image_info.get("base64") or "")
+            media_type = str(image_info.get("media_type") or "image/png")
+            if not state_id or not raw_b64:
+                if round_idx == 0:
+                    return {"status": "fallback", "conclusion": "", "used_requests": used_rounds}
+                return {"status": "failed", "conclusion": "Could not capture screen.", "used_requests": used_rounds}
+
+            saved_cursor = _extract_cursor_pos(state)
+            send_b64, send_media = self._compress_fn(raw_b64, media_type)
+
+            user_lines = [f"Task: {active_query}"]
+            if history_text:
+                user_lines.append("")
+                user_lines.append(history_text)
+            if ledger:
+                user_lines.append("")
+                user_lines.append("Actions already executed this task:")
+                for entry in ledger[-8:]:
+                    user_lines.append(f"- {entry}")
+            user_lines.append("")
+            user_lines.append("Decide the next action batch (or finish with done=true) from the current screenshot.")
+
+            messages = [
+                {"role": "system", "content": DIRECT_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "\n".join(user_lines)},
+                        {"type": "image_url", "image_url": {"url": f"data:{send_media};base64,{send_b64}"}},
+                    ],
+                },
+            ]
+
+            self._emit_progress(
+                f"Step {round_idx + 1} · Thinking…",
+                "Planning next actions…",
+                used_rounds,
+                steps,
+            )
+            used_rounds += 1
+            raw_reply = self._llm_fn(messages)
+            if self._stop_event.is_set():
+                return {"status": "stopped", "conclusion": "Task stopped.", "used_requests": used_rounds}
+            if self._pause_event.is_set():
+                return {"status": "paused", "conclusion": "Task paused.", "used_requests": used_rounds}
+
+            parsed = parse_direct_response(raw_reply)
+            if parsed is None:
+                if round_idx == 0:
+                    return {"status": "fallback", "conclusion": "", "used_requests": used_rounds}
+                return {"status": "failed", "conclusion": "Model returned an invalid action response.", "used_requests": used_rounds}
+
+            if parsed["fallback_to_noca"] and round_idx == 0:
+                return {"status": "fallback", "conclusion": "", "used_requests": used_rounds}
+
+            actions = split_up_to_next_look(parsed["actions"])
+            if parsed["done"] and not actions:
+                final_reply = parsed["reply"] or parsed["thought"] or "Done."
+                self._history.add(query, "; ".join(ledger[-4:]), final_reply)
+                return {"status": "succeeded", "conclusion": final_reply, "used_requests": used_rounds}
+
+            if not actions:
+                final_reply = parsed["reply"] or parsed["thought"] or "Done."
+                self._history.add(query, "; ".join(ledger[-4:]), final_reply)
+                return {"status": "succeeded", "conclusion": final_reply, "used_requests": used_rounds}
+
+            batch_summary = summarize_batch(actions)
+            need_approval = False
+            if self.approval_mode == "always":
+                need_approval = True
+            elif self.approval_mode == "sensitive":
+                need_approval = parsed["needs_confirm"] or is_direct_batch_sensitive(
+                    actions, confirm_reason=parsed["confirm_reason"]
+                )
+
+            if need_approval:
+                req_id = f"direct-{round_idx + 1}"
+                title = "Confirm action" if parsed["needs_confirm"] else f"Approve: {batch_summary[:36]}"
+                detail = parsed["confirm_reason"] or batch_summary
+                decision, extra = self._wait_for_approval(title, detail, req_id)
+                if decision == "stop":
+                    return {"status": "stopped", "conclusion": "Task stopped.", "used_requests": used_rounds}
+                if decision == "pause":
+                    return {"status": "paused", "conclusion": "Task paused.", "used_requests": used_rounds}
+                if decision == "steer":
+                    ledger.append(f"USER STEER: {extra}")
+                    active_query = f"{active_query}\n[Updated direction: {extra}]"
+                    continue
+                if decision == "deny":
+                    ledger.append(f"DENIED by user: {batch_summary}")
+                    continue
+                if decision not in ("approve", "approve_all"):
+                    return {"status": "stopped", "conclusion": "Approval timed out.", "used_requests": used_rounds}
+
+            # Record checklist step
+            step_id = f"round-{round_idx + 1}"
+            steps = [{**s, "status": "completed"} for s in steps]
+            steps.append({"id": step_id, "label": batch_summary[:48], "profile": "computer_use", "status": "active"})
+            self._emit_progress(batch_summary, batch_summary, used_rounds, steps)
+
+            touches_top = _batch_touches_top_bar(actions, geometry)
+            if touches_top:
+                self._duck(True)
+                self._sleep(TOP_BAR_DUCK_WAIT_SEC)
+            try:
+                did_pointer = False
+                did_drag = False
+                ctrl_batch: list[dict] = []
+                cue_items: list[dict] = []
+                raw_png_cache: bytes | None = None
+                img_w = int(geometry.get("image_width_px") or 0)
+                img_h = int(geometry.get("image_height_px") or 0)
+
+                def _flush_ctrl() -> None:
+                    nonlocal ctrl_batch, cue_items
+                    if not ctrl_batch:
+                        return
+                    if cue_items:
+                        cue = dict(cue_items[0])
+                        if len(cue_items) > 1:
+                            cue["sequence"] = cue_items
+                        self._emit_overlay(cue)
+                    self._computer_fn(
+                        "POST",
+                        "/actions",
+                        payload={"state_id": state_id, "actions": ctrl_batch, "deadline_ms": 15000},
+                        timeout=18.0,
+                    )
+                    ctrl_batch = []
+                    cue_items = []
+
+                for act in actions:
+                    if self._stop_event.is_set():
+                        break
+                    name = act["action"]
+                    if name == "wait":
+                        _flush_ctrl()
+                        self._sleep(min(5.0, float(act["ms"]) / 1000.0))
+                        continue
+                    if name == "open_app":
+                        _flush_ctrl()
+                        self._open_app_fn(act["app"])
+                        self._sleep(0.45)
+                        continue
+                    if name == "open_url":
+                        _flush_ctrl()
+                        self._open_url_fn(act["url"], act["browser"])
+                        self._sleep(0.65)
+                        continue
+                    if name == "copy_region":
+                        _flush_ctrl()
+                        if raw_png_cache is None:
+                            try:
+                                raw_png_cache = base64.b64decode(raw_b64)
+                            except (ValueError, TypeError):
+                                raw_png_cache = b""
+                        self._copy_region_fn(
+                            raw_png_cache, img_w, img_h,
+                            act["x1"], act["y1"], act["x2"], act["y2"],
+                        )
+                        continue
+                    if name == "zoom_click":
+                        _flush_ctrl()
+                        dx, dy = map_norm_to_desktop(act["x"], act["y"], geometry)
+                        if self._zoom_refine_fn is not None:
+                            if raw_png_cache is None:
+                                try:
+                                    raw_png_cache = base64.b64decode(raw_b64)
+                                except (ValueError, TypeError):
+                                    raw_png_cache = b""
+                            refined = self._zoom_refine_fn(
+                                act.get("label") or "target",
+                                raw_png_cache,
+                                img_w,
+                                img_h,
+                                dx,
+                                dy,
+                            )
+                            if refined is not None:
+                                dx, dy = refined
+                        did_pointer = True
+                        ctrl_batch.append({
+                            "action": "click",
+                            "target": {"point": {"space": "desktop_px", "x": dx, "y": dy}},
+                        })
+                        cue_items.append({
+                            "kind": "click",
+                            "x": dx,
+                            "y": dy,
+                            "rect": None,
+                            "label": act.get("label") or "Click",
+                        })
+                        _flush_ctrl()
+                        continue
+
+                    if name in ("click", "double_click", "right_click"):
+                        did_pointer = True
+                    elif name == "drag":
+                        did_pointer = True
+                        did_drag = True
+                    ctrl_act, cue = _translate_to_controller_action(act, geometry)
+                    if ctrl_act is not None:
+                        ctrl_batch.append(ctrl_act)
+                    if cue is not None:
+                        cue_items.append(cue)
+
+                _flush_ctrl()
+
+                # Opensky-style mouse borrow: return cursor where the user left it.
+                if did_pointer and not did_drag and saved_cursor is not None and not self._stop_event.is_set():
+                    try:
+                        self._computer_fn(
+                            "POST",
+                            "/actions",
+                            payload={
+                                "state_id": state_id,
+                                "actions": [{
+                                    "action": "move_pointer",
+                                    "target": {"point": {"space": "desktop_px", "x": saved_cursor[0], "y": saved_cursor[1]}},
+                                }],
+                                "deadline_ms": 4000,
+                            },
+                            timeout=5.0,
+                        )
+                    except Exception:
+                        pass
+            finally:
+                if touches_top:
+                    self._duck(False)
+
+            steps = [{**s, "status": "completed"} for s in steps]
+            ledger.append(batch_summary)
+
+            if parsed["done"]:
+                final_reply = parsed["reply"] or parsed["thought"] or "Done."
+                self._history.add(query, "; ".join(ledger[-4:]), final_reply)
+                return {"status": "succeeded", "conclusion": final_reply, "used_requests": used_rounds}
+
+            self._sleep(0.18)
+
+        fallback_reply = "Reached the maximum number of quick steps. Try continuing or refining the request."
+        self._history.add(query, "; ".join(ledger[-4:]), fallback_reply)
+        return {"status": "succeeded", "conclusion": fallback_reply, "used_requests": used_rounds}
