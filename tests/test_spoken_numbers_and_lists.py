@@ -25,8 +25,20 @@ class MultipliersAndListsUnitTest(unittest.TestCase):
         self.assertEqual(clean.format_numbers("double oh"), "00")
         self.assertEqual(clean.format_numbers("double 5"), "55")
         self.assertEqual(clean.format_numbers("quadruple nine"), "9999")
-        # Mixed multiplier + trailing digit
-        self.assertEqual(clean.format_numbers("double oh seven"), "00 7")
+        # Mixed multiplier + adjacent digits join into one compact code
+        self.assertEqual(clean.format_numbers("double oh seven"), "007")
+        self.assertEqual(clean.format_numbers("double zero seven"), "007")
+        self.assertEqual(clean.format_numbers("double oh 7"), "007")
+        self.assertEqual(clean.format_numbers("double five double six"), "5566")
+        self.assertEqual(clean.format_numbers("nine double zero"), "900")
+        self.assertEqual(clean.format_numbers("oh double seven"), "077")
+        self.assertEqual(clean.format_numbers("seven triple zero one"), "70001")
+        self.assertEqual(clean.format_numbers("double zero seven point five"), "00 7.5")
+        self.assertEqual(clean.format_numbers("triple seven point five"), "777.5")
+        self.assertEqual(clean.format_numbers("twenty two double zero"), "twenty two 00")
+        # Non-multiplier digit sequences stay spaced
+        self.assertEqual(clean.format_numbers("four five six"), "4 5 6")
+        self.assertEqual(clean.format_numbers("zero zero five"), "0 0 5")
         # Ordinary prose stays untouched
         for prose in ("double check", "double click the icon", "triple threat", "double o'clock"):
             self.assertEqual(clean.format_numbers(prose), prose, msg=prose)

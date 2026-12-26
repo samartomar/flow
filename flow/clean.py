@@ -390,16 +390,27 @@ def continued_speech(previous, words):
 
 _DIGITS = {word: str(n) for n, word in enumerate(
     "zero one two three four five six seven eight nine".split())}
-_MULTIPLIERS = {"double": 2, "triple": 3, "quadruple": 4}
-_MULT_DIGITS = {**_DIGITS, "oh": "0", "o": "0"}
-_MULTIPLIED = re.compile(
-    r"\b(?P<mult>double|triple|quadruple)\s+"
-    r"(?P<dig>zero|oh|o(?!['’])|one|two|three|four|five|six|seven|eight|nine|[0-9])\b",
-    re.I,
-)
-_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
 _SCALE = r"(?:hundred|thousand|million|billion|trillion)"
 _TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+_MULTIPLIERS = {"double": 2, "triple": 3, "quadruple": 4}
+_MULT_DIGITS = {**_DIGITS, "oh": "0", "o": "0"}
+_MULT_DIGIT_ATOM = r"(?:zero|oh|o(?![a-z'’])|one|two|three|four|five|six|seven|eight|nine|[0-9])"
+_MULT_PAIR = rf"(?:double|triple|quadruple)\s+{_MULT_DIGIT_ATOM}"
+_SINGLE_CODE_DIGIT = rf"{_MULT_DIGIT_ATOM}(?!\s+(?:{_SCALE}|dot|point|o['’]clock)\b)"
+_MULTIPLIED = re.compile(
+    rf"\b(?P<mult>double|triple|quadruple)\s+(?P<dig>{_MULT_DIGIT_ATOM})\b",
+    re.I,
+)
+_MULTIPLIED_TOKEN = re.compile(
+    rf"(?P<mult>double|triple|quadruple)\s+(?P<dig>{_MULT_DIGIT_ATOM})|(?P<single>{_MULT_DIGIT_ATOM})",
+    re.I,
+)
+_MULTIPLIED_RUN = re.compile(
+    rf"\b(?:{_MULT_PAIR}|{_SINGLE_CODE_DIGIT})(?:\s+(?:{_MULT_PAIR}|{_SINGLE_CODE_DIGIT}))*\b",
+    re.I,
+)
+_PREV_COMPOUND_RE = re.compile(rf"(?:{_TENS}|{_SCALE})[-\s]+$", re.I)
+_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
 _NEXT_DIGIT = rf"\s+(?:(?:dot|point)\s+)?{_DIGIT}"
 _RUN = rf"{_DIGIT}(?:{_NEXT_DIGIT})*"
 _SCALED = rf"{_RUN}[-\s]+{_SCALE}\b"
@@ -617,10 +628,31 @@ def _eligible(match: re.Match) -> bool:
 
 
 def _replace_multiplied(text: str) -> str:
-    return _MULTIPLIED.sub(
-        lambda m: _MULT_DIGITS.get(m.group("dig").lower(), m.group("dig")) * _MULTIPLIERS[m.group("mult").lower()],
-        text,
-    )
+    def render(match: re.Match) -> str:
+        run = match.group(0)
+        if not _MULTIPLIED.search(run):
+            return run
+        prefix = ""
+        if _PREV_COMPOUND_RE.search(text[:match.start()]):
+            m_first = _MULTIPLIED_TOKEN.match(run)
+            if m_first and m_first.group("single"):
+                split_at = re.match(r"^\S+\s+", run)
+                if split_at:
+                    prefix = split_at.group(0)
+                    run = run[split_at.end():]
+                    if not _MULTIPLIED.search(run):
+                        return match.group(0)
+        parts: list[str] = []
+        for tok in _MULTIPLIED_TOKEN.finditer(run):
+            if tok.group("mult"):
+                dig = _MULT_DIGITS.get(tok.group("dig").lower(), tok.group("dig"))
+                parts.append(dig * _MULTIPLIERS[tok.group("mult").lower()])
+            else:
+                dig = tok.group("single")
+                parts.append(_MULT_DIGITS.get(dig.lower(), dig))
+        return prefix + "".join(parts)
+
+    return _MULTIPLIED_RUN.sub(render, text)
 
 
 def format_numbers(text: str) -> str:
@@ -637,7 +669,7 @@ def format_numbers(text: str) -> str:
 
 def _number_spans(text: str) -> list[tuple[int, int]]:
     spans = [m.span() for m in _NUMBERS.finditer(text) if _eligible(m)]
-    spans.extend(m.span() for m in _MULTIPLIED.finditer(text))
+    spans.extend(m.span() for m in _MULTIPLIED_RUN.finditer(text) if _MULTIPLIED.search(m.group(0)))
     spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", text))
     return spans
 
