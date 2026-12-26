@@ -35,6 +35,25 @@
       `<span class="settings-detail">${esc(preferred(data))}</span></span>` +
       `<button type="button" class="btn btn-secondary sm" data-act="listening-mic-open" aria-label="Change Microphone">Change</button></div>`;
   };
+  const micVolumeRow = (data, compact = false) => {
+    const vol = data.mic?.input_volume;
+    if (vol == null) {
+      if (compact) return "";
+      return `<div class="settings-value-row"><span class="settings-name">Input volume</span>` +
+        `<span class="settings-value">Managed by device<span class="settings-detail">Adjust gain in system sound settings or on the microphone</span></span></div>`;
+    }
+    const hint = vol < 55 ? "Low gain — 75–85% gives clearer recordings" : "System microphone input level";
+    const slider = `<div class="listening-vol-control">` +
+      `<input type="range" min="0" max="100" step="5" value="${esc(String(vol))}"` +
+      ` data-settings-change="listening-mic-volume" data-mic-volume-slider` +
+      ` aria-label="Microphone input volume">` +
+      `<span class="listening-vol-val" data-mic-volume-val>${esc(String(vol))}%</span></div>`;
+    if (compact) {
+      return `<div class="listening-popover-vol"><span class="listening-vol-label">Input volume</span>${slider}</div>`;
+    }
+    return `<div class="settings-value-row"><span class="settings-name">Input volume</span>` +
+      `<span class="settings-value">${esc(hint)}</span>${slider}</div>`;
+  };
   let microphonePage = false;
   const leaveMicrophone = () => {
     if (!microphonePage) return;
@@ -60,7 +79,7 @@
     return `<div class="listening-popover-layer" data-listening-overlay><section class="listening-popover" data-listening-popover` +
       ` role="dialog" aria-modal="true" aria-labelledby="listening-mic-title"><div class="listening-mic-head"><h4 id="listening-mic-title">Speak to test your microphone</h4>` +
       `<button type="button" class="icon-btn" aria-label="Close microphone picker" data-act="listening-mic-close">${context.icon("x", context.C.soft, 16)}</button></div>` +
-      `<div>${microphoneOptions(data, context)}</div>${device ? `<div class="listening-popover-foot"><button type="button" class="settings-switch"` +
+      `<div>${microphoneOptions(data, context)}</div>${micVolumeRow(data, true)}${device ? `<div class="listening-popover-foot"><button type="button" class="settings-switch"` +
       ` role="switch" aria-checked="${on}" data-act="listening-mic-prefer"><span class="settings-switch-track"></span>` +
       `<span>Prefer AirPods when connected</span></button></div>` : ""}</section></div>`;
   };
@@ -98,12 +117,33 @@
     if (popover || microphonePage) await context.api("start/listen", {action: "start"});
     return out;
   }, "Microphone selected");
+  const setMicVolume = (element, context) => {
+    const volume = Math.max(0, Math.min(100, Math.round(Number(element.value))));
+    syncMicVolumeUi(volume);
+    return context.run(async () => {
+      const res = await context.api("settings/mic-volume", {volume});
+      const actual = res?.volume ?? volume;
+      if (currentData.mic) currentData.mic.input_volume = actual;
+      syncMicVolumeUi(actual);
+      context.toast(`Input volume set to ${actual}%`);
+      return null;
+    }, "", false);
+  };
+  const syncMicVolumeUi = (volume) => {
+    document.querySelectorAll?.("[data-mic-volume-slider]")?.forEach?.((input) => {
+      if (String(input.value) !== String(volume)) input.value = String(volume);
+    });
+    document.querySelectorAll?.("[data-mic-volume-val]")?.forEach?.((label) => {
+      label.textContent = `${volume}%`;
+    });
+  };
   const everyday = (data, context) => {
     currentData = data;
     currentContext = context;
     Promise.resolve().then(() => paintMeters());
     return `<div class="settings-group"><h4>Listening</h4><div class="settings-rows">` +
       microphoneValueRow(data) +
+      micVolumeRow(data) +
       settings.valueRow({name: "Languages", value: data.speech_model?.label || "Not loaded",
         action: "settings-section", actionValue: "languages"}) +
       `</div></div><div class="settings-group"><h4>Sending and sounds</h4><div class="settings-rows">` +
@@ -149,12 +189,14 @@
     },
     changes: {
       "listening-send-word": (element) => { sendWord = element.value; },
+      "listening-mic-volume": setMicVolume,
     },
   });
   settings.registerSection("microphone", {
     title: "Microphone",
     leave: leaveMicrophone,
     render: (data, context) => {
+      currentData = data;
       currentContext = context;
       if (!microphonePage) {
         microphonePage = true;
@@ -162,9 +204,16 @@
       }
       Promise.resolve().then(() => paintMeters());
       return `<button type="button" class="btn btn-secondary sm listening-back" data-act="settings-section" data-value="everyday">Every day</button>` +
-        `<div class="listening-mic-page"><h4>Speak to test the selected microphone</h4>${microphoneOptions(data, context)}</div>`;
+        `<div class="listening-mic-page"><h4>Speak to test the selected microphone</h4>${microphoneOptions(data, context)}` +
+        `<div class="settings-rows">${micVolumeRow(data)}</div></div>`;
     },
     actions: {"listening-mic-select": selectMicrophone},
+    changes: {"listening-mic-volume": setMicVolume},
+  });
+  document.addEventListener?.("input", (event) => {
+    if (event.target?.matches?.("[data-mic-volume-slider]")) {
+      syncMicVolumeUi(event.target.value);
+    }
   });
   window.addEventListener?.("keydown", (event) => {
     if (!popover) return;

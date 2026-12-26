@@ -66,7 +66,7 @@ def _with_hotkey(table, action, shortcut):
 
 @SERVICES.register
 class SettingsService:
-    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_privacy_shield', 'smart_turn_action', 'set_voice_id', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
+    METHODS = ('google_sync', 'transfer', 'settings', '_speech_card', '_owned_bindings', 'recorder_validate', '_refresh_hold', 'record_shortcut', '_recorded_value', '_assign_recorded', 'settings_build', 'report_preview', 'set_this_mac', 'set_mic_order', 'set_mic_volume', 'set_theme', 'set_display_name', '_save_display_name', 'set_mic', 'set_gesture', 'set_hotkey', 'set_chord', 'set_ask_chord', 'set_send', 'set_workspace', 'add_workspace', '_switch_workspace', 'forget_workspace', 'set_read_answers', 'set_dev_vocab', 'set_privacy_shield', 'smart_turn_action', 'set_voice_id', 'noca_action', 'set_warm', 'set_check_update', 'set_flows', 'set_app', '_styles_changed', 'set_style', 'new_style', 'set_answer_style', 'new_answer_style', 'set_perspective', 'new_perspective', 'set_writing', 'update')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -141,6 +141,7 @@ class SettingsService:
             raise _api.ApiError("Check the settings file and selected categories.") from exc
 
     def settings(self, _body: dict) -> dict:
+        from ... import mic_volume
         from ...audio import input_devices
 
         s = self.api.session
@@ -217,6 +218,7 @@ class SettingsService:
                 "chosen": getattr(profile, "mic_device", None) if profile is not None else None,
                 "flag": live["flag"],
                 "last_silent_blocks": live["last_silent_blocks"],
+                "input_volume": mic_volume.get_input_volume(),
             },
             "shortcuts": {
                 "available": hotkeys is not None,
@@ -713,6 +715,17 @@ class SettingsService:
 
         _commit(self.api, profile, lambda: setattr(profile, "theme", theme), snap)
         return self.api.settings({})
+
+    def set_mic_volume(self, body: dict) -> dict:
+        from ... import mic_volume
+
+        volume = body.get("volume")
+        if isinstance(volume, bool) or not isinstance(volume, int) or not 0 <= volume <= 100:
+            raise ApiError("Choose a microphone volume between 0 and 100.")
+        ok, actual, err = mic_volume.set_input_volume(volume)
+        if not ok:
+            raise ApiError(err or "Could not change microphone input volume.")
+        return {"volume": actual if actual is not None else volume}
 
     def set_mic(self, body: dict) -> dict:
         name = body.get("name")
