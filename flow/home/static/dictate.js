@@ -144,6 +144,79 @@
     return new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short"}).format(new Date(at * 1000));
   }
 
+  function diffHtml(steps, esc) {
+    return (steps || []).map((s) => s.op === "ok" ? esc(s.said)
+      : s.op === "sub" ? `<del>${esc(s.said)}</del> <ins>${esc(s.heard)}</ins>`
+        : s.op === "del" ? `<del>${esc(s.said)}</del>` : `<ins>${esc(s.heard)}</ins>`).join(" ");
+  }
+
+  function meterBars(n = 14) {
+    return `<span class="meter live" data-meter="${n}">${"<i></i>".repeat(n)}</span>`;
+  }
+
+  function checkWizard(c, context) {
+    const {esc} = context;
+    if (["ready", "recording", "decoding"].includes(c.state)) {
+      const last = c.scores?.length ? c.scores[c.scores.length - 1] : null;
+      const controls = c.state === "recording"
+        ? `<div class="row">${meterBars(14)}<span class="note grow">Listening — stops automatically when you pause.</span><button type="button" class="btn btn-primary sm" data-act="check-stop">Stop recording</button><button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button></div>`
+        : c.state === "decoding"
+          ? `<div class="row"><span class="badge"><span class="dot blue"></span>Checking what Flow heard…</span><span class="grow"></span><button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button></div>`
+          : `<div class="row"><button type="button" class="btn btn-primary sm" data-act="check-record">Record sentence</button><span class="note grow">${esc(c.note || "Press Record sentence, read it aloud at your normal pace, then pause.")}</span><button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button></div>`;
+      return `<section class="card dictate-wizard dictate-check-wizard">
+        <div class="row"><h2 class="grow">Check accuracy</h2><span class="note">Sentence ${(c.index || 0) + 1} of ${c.total || 5}</span></div>
+        <p class="sentence">${esc(c.sentence || "")}</p>
+        ${controls}
+        ${last ? `<p class="heard"><span class="label">Last sentence</span> ${diffHtml(last.steps, esc)}</p>` : ""}
+      </section>`;
+    }
+    if (c.state === "done" && c.per_hundred != null) {
+      const pct = Math.max(0, Math.round(100 - c.per_hundred));
+      const offers = (c.offers || []).map((w) =>
+        `<button type="button" class="badge red" data-act="offer-correction" data-term="${esc(w)}" title="Add a correction for ${esc(w)}">+ ${esc(w)}</button>`
+      ).join("");
+      const details = (c.scores || []).map((s) => `<p class="heard">${diffHtml(s.steps, esc)}</p>`).join("");
+      return `<section class="card dictate-wizard dictate-check-wizard">
+        <div class="row"><h2 class="grow">Accuracy result</h2><span class="note">${pct}% right · ${c.per_hundred} errors in 100 words</span></div>
+        ${offers ? `<div class="row wrap"><span class="note">Missed</span>${offers}<span class="fine">Click a word to add a correction to your Dictionary.</span></div>` : '<p class="note good">No names or terms missed.</p>'}
+        ${details ? `<details><summary class="note">What Flow heard, sentence by sentence</summary><div class="col">${details}</div></details>` : ""}
+      </section>`;
+    }
+    if (c.state === "failed") {
+      return `<section class="card dictate-wizard dictate-check-wizard"><p class="note warn" role="alert">${esc(c.error || "Accuracy check could not finish.")}</p></section>`;
+    }
+    return "";
+  }
+
+  function tuneWizard(t, context) {
+    const {esc} = context;
+    if (t.state === "listening" || t.state === "measuring") {
+      const secs = t.seconds || 45;
+      const elapsed = t.elapsed || 0;
+      const pct = secs ? Math.min(100, Math.round((elapsed / secs) * 100)) : 0;
+      const controls = t.state === "measuring"
+        ? '<div class="row"><span class="badge"><span class="dot blue"></span>Measuring your room and voice…</span></div>'
+        : `<div class="row">${meterBars(14)}<span class="note grow">${t.enough ? "That is enough to measure — finish now, or keep reading." : "Read at your normal pace with natural pauses."}</span><button type="button" class="btn btn-primary sm" data-act="tune-finish" ${t.enough ? "" : "disabled"}>Finish tuning</button><button type="button" class="btn btn-secondary sm" data-act="tune-cancel">Cancel</button></div>`;
+      return `<section class="card dictate-wizard dictate-tune-wizard">
+        <div class="row"><h2 class="grow">Read this aloud</h2><span class="note">${Math.round(elapsed)} s of ${Math.round(secs)} s</span></div>
+        <p class="passage">${esc(t.passage || "")}</p>
+        <div class="progress green"><div data-w="${pct}"></div></div>
+        ${controls}
+      </section>`;
+    }
+    if (t.state === "done") {
+      const stats = t.result || t.last;
+      const statHtml = stats && stats.floor_db != null && stats.speech_db != null
+        ? `<div class="stats"><div class="stat"><b>${stats.floor_db} dB</b><span>room, between sentences</span></div><div class="stat"><b>${stats.speech_db} dB</b><span>your voice</span></div><div class="stat"><b>${stats.gap_db ?? (stats.speech_db - stats.floor_db)} dB</b><span>separation</span></div></div>`
+        : "";
+      return `<section class="card dictate-wizard dictate-tune-wizard"><p class="note good">Saved. Flow is now tuned to this room and microphone.</p>${statHtml}</section>`;
+    }
+    if (t.state === "failed") {
+      return `<section class="card dictate-wizard dictate-tune-wizard"><p class="note warn" role="alert">${esc(t.error || "Microphone setup could not finish.")}</p></section>`;
+    }
+    return "";
+  }
+
   function voice(data, context) {
     const v = data.voice, a = v.accuracy || {}, tune = v.tune || {}, last = tune.last;
     const previousAt = v.history?.length > 1 ? v.history[v.history.length - 2].at : null;
@@ -155,13 +228,15 @@
     const tuning = !["idle", "done", "failed"].includes(tune.state);
     const tuneAction = tune.state === "listening" && tune.enough ? "tune-finish" : "tune-start";
     const tuneLabel = tune.state === "listening" && tune.enough ? "Finish tuning" : tuning ? "Tuning…" : last ? "Tune again" : "Set up";
+    const cancelTune = tuning
+      ? '<button type="button" class="btn btn-secondary sm" data-act="tune-cancel">Cancel</button>' : "";
     const checkAction = v.check.state === "ready" ? "check-record" : v.check.state === "recording" ? "check-stop" : "check-start";
     const checkLabel = v.check.state === "ready" ? "Record sentence" : v.check.state === "recording" ? "Stop recording" : v.check.state === "decoding" ? "Checking your speech…" : a.percent == null ? "Check accuracy" : "Measure again";
     const measuring = v.check.state === "decoding";
     const cancelCheck = ["ready", "recording", "decoding"].includes(v.check.state)
       ? '<button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button>' : "";
     const checkDetail = v.check.state === "ready" ? [v.check.note, v.check.sentence].filter(Boolean).join(" · ") : v.check.state === "recording" ? `Recording sentence ${v.check.index + 1} of ${v.check.total}` : v.check.note || v.check.error || trend;
-    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Microphone setup</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(v.language)}</span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>`;
+    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Microphone setup</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><span class="check-actions">${cancelTune}<button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></span></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(v.language)}</span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>${checkWizard(v.check || {}, context)}${tuneWizard(tune, context)}`;
   }
 
   function modal(context) {
@@ -261,6 +336,20 @@
     "tune-finish": (_element, context) => {
       return context.run(() => context.api("voice/tune", {action: "finish", page: "dictate"}));
     },
+    "tune-cancel": (_element, context) => {
+      return context.run(() => context.api("voice/tune", {action: "cancel", page: "dictate"}), "Cancelled — nothing was saved");
+    },
+    "offer-correction": (element, context) => {
+      const term = element.dataset?.term || "";
+      view(context).fromExample = false;
+      view(context).adding = true;
+      context.redraw();
+      const right = document.getElementById("dictate-fix-right");
+      const wrong = document.getElementById("dictate-fix-wrong");
+      if (right) right.value = term;
+      syncSave();
+      wrong?.focus?.();
+    },
     "languages-change": (_element, context) => {
       context.location.hash = "#/settings/languages";
     },
@@ -269,7 +358,7 @@
   function syncSave() {
     const from = document.getElementById("dictate-fix-wrong")?.value.trim();
     const to = document.getElementById("dictate-fix-right")?.value.trim();
-    const save = document.querySelector('[data-act="correction-add"]');
+    const save = document.querySelector?.('[data-act="correction-add"]');
     if (save) save.disabled = !from || !to || from === to;
   }
 

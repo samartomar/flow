@@ -486,8 +486,9 @@
     root.querySelectorAll("[data-w]").forEach((el) => { el.style.width = `${el.dataset.w}%`; });
     root.querySelectorAll("[data-x]").forEach((el) => { el.style.left = `${el.dataset.x}%`; });
     // A live level on the page belongs to whichever voice task is listening.
-    if (data && data.tune && data.check && root.querySelector(".card [data-meter]")) {
-      const t = data.tune, c = data.check;
+    const voiceData = data && (data.tune && data.check ? data : (data.voice && data.voice.tune && data.voice.check ? data.voice : null));
+    if (voiceData && root.querySelector(".card [data-meter]")) {
+      const t = voiceData.tune, c = voiceData.check;
       level(root, t.state === "listening" ? t.level_db : c.state === "recording" ? c.level_db : -90);
     }
   }

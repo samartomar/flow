@@ -243,9 +243,42 @@ const data = {
   await page.actions['check-record']({}, context);
   assert.equal(calls[calls.length - 2][0], 'voice/check');
   assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({action: 'record', page: 'dictate'}));
-  data.voice.tune = {state: 'listening', enough: true, last: null};
+  data.voice.tune = {state: 'listening', enough: true, elapsed: 18, seconds: 45, passage: 'The quick brown fox reads clearly.', last: null};
   html = page.render(data, context);
   assert.match(html, /Finish tuning/);
+  assert.match(html, /The quick brown fox reads clearly\./);
+  assert.match(html, /18 s of 45 s/);
+  assert.match(html, /data-w="40"/);
+  assert.match(html, /data-meter="14"/);
+  assert.match(html, /data-act="tune-cancel"/);
+  await page.actions['tune-cancel']({}, context);
+  assert.equal(calls[calls.length - 2][0], 'voice/tune');
+  assert.equal(JSON.stringify(calls[calls.length - 2][1]), JSON.stringify({action: 'cancel', page: 'dictate'}));
+  data.voice.tune = {state: 'failed', error: 'Not enough quiet pauses.'};
+  html = page.render(data, context);
+  assert.match(html, /Not enough quiet pauses\./);
+  data.voice.tune = {state: 'done', result: {floor_db: -58, speech_db: -26, gap_db: 32}};
+  html = page.render(data, context);
+  assert.match(html, /Saved\. Flow is now tuned/);
+  assert.match(html, /-58 dB/);
+  assert.match(html, /-26 dB/);
+  assert.match(html, /32 dB/);
+  data.voice.check = {state: 'recording', sentence: 'Speak this clearly.', index: 1, total: 5, scores: []};
+  html = page.render(data, context);
+  assert.match(html, /Speak this clearly\./);
+  assert.match(html, /Stop recording/);
+  assert.match(html, /data-meter="14"/);
+  assert.match(html, /data-act="check-cancel"/);
+  data.voice.check = {
+    state: 'done', per_hundred: 4, offers: ['Kubernetes'],
+    scores: [{steps: [{op: 'sub', said: 'Kubernetes', heard: 'Kubernetis'}]}],
+  };
+  html = page.render(data, context);
+  assert.match(html, /96% right/);
+  assert.match(html, /<del>Kubernetes<\/del> <ins>Kubernetis<\/ins>/);
+  assert.match(html, /data-act="offer-correction" data-term="Kubernetes"/);
+  page.actions['offer-correction']({dataset: {term: 'Kubernetes'}}, context);
+  assert.equal(fields['dictate-fix-right'].value, 'Kubernetes');
   console.log('dictate module ok');
 })().catch((error) => { console.error(error); process.exit(1); });
 """
