@@ -32,7 +32,7 @@ import numpy as np
 from . import MAX_UTTERANCE_SEC, SAMPLE_RATE
 from . import agents, acp, answer_styles, jobs, kinds, perspectives, privacy_shield, screen, sessions, takeback
 from .asr import Transcriber
-from .clean import draft_speech, route_speech
+from .clean import continue_numbered_list, draft_speech, route_speech
 from .audio import BLOCK, Mic, SpeechGate, rms_db
 from .diag import Diag, NullDiag
 from .edits import (
@@ -856,6 +856,10 @@ class Draft:
         more = shape(more.strip())
         if not more:
             return
+        if self.text and not more.startswith("\n"):
+            cont = continue_numbered_list(self.text, more)
+            if cont is not None:
+                more = cont
         self._remember()
         if (not self.text or self.text.endswith(("\n", " "))
                 or more.startswith(("\n", " "))
@@ -3107,7 +3111,7 @@ class Session:
                 if kind == "final" and text:
                     self._emit("note", "dropped what was said before the pause")
                 continue
-            if self.mode == DICTATE and kind in ("partial", "final") and text:
+            if self.mode in (DICTATE, CONVERSE) and kind in ("partial", "final") and text:
                 text, decode = route_speech(text, decode, self.asr)
             if kind == "error":
                 self._emit("error", text)
@@ -3542,6 +3546,11 @@ class Session:
         if (not before or before[-1].isspace() or text[0].isspace()
                 or text.startswith(_JOINS_LEFT) or before.endswith(_JOINS_RIGHT)):
             return text
+        cont = continue_numbered_list(before, text)
+        if cont is not None:
+            if self._playback_handoff and self._playback_handoff[0] == text:
+                self._playback_handoff = (cont, *self._playback_handoff[1:])
+            return cont
         joined = " " + text
         if self._playback_handoff and self._playback_handoff[0] == text:
             self._playback_handoff = (joined, *self._playback_handoff[1:])
@@ -4328,8 +4337,13 @@ class Session:
         The router always sees the original command grammar. Neither a cleanup
         substitution nor a filler in a spoken command can change what executes.
         """
-        return draft_speech(text, decode, self.profile, self.asr,
-                            verbatim=self.dictate_style == "verbatim") if self.mode == DICTATE else text
+        if self.mode == DICTATE:
+            return draft_speech(text, decode, self.profile, self.asr,
+                                verbatim=self.dictate_style == "verbatim")
+        if self.mode == CONVERSE:
+            return draft_speech(text, decode, self.profile, self.asr,
+                                verbatim=False, lists_and_numbers_only=True)
+        return text
 
     def _append_dictation(self, utterance: str, record: Utterance | None = None) -> None:
         """Keep the last dictation, with **its own** audio, for a reinterpretation.

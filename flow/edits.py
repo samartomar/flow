@@ -1243,6 +1243,8 @@ def shape(text: str) -> str:
     gets it with no CLI on the machine). Finals only, matching the rest of
     the grammar: partials are a preview of the raw decode and have always been.
     """
+    if "\n" in text:
+        return "\n".join(shape(line) for line in text.split("\n"))
     tokens = text.split()
     clean = [t.lower().strip(".,!?\"'") for t in tokens]
     out: list[tuple[str, str]] = []  # ("word", token) or ("shape", piece)

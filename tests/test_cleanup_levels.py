@@ -139,12 +139,15 @@ class CleanupLevels(TestCase):
         self.assertFalse(self.s.draft.text)
         self.assertNotIn("send", [event.kind for event in self.s.events()])
 
-    def test_labels_stay_spoken_in_ask_refine_and_typed_input(self):
-        for mode in (CONVERSE, REFINE):
-            self.s.mode = mode
-            self.decode("number one")
-            self.assertEqual(self.s.draft.text, "number one")
-            self.s.draft.clear()
+    def test_labels_stay_spoken_in_refine_and_typed_input_and_format_in_ask(self):
+        self.s.mode = CONVERSE
+        self.decode("number one")
+        self.assertEqual(self.s.draft.text, "number 1")
+        self.s.draft.clear()
+        self.s.mode = REFINE
+        self.decode("number one")
+        self.assertEqual(self.s.draft.text, "number one")
+        self.s.draft.clear()
         self.s.mode = DICTATE
         self.s.begin_edit()
         self.s.commit_edit("number one")

@@ -17,6 +17,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+_REAL_SLEEP = time.sleep
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -54,7 +55,7 @@ def _wait(pred, timeout: float = 5.0) -> bool:
     while time.monotonic() < deadline:
         if pred():
             return True
-        time.sleep(0.01)
+        _REAL_SLEEP(0.01)
     return pred()
 
 
@@ -122,7 +123,7 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
                 mock.patch.object(mgr, "_llm_chat_once", side_effect=fake_llm),
                 mock.patch.object(mgr, "_spawn_loop", side_effect=AssertionError("should not spawn noca-agent")),
                 mock.patch.object(noca_direct, "compress_screenshot_b64", side_effect=lambda b, m: (b, m)),
-                mock.patch.object(noca_direct.time, "sleep", return_value=None),
+                mock.patch.object(noca_direct.DirectVisionRunner, "_default_sleep", return_value=None),
             ):
                 mgr.start_task("Go to JB Hi-Fi and find a pink Instax Mini 13", include_context=True)
                 self.assertTrue(

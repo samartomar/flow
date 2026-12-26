@@ -390,6 +390,13 @@ def continued_speech(previous, words):
 
 _DIGITS = {word: str(n) for n, word in enumerate(
     "zero one two three four five six seven eight nine".split())}
+_MULTIPLIERS = {"double": 2, "triple": 3, "quadruple": 4}
+_MULT_DIGITS = {**_DIGITS, "oh": "0", "o": "0"}
+_MULTIPLIED = re.compile(
+    r"\b(?P<mult>double|triple|quadruple)\s+"
+    r"(?P<dig>zero|oh|o(?!['’])|one|two|three|four|five|six|seven|eight|nine|[0-9])\b",
+    re.I,
+)
 _DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
 _SCALE = r"(?:hundred|thousand|million|billion|trillion)"
 _TENS = r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
@@ -402,11 +409,218 @@ _NUMBERS = re.compile(
     rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+{_RUN}|(?:\bnumber\s+)?{_SCALED})|"
     rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}(?P<more>(?:{_NEXT_DIGIT}|{_LIST_ITEM})*))", re.I)
 
+_LIST_WORDS: dict[str, int] = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+_LIST_TOKEN_RE = re.compile(
+    r"^(?P<num>" + "|".join(_LIST_WORDS) + r"|[1-9]|1[0-9]|20)(?P<punct>[.,:;]?)$",
+    re.I,
+)
+_SINGLE_DIGIT_TOKENS = frozenset(set(_DIGITS) | {"oh", "o"} | {str(i) for i in range(10)})
+_LIST_BLOCK_PREV = frozenset({
+    "the", "a", "an", "of", "to", "for", "in", "at", "by", "from", "with", "and",
+    "or", "than", "about", "around", "over", "under", "between", "every", "each",
+    "my", "your", "his", "her", "its", "our", "their", "this", "that", "these",
+    "those", "plus", "minus", "times", "version", "step", "part", "page", "line",
+    "chapter", "level", "tier", "option", "phase", "number",
+})
+_LIST_BLOCK_NEXT = frozenset({
+    "of", "or", "to", "hundred", "thousand", "million", "billion", "trillion",
+    "day", "days", "week", "weeks", "month", "months", "year", "years",
+    "hour", "hours", "minute", "minutes", "second", "seconds", "percent",
+    "dollar", "dollars", "times", "more", "less", "dash", "point", "dot",
+    "plus", "minus", "am", "pm", "o'clock", "o’clock",
+})
+_EXPLICIT_DOT_MARKER_RE = re.compile(
+    r"(?:^|(?<=[\s,;:\n]))(?:number\s+)?(?P<num>"
+    + "|".join(_LIST_WORDS)
+    + r"|[1-9]|1[0-9]|20)\s+(?:dot|period)\s+(?=\S)",
+    re.I,
+)
+_LAST_ITEM_LINE_RE = re.compile(r"^\s*(\d+)\.\s*(.*)$")
+
+
+def _parse_list_num(tok: str) -> tuple[int, str] | None:
+    m = _LIST_TOKEN_RE.match(tok.strip())
+    if not m:
+        return None
+    raw = m.group("num").lower()
+    val = _LIST_WORDS.get(raw)
+    if val is None:
+        val = int(raw)
+    return val, m.group("punct")
+
+
+def _cap_first(text: str) -> str:
+    s = text.strip()
+    if not s:
+        return ""
+    for i, ch in enumerate(s):
+        if ch.isalpha():
+            return s[:i] + ch.upper() + s[i + 1:] if ch.islower() else s
+        if ch.isdigit():
+            return s
+    return s
+
+
+def _clean_item_body(tokens: list[str]) -> str:
+    body = " ".join(tokens).strip()
+    # Strip trailing separator comma/colon/semicolon before the next list item.
+    body = re.sub(r"[,:;]+$", "", body).strip()
+    return _cap_first(body)
+
+
+def _format_explicit_dot_list(text: str) -> str | None:
+    matches = []
+    for m in _EXPLICIT_DOT_MARKER_RE.finditer(text):
+        after = text[m.end():].split(None, 1)
+        if not after:
+            continue
+        first_after = after[0].lower().strip(".,:;!?\"'")
+        # Leave decimals like "one dot two" / "1 dot 5" untouched.
+        if first_after in _SINGLE_DIGIT_TOKENS:
+            continue
+        num_raw = m.group("num").lower()
+        num_val = _LIST_WORDS.get(num_raw) or int(num_raw)
+        matches.append((m.start(), m.end(), num_val))
+    if not matches:
+        return None
+    # If there is leading prose before the first marker, put marker on a new line only if >= 2 markers or starts at 0.
+    prefix = text[:matches[0][0]].strip(" ,;:")
+    if prefix and len(matches) < 2 and matches[0][0] > 0:
+        # Still format a single explicit marker at line/sentence start like "1 dot yes"
+        if not re.search(r"[.!?]\s*$", text[:matches[0][0]]):
+            return None
+    lines: list[str] = []
+    if prefix:
+        lines.append(prefix)
+    for idx, (_s, end, num_val) in enumerate(matches):
+        next_start = matches[idx + 1][0] if idx + 1 < len(matches) else len(text)
+        body = _cap_first(text[end:next_start].strip(" ,;:"))
+        lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
+    return "\n".join(lines)
+
+
+def _split_sequential_from(tokens: list[str], start_num: int, *, allow_prefix_number: bool = False) -> list[tuple[int, list[str]]] | None:
+    if not tokens:
+        return None
+    idx = 0
+    if allow_prefix_number and tokens[0].lower().strip(".,:;") == "number" and len(tokens) >= 2:
+        idx = 1
+    first = _parse_list_num(tokens[idx])
+    if first is None or first[0] != start_num:
+        return None
+    if idx + 1 < len(tokens):
+        nxt = tokens[idx + 1].lower().strip(".,:;!?\"'")
+        if nxt in _LIST_BLOCK_NEXT:
+            return None
+    # Do not treat explicit "number one" + single item as a list without a 2nd item.
+    markers: list[tuple[int, int, int]] = [(idx, idx + 1, start_num)]
+    want = start_num + 1
+    scan = idx + 1
+    while scan < len(tokens) and want <= 20:
+        tok = tokens[scan]
+        parsed = _parse_list_num(tok)
+        if parsed is not None and parsed[0] == want:
+            prev_word = tokens[scan - 1].lower().strip(".,:;!?\"'")
+            next_word = tokens[scan + 1].lower().strip(".,:;!?\"'") if scan + 1 < len(tokens) else ""
+            if (
+                prev_word not in _LIST_BLOCK_PREV
+                and next_word not in _LIST_BLOCK_NEXT
+                and scan > markers[-1][1]
+            ):
+                markers.append((scan, scan + 1, want))
+                want += 1
+        scan += 1
+    if len(markers) == 1:
+        return None
+    items: list[tuple[int, list[str]]] = []
+    for i, (_ms, me, num_val) in enumerate(markers):
+        body_end = markers[i + 1][0] if i + 1 < len(markers) else len(tokens)
+        body_tokens = tokens[me:body_end]
+        items.append((num_val, body_tokens))
+    # Reject bare digit runs ("one, two, three") and 2-item fragments missing body text.
+    if any(not body for _n, body in items[:-1]):
+        return None
+    if len(items) == 2 and not items[-1][1]:
+        return None
+    return items
+
+
+def format_numbered_list(text: str) -> str:
+    """Format spoken numbered answers into clean `1. ...\\n2. ...` lines when unambiguous."""
+    stripped = str(text or "").strip()
+    if not stripped or "\n" in stripped:
+        return stripped
+    # Path A: explicit "<num> dot <non-digit>" markers.
+    explicit = _format_explicit_dot_list(stripped)
+    if explicit is not None:
+        return explicit
+    # Path B: utterance starting with item 1 and rising sequentially (1 -> 2 -> 3 ...).
+    tokens = stripped.split()
+    items = _split_sequential_from(tokens, 1, allow_prefix_number=False)
+    if not items:
+        return stripped
+    lines: list[str] = []
+    for num_val, body_tokens in items:
+        body = _clean_item_body(body_tokens)
+        lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
+    return "\n".join(lines)
+
+
+def continue_numbered_list(previous: str, text: str) -> str | None:
+    """If `previous` ends on item `N.` and `text` starts with `N+1`, return `\\n<formatted>`."""
+    prev_lines = [ln for ln in str(previous or "").splitlines() if ln.strip()]
+    if not prev_lines:
+        return None
+    last_m = _LAST_ITEM_LINE_RE.match(prev_lines[-1])
+    if not last_m:
+        return None
+    prev_num = int(last_m.group(1))
+    if not (1 <= prev_num <= 19):
+        return None
+    want = prev_num + 1
+    stripped = str(text or "").strip()
+    if not stripped or stripped.startswith("\n"):
+        return None
+    # Explicit "<N+1> dot <non-digit>" continuation
+    exp = _format_explicit_dot_list(stripped)
+    if exp is not None and exp.startswith(f"{want}."):
+        return "\n" + exp
+    tokens = stripped.split()
+    idx = 1 if (len(tokens) >= 2 and tokens[0].lower().strip(".,:;") == "number") else 0
+    first = _parse_list_num(tokens[idx]) if idx < len(tokens) else None
+    if first is None or first[0] != want:
+        return None
+    if idx + 1 < len(tokens):
+        nxt = tokens[idx + 1].lower().strip(".,:;!?\"'")
+        if nxt in _LIST_BLOCK_NEXT:
+            return None
+    multi = _split_sequential_from(tokens, want, allow_prefix_number=True)
+    if multi:
+        lines = []
+        for num_val, body_tokens in multi:
+            body = _clean_item_body(body_tokens)
+            lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
+        return "\n" + "\n".join(lines)
+    body = _clean_item_body(tokens[idx + 1:])
+    return f"\n{want}. {body}" if body else f"\n{want}."
+
 
 def _eligible(match: re.Match) -> bool:
     if match["compound"] or not (match["label"] or match["more"]):
         return False
     return bool(re.search(r"[a-z]", match["body"], re.I))
+
+
+def _replace_multiplied(text: str) -> str:
+    return _MULTIPLIED.sub(
+        lambda m: _MULT_DIGITS.get(m.group("dig").lower(), m.group("dig")) * _MULTIPLIERS[m.group("mult").lower()],
+        text,
+    )
 
 
 def format_numbers(text: str) -> str:
@@ -418,11 +632,12 @@ def format_numbers(text: str) -> str:
         return re.sub(r"\s+(?:dot|point)\s+(\d+(?:\s+\d+)*)",
                       lambda m: "." + "".join(m[1].split()), digits, flags=re.I)
 
-    return _NUMBERS.sub(render, text)
+    return _NUMBERS.sub(render, _replace_multiplied(text))
 
 
 def _number_spans(text: str) -> list[tuple[int, int]]:
     spans = [m.span() for m in _NUMBERS.finditer(text) if _eligible(m)]
+    spans.extend(m.span() for m in _MULTIPLIED.finditer(text))
     spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", text))
     return spans
 
@@ -495,13 +710,30 @@ def route_speech(text, decode, asr):
     return routed, dict(decode, corrected=routed, numeric_speech=spoken)
 
 
-def draft_speech(text, decode, profile, asr, *, verbatim=False):
-    """Apply the selected level to accepted speech only, after routing commands."""
+def draft_speech(
+    text,
+    decode,
+    profile,
+    asr,
+    *,
+    verbatim=False,
+    lists_and_numbers_only=False,
+):
+    """Apply the selected level to accepted speech only, after routing commands.
+
+    When `lists_and_numbers_only=True` (used by Ask / `CONVERSE`), spoken number
+    multipliers/sequences and unambiguous numbered lists are formatted while
+    `medium` prose shortening (`concise_speech`) stays off.
+    """
     if not decode or decode.get("corrected") != text:
+        if not verbatim and lists_and_numbers_only and isinstance(text, str) and text:
+            return format_numbered_list(format_numbers(text))
         return text
     level = "none" if verbatim else getattr(profile, "cleanup_level", DEFAULT_CLEANUP)
     if decode.get("numeric_speech") or (level == "none" and decode.get("heard")):
-        spoken = normalise(decode["heard"]) if level == "none" else decode["numeric_speech"]
+        spoken = normalise(decode["heard"]) if (level == "none" and not lists_and_numbers_only) else decode["numeric_speech"]
+        if not spoken:
+            spoken = text
         fmt = format_numbers if decode.get("numeric_speech") else None
         text = apply_vocabulary(
             spoken,
@@ -510,6 +742,10 @@ def draft_speech(text, decode, profile, asr, *, verbatim=False):
             format_unmatched=fmt,
             protect_numbers=bool(fmt),
         )
+    if not verbatim and (lists_and_numbers_only or level != "none"):
+        text = format_numbered_list(text)
+    if lists_and_numbers_only:
+        return text
     return concise_speech(text) if level == "medium" else text
 
 
