@@ -8677,11 +8677,13 @@ class CompactPill(tk.Tk):
             grouped = bool(self._mac_workspace())
             _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2,
                         fill=MAC_PILL_FILL if grouped else "#292932", outline="#555560")
-            # Four strokes echo the app icon as a continuous Flow wave.
-            for x, height in zip((14, 18, 22, 26), self._idle_wave_heights()):
+            # Four strokes echo the app icon as a continuous Flow wave with purple crest.
+            heights = self._idle_wave_heights()
+            crest = max(range(len(heights)), key=lambda i: heights[i])
+            for i, (x, height) in enumerate(zip((14, 18, 22, 26), heights)):
                 c.create_line(x, (IDLE_H - height) / 2, x, (IDLE_H + height) / 2,
                               width=1.5, capstyle=tk.ROUND,
-                              fill="#bb94ff" if x == 26 and not grouped else "#efeff4")
+                              fill="#bb94ff" if i == crest else "#efeff4")
             return
         ox = self._row_x()
         oy = self._capsule_off

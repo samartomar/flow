@@ -96,7 +96,9 @@ class TestPrimaryPill(unittest.TestCase):
             p._draw()
             self.assertEqual(p._mac_pieces(), [(0, 0, 40, 8, 4, "all")])
             self.assertEqual(p._shell_xy, (576, 813))
-            self.assertEqual([line[1] for line in p.paint.lines[-4:]], ["#efeff4"] * 4)
+            idle_colors = [line[1] for line in p.paint.lines[-4:]]
+            self.assertEqual(idle_colors.count("#bb94ff"), 1)
+            self.assertEqual(idle_colors.count("#efeff4"), 3)
             p._on_enter(SimpleNamespace(x=8, y=4))
             p._draw()
             self.assertEqual(p._shell_xy, (500, 800))
@@ -1381,10 +1383,19 @@ class TestFastHideAndWaveAnimation(unittest.TestCase):
         with mock.patch.object(p, "_capture_workspace", return_value=True):
             self.assertTrue(p._idle_bar())
             initial = p._idle_wave_heights()
-            for _ in range(6):
+            p._draw()
+            colors_start = [line[1] for line in p.paint.lines[-4:]]
+            self.assertEqual(colors_start.count("#bb94ff"), 1)
+            seen_crests = {colors_start.index("#bb94ff")}
+            for _ in range(36):
                 p._frame()
+                p._draw()
+                colors = [line[1] for line in p.paint.lines[-4:]]
+                self.assertEqual(colors.count("#bb94ff"), 1)
+                seen_crests.add(colors.index("#bb94ff"))
             later = p._idle_wave_heights()
             self.assertNotEqual(initial, later)
+            self.assertGreater(len(seen_crests), 1)
             self.assertEqual(len(later), 4)
             self.assertTrue(all(2.0 <= h <= 6.0 for h in later))
 
