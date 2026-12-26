@@ -15,17 +15,16 @@ import Foundation
 
 private let inputMark: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK
 private let escKeyCode: Int64 = 53
-private let guideWidth: CGFloat = 332
-private let guideMarginRight: CGFloat = 16
-private let guideMarginTop: CGFloat = 14
+private let guideWidth: CGFloat = 420
+private let barHeight: CGFloat = 44
+private let guideMarginTop: CGFloat = 12
 private let maxVisibleSteps = 6
 private let tickInterval: TimeInterval = 1.0 / 60.0
 private let mouseTakeoverWindow: TimeInterval = 0.30
-private let mouseTakeoverDistance: CGFloat = 320.0
 private let mouseDragTakeoverDistance: CGFloat = 120.0
 private let takeoverGraceSec: TimeInterval = 1.8
-private let doneAutoHideSec: TimeInterval = 3.0
-private let failedAutoHideSec: TimeInterval = 6.5
+private let doneAutoHideSec: TimeInterval = 5.0
+private let failedAutoHideSec: TimeInterval = 7.5
 private let pausedAutoHideSec: TimeInterval = 300.0
 private let syntheticClickGuardSec: TimeInterval = 0.16
 private let syntheticClickGuardRadius: CGFloat = 16.0
@@ -104,6 +103,13 @@ private struct StepItem {
     let status: String // "completed" | "active" | "pending"
 }
 
+private struct PendingRequest {
+    let id: String
+    let kind: String // "approval" | "question"
+    let title: String
+    let detail: String
+}
+
 private struct ActionCue {
     let kind: String
     let point: CGPoint // top-left desktop coordinates
@@ -147,6 +153,21 @@ private struct ActiveHighlight {
 private final class NonActivatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+}
+
+private final class CommandBarPanel: NSPanel {
+    var allowKey = false
+    override var canBecomeKey: Bool { allowKey }
+    override var canBecomeMain: Bool { false }
+}
+
+private final class CommandInputField: NSTextField {
+    var onRequestFocus: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onRequestFocus?()
+        super.mouseDown(with: event)
+    }
 }
 
 // MARK: - Full-Screen Click-Through Overlay View
@@ -814,21 +835,21 @@ private final class HUDButton: NSButton {
     }
 }
 
-// MARK: - Guide Card View
+// MARK: - Top-Center Floating Command Bar View
 
-private final class GuideCardView: NSView {
+private final class GuideCardView: NSView, NSTextFieldDelegate {
     private let effectView = NSVisualEffectView()
     private let backdropView = NSView()
     private let statusDot = NSView()
-    private let titleLabel = NSTextField(labelWithString: "NOCA")
-    private let modelLabel = NSTextField(labelWithString: "")
+    private let displayLabel = NSTextField(labelWithString: "")
+    private let inputField = CommandInputField()
     private let timerLabel = NSTextField(labelWithString: "0:00")
-    private let steerButton = HUDButton(
-        title: "Steer",
-        fill: hexColor(0x0EA5E9, alpha: 0.22),
-        hoverFill: hexColor(0x0EA5E9, alpha: 0.36),
-        stroke: hexColor(0x38BDF8, alpha: 0.55),
-        labelColor: hexColor(0xE0F2FE)
+    private let micButton = HUDButton(
+        title: "Mic",
+        fill: hexColor(0x334155, alpha: 0.45),
+        hoverFill: hexColor(0x475569, alpha: 0.62),
+        stroke: hexColor(0x94A3B8, alpha: 0.45),
+        labelColor: hexColor(0xE2E8F0)
     )
     private let stopButton = HUDButton(
         title: "Stop",
@@ -838,10 +859,10 @@ private final class GuideCardView: NSView {
         labelColor: hexColor(0xFEE2E2)
     )
     private let resumeButton = HUDButton(
-        title: "Resume",
-        fill: hexColor(0x10B981, alpha: 0.26),
-        hoverFill: hexColor(0x10B981, alpha: 0.42),
-        stroke: hexColor(0x34D399, alpha: 0.70),
+        title: "Carry on",
+        fill: hexColor(0x10B981, alpha: 0.28),
+        hoverFill: hexColor(0x10B981, alpha: 0.44),
+        stroke: hexColor(0x34D399, alpha: 0.72),
         labelColor: hexColor(0xD1FAE5)
     )
     private let endButton = HUDButton(
@@ -851,10 +872,33 @@ private final class GuideCardView: NSView {
         stroke: hexColor(0x94A3B8, alpha: 0.60),
         labelColor: hexColor(0xF1F5F9)
     )
-    private let queryLabel = NSTextField(labelWithString: "")
     private let dividerTop = NSView()
-    private let dividerBottom = NSView()
+    private let replyLabel = NSTextField(wrappingLabelWithString: "")
+    private let approvalTitleLabel = NSTextField(labelWithString: "")
+    private let approvalDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let allowButton = HUDButton(
+        title: "Allow",
+        fill: hexColor(0x10B981, alpha: 0.30),
+        hoverFill: hexColor(0x10B981, alpha: 0.48),
+        stroke: hexColor(0x34D399, alpha: 0.75),
+        labelColor: hexColor(0xECFDF5)
+    )
+    private let allowAllButton = HUDButton(
+        title: "Allow all",
+        fill: hexColor(0x0EA5E9, alpha: 0.24),
+        hoverFill: hexColor(0x0EA5E9, alpha: 0.40),
+        stroke: hexColor(0x38BDF8, alpha: 0.62),
+        labelColor: hexColor(0xE0F2FE)
+    )
+    private let denyButton = HUDButton(
+        title: "Deny",
+        fill: hexColor(0xEF4444, alpha: 0.24),
+        hoverFill: hexColor(0xEF4444, alpha: 0.40),
+        stroke: hexColor(0xF87171, alpha: 0.65),
+        labelColor: hexColor(0xFEE2E2)
+    )
     private let stepsContainer = NSView()
+    private let dividerBottom = NSView()
     private let actionLabel = NSTextField(labelWithString: "")
     private let hintLabel = NSTextField(labelWithString: "Esc to stop")
 
@@ -862,16 +906,25 @@ private final class GuideCardView: NSView {
     var onSteer: (() -> Void)?
     var onResume: (() -> Void)?
     var onEndVoice: (() -> Void)?
+    var onSubmit: ((String) -> Void)?
+    var onMicToggle: (() -> Void)?
+    var onApprove: (() -> Void)?
+    var onApproveAll: (() -> Void)?
+    var onDeny: (() -> Void)?
+    var onRequestInputFocus: (() -> Void)?
+    var onResignInputFocus: (() -> Void)?
 
     private var accentColor = cyanPrimary
     private var stepRowViews: [NSView] = []
-    private var pulsePhase: Double = 0
     private var currentStatus = "running"
+    private var isEditing = false
+    private var lastElapsedText = ""
+    private var lastRenderedSignature = ""
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 14
+        layer?.cornerRadius = 18
         layer?.masksToBounds = true
         layer?.borderWidth = 1.0
         layer?.borderColor = cyanPrimary.withAlphaComponent(0.45).cgColor
@@ -891,23 +944,50 @@ private final class GuideCardView: NSView {
         statusDot.layer?.backgroundColor = cyanBright.cgColor
         addSubview(statusDot)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .bold)
-        titleLabel.textColor = textPrimary
-        addSubview(titleLabel)
+        displayLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        displayLabel.textColor = textPrimary
+        displayLabel.lineBreakMode = .byTruncatingTail
+        displayLabel.maximumNumberOfLines = 1
+        addSubview(displayLabel)
 
-        modelLabel.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        modelLabel.textColor = textMuted
-        modelLabel.lineBreakMode = .byTruncatingTail
-        addSubview(modelLabel)
+        inputField.isBordered = false
+        inputField.isBezeled = false
+        inputField.drawsBackground = false
+        inputField.backgroundColor = .clear
+        if let cell = inputField.cell as? NSTextFieldCell {
+            cell.drawsBackground = false
+            cell.backgroundColor = .clear
+            cell.isScrollable = true
+        }
+        inputField.appearance = NSAppearance(named: .darkAqua)
+        inputField.focusRingType = .none
+        inputField.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        inputField.textColor = textPrimary
+        inputField.isEditable = true
+        inputField.isSelectable = true
+        inputField.isHidden = true
+        inputField.placeholderAttributedString = NSAttributedString(
+            string: "Ask or type a task…",
+            attributes: [
+                .foregroundColor: textMuted,
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
+            ]
+        )
+        inputField.lineBreakMode = .byTruncatingTail
+        inputField.delegate = self
+        inputField.onRequestFocus = { [weak self] in
+            self?.beginEditing()
+        }
+        addSubview(inputField)
 
         timerLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         timerLabel.textColor = textSecondary
         timerLabel.alignment = .right
         addSubview(timerLabel)
 
-        steerButton.target = self
-        steerButton.action = #selector(steerTapped)
-        addSubview(steerButton)
+        micButton.target = self
+        micButton.action = #selector(micTapped)
+        addSubview(micButton)
 
         stopButton.target = self
         stopButton.action = #selector(stopTapped)
@@ -923,15 +1003,38 @@ private final class GuideCardView: NSView {
         endButton.isHidden = true
         addSubview(endButton)
 
-        queryLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        queryLabel.textColor = textSecondary
-        queryLabel.lineBreakMode = .byTruncatingTail
-        queryLabel.maximumNumberOfLines = 1
-        addSubview(queryLabel)
-
         dividerTop.wantsLayer = true
         dividerTop.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         addSubview(dividerTop)
+
+        replyLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .regular)
+        replyLabel.textColor = textPrimary
+        replyLabel.maximumNumberOfLines = 4
+        replyLabel.lineBreakMode = .byWordWrapping
+        addSubview(replyLabel)
+
+        approvalTitleLabel.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        approvalTitleLabel.textColor = hexColor(0xFDE68A)
+        approvalTitleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(approvalTitleLabel)
+
+        approvalDetailLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        approvalDetailLabel.textColor = textSecondary
+        approvalDetailLabel.maximumNumberOfLines = 3
+        approvalDetailLabel.lineBreakMode = .byWordWrapping
+        addSubview(approvalDetailLabel)
+
+        allowButton.target = self
+        allowButton.action = #selector(allowTapped)
+        addSubview(allowButton)
+
+        allowAllButton.target = self
+        allowAllButton.action = #selector(allowAllTapped)
+        addSubview(allowAllButton)
+
+        denyButton.target = self
+        denyButton.action = #selector(denyTapped)
+        addSubview(denyButton)
 
         addSubview(stepsContainer)
 
@@ -952,25 +1055,85 @@ private final class GuideCardView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    var isInputFocused: Bool { isEditing }
+    var commandField: NSTextField { inputField }
+
     @objc private func stopTapped() { onStop?() }
-    @objc private func steerTapped() { onSteer?() }
     @objc private func resumeTapped() { onResume?() }
     @objc private func endTapped() { onEndVoice?() }
+    @objc private func micTapped() { onMicToggle?() }
+    @objc private func allowTapped() { onApprove?() }
+    @objc private func allowAllTapped() { onApproveAll?() }
+    @objc private func denyTapped() { onDeny?() }
+
+    func beginEditing() {
+        isEditing = true
+        displayLabel.isHidden = true
+        inputField.isHidden = false
+        onRequestInputFocus?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if pt.y >= bounds.height - barHeight {
+            beginEditing()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        isEditing = false
+        inputField.isHidden = true
+        displayLabel.isHidden = false
+        onResignInputFocus?()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            let trimmed = inputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            isEditing = false
+            inputField.stringValue = ""
+            inputField.isHidden = true
+            displayLabel.isHidden = false
+            onResignInputFocus?()
+            if !trimmed.isEmpty {
+                onSubmit?(trimmed)
+            }
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            isEditing = false
+            inputField.stringValue = ""
+            inputField.isHidden = true
+            displayLabel.isHidden = false
+            onResignInputFocus?()
+            return true
+        }
+        return false
+    }
 
     func updatePulse(now: TimeInterval) {
-        pulsePhase = now
         let p = 0.5 + 0.5 * sin(now * (2.0 * Double.pi / 1.4))
         statusDot.layer?.opacity = Float(0.55 + 0.45 * p)
     }
-
-    private var lastElapsedText = ""
-    private var lastRenderedSignature = ""
 
     func updateTimerOnly(_ elapsedText: String) {
         if elapsedText != lastElapsedText {
             lastElapsedText = elapsedText
             timerLabel.stringValue = elapsedText
         }
+    }
+
+    private func measureWrappedHeight(_ text: String, font: NSFont, width: CGFloat, maxLines: Int) -> CGFloat {
+        guard !text.isEmpty, width > 10 else { return 0 }
+        let lineH = ceil(font.ascender - font.descender + font.leading)
+        let rect = (text as NSString).boundingRect(
+            with: NSSize(width: width, height: CGFloat(maxLines) * lineH + 4),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font]
+        )
+        return min(CGFloat(maxLines) * lineH + 4, max(lineH + 2, ceil(rect.height) + 2))
     }
 
     func update(
@@ -981,7 +1144,9 @@ private final class GuideCardView: NSView {
         actionText: String,
         summaryText: String,
         summaryIsError: Bool,
-        steps: [StepItem]
+        steps: [StepItem],
+        pendingRequest: PendingRequest?,
+        micActive: Bool
     ) -> CGFloat {
         currentStatus = status
         let isListening = status == "listening"
@@ -989,188 +1154,222 @@ private final class GuideCardView: NSView {
         let isFailed = status == "failed"
         let isPaused = status == "paused"
         let isAwaiting = status == "awaiting_input"
+        let isRunning = status == "running" || status == "planning"
+
         accentColor = isFailed
             ? crimsonStop
             : ((isAwaiting || isPaused) ? amberPrimary : (isDone || isListening ? emeraldGood : cyanPrimary))
-        layer?.borderColor = accentColor.withAlphaComponent(isFailed ? 0.68 : 0.50).cgColor
+        layer?.borderColor = accentColor.withAlphaComponent(isFailed ? 0.70 : 0.52).cgColor
         statusDot.layer?.backgroundColor = (
             isFailed ? crimsonStop : ((isAwaiting || isPaused) ? amberPrimary : (isDone || isListening ? emeraldGood : cyanBright))
         ).cgColor
         actionLabel.textColor = isFailed ? hexColor(0xFCA5A5) : ((isAwaiting || isPaused) ? amberPrimary : (isDone ? emeraldGood : hexColor(0x7DD3FC)))
 
-        // Compact sleek layout for multi-turn "listening", brief "done", "paused", and clear crimson "failed" states
-        if isListening || isDone || isFailed || isPaused {
-            let padX: CGFloat = 13
-            let topRowH: CGFloat = 24
-            let bodyH: CGFloat = isFailed ? 34 : 20
-            let hasSummary = isPaused || (!summaryText.isEmpty && isListening)
-            let summaryH: CGFloat = hasSummary ? 18 : 0
-            let totalH = 12 + topRowH + 5 + bodyH + (hasSummary ? 4 + summaryH : 0) + 12
+        micButton.title = micActive ? "● Live" : "Mic"
+        micButton.fillColor = micActive ? hexColor(0x10B981, alpha: 0.28) : hexColor(0x334155, alpha: 0.45)
+        micButton.hoverFillColor = micActive ? hexColor(0x10B981, alpha: 0.44) : hexColor(0x475569, alpha: 0.62)
+        micButton.strokeColor = micActive ? hexColor(0x34D399, alpha: 0.72) : hexColor(0x94A3B8, alpha: 0.45)
+        micButton.labelColor = micActive ? hexColor(0xD1FAE5) : hexColor(0xE2E8F0)
+        micButton.needsDisplay = true
 
-            steerButton.isHidden = true
-            stopButton.isHidden = !isPaused
-            resumeButton.isHidden = !isPaused
-            timerLabel.isHidden = true
-            dividerTop.isHidden = true
-            stepsContainer.isHidden = true
-            dividerBottom.isHidden = true
-            actionLabel.isHidden = true
-            hintLabel.isHidden = true
-            endButton.isHidden = !(isListening || isFailed)
-            endButton.title = isFailed ? "Dismiss" : "End"
-            endButton.needsDisplay = true
-
-            titleLabel.stringValue = isListening
-                ? "NOCA · Listening"
-                : (isPaused ? "NOCA · Paused" : (isFailed ? "NOCA · Failed" : "NOCA · Done"))
-            titleLabel.textColor = isFailed ? hexColor(0xFEE2E2) : textPrimary
-            modelLabel.stringValue = ""
+        if !isEditing {
+            let displayVal: String
+            let placeholder: String
             if isListening {
-                queryLabel.stringValue = query.isEmpty ? "Speak a task, pause to send" : query
-                queryLabel.maximumNumberOfLines = 1
-                queryLabel.lineBreakMode = .byTruncatingTail
-                queryLabel.textColor = textSecondary
+                displayVal = query
+                placeholder = "Listening… or type a task"
+            } else if isAwaiting && pendingRequest?.kind == "question" {
+                displayVal = ""
+                placeholder = "Type your reply or speak…"
+            } else if isRunning {
+                displayVal = query
+                placeholder = "Type to steer…"
             } else if isPaused {
-                queryLabel.stringValue = query.isEmpty ? "Task paused" : query
-                queryLabel.maximumNumberOfLines = 1
-                queryLabel.lineBreakMode = .byTruncatingTail
-                queryLabel.textColor = textPrimary
-            } else if isFailed {
-                queryLabel.stringValue = summaryText.isEmpty ? "Task failed." : summaryText
-                queryLabel.maximumNumberOfLines = 2
-                queryLabel.lineBreakMode = .byWordWrapping
-                queryLabel.textColor = hexColor(0xFECACA)
+                displayVal = query
+                placeholder = "Type to redirect…"
             } else {
-                queryLabel.stringValue = summaryText.isEmpty ? "Completed." : summaryText
-                queryLabel.maximumNumberOfLines = 1
-                queryLabel.lineBreakMode = .byTruncatingTail
-                queryLabel.textColor = textPrimary
+                displayVal = ""
+                placeholder = "Ask or type a task…"
             }
-            queryLabel.isHidden = false
-
-            frame = NSRect(x: 0, y: 0, width: guideWidth, height: totalH)
-            effectView.frame = bounds
-            backdropView.frame = bounds
-
-            var y = totalH - 12 - topRowH
-            statusDot.frame = NSRect(x: padX, y: y + 8, width: 8, height: 8)
-            if isPaused {
-                let stopW: CGFloat = 46
-                let resW: CGFloat = 60
-                stopButton.frame = NSRect(x: guideWidth - padX - stopW, y: y + 2, width: stopW, height: 20)
-                resumeButton.frame = NSRect(x: stopButton.frame.minX - 6 - resW, y: y + 2, width: resW, height: 20)
-                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: resumeButton.frame.minX - padX - 20, height: 16)
-            } else if isListening || isFailed {
-                let endW: CGFloat = isFailed ? 56 : 44
-                endButton.frame = NSRect(x: guideWidth - padX - endW, y: y + 2, width: endW, height: 20)
-                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: endButton.frame.minX - padX - 20, height: 16)
-            } else {
-                titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: guideWidth - padX * 2 - 14, height: 16)
-            }
-            y -= (5 + bodyH)
-            queryLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: bodyH)
-            if hasSummary {
-                if isPaused {
-                    actionLabel.isHidden = false
-                    actionLabel.textColor = amberPrimary.withAlphaComponent(0.95)
-                    actionLabel.stringValue = summaryText.isEmpty ? "Click Resume or say \"continue\"" : summaryText
-                    y -= (4 + summaryH)
-                    actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
-                } else {
-                    let isErr = summaryIsError || summaryText.hasPrefix("Failed:")
-                    actionLabel.isHidden = false
-                    actionLabel.textColor = isErr ? hexColor(0xFCA5A5) : emeraldGood.withAlphaComponent(0.92)
-                    actionLabel.stringValue = (isErr ? "✕ " : "✓ ") + summaryText
-                    y -= (4 + summaryH)
-                    actionLabel.frame = NSRect(x: padX, y: y + 1, width: guideWidth - padX * 2, height: summaryH)
-                }
-            }
-            return totalH
-        }
-
-        // Standard active task checklist layout
-        titleLabel.stringValue = "NOCA"
-        titleLabel.textColor = textPrimary
-        queryLabel.maximumNumberOfLines = 1
-        queryLabel.lineBreakMode = .byTruncatingTail
-        steerButton.isHidden = false
-        stopButton.isHidden = false
-        resumeButton.isHidden = true
-        endButton.isHidden = true
-        timerLabel.isHidden = false
-        dividerTop.isHidden = false
-        stepsContainer.isHidden = false
-        dividerBottom.isHidden = false
-        actionLabel.isHidden = false
-        hintLabel.isHidden = false
-        queryLabel.isHidden = false
-        queryLabel.textColor = textSecondary
-
-        modelLabel.stringValue = model
-        lastElapsedText = elapsedText
-        timerLabel.stringValue = elapsedText
-        queryLabel.stringValue = query.isEmpty ? "Working on task…" : query
-        actionLabel.stringValue = actionText.isEmpty
-            ? (status == "planning" ? "Planning steps…" : (isAwaiting ? "Waiting for your input" : "Working…"))
-            : actionText
-
-        // Choose up to maxVisibleSteps centered around active step
-        let visibleSteps = selectVisibleSteps(steps)
-        let sig = status + "|" + visibleSteps.map { "\($0.id):\($0.status):\($0.label)" }.joined(separator: ";")
-        if sig != lastRenderedSignature {
-            lastRenderedSignature = sig
-            rebuildStepRows(visibleSteps)
+            displayLabel.isHidden = false
+            inputField.isHidden = true
+            displayLabel.stringValue = displayVal.isEmpty ? placeholder : displayVal
+            displayLabel.textColor = displayVal.isEmpty ? textMuted : textPrimary
+            displayLabel.font = NSFont.systemFont(ofSize: 12.5, weight: displayVal.isEmpty ? .regular : .medium)
+            inputField.stringValue = ""
+            inputField.placeholderAttributedString = NSAttributedString(
+                string: placeholder,
+                attributes: [
+                    .foregroundColor: textMuted,
+                    .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
+                ]
+            )
+        } else {
+            displayLabel.isHidden = true
+            inputField.isHidden = false
         }
 
         let padX: CGFloat = 13
-        let topRowH: CGFloat = 24
-        let queryH: CGFloat = 18
-        let rowH: CGFloat = 20
-        let stepsH = visibleSteps.isEmpty ? CGFloat(20) : CGFloat(visibleSteps.count) * rowH
-        let footerH: CGFloat = 20
+        let contentW = guideWidth - padX * 2
 
-        let totalH = 12 + topRowH + 5 + queryH + 8 + 1 + 8 + stepsH + 8 + 1 + 7 + footerH + 10
+        // Reset optional sheet views
+        dividerTop.isHidden = true
+        replyLabel.isHidden = true
+        approvalTitleLabel.isHidden = true
+        approvalDetailLabel.isHidden = true
+        allowButton.isHidden = true
+        allowAllButton.isHidden = true
+        denyButton.isHidden = true
+        stepsContainer.isHidden = true
+        dividerBottom.isHidden = true
+        actionLabel.isHidden = true
+        hintLabel.isHidden = true
+
+        // Top bar right-hand controls
+        micButton.isHidden = false
+        stopButton.isHidden = !(isRunning || isPaused || isAwaiting)
+        resumeButton.isHidden = !isPaused
+        endButton.isHidden = !(isListening || isDone || isFailed)
+        endButton.title = isListening ? "End" : "Dismiss"
+        endButton.needsDisplay = true
+        timerLabel.isHidden = !isRunning
+        lastElapsedText = elapsedText
+        timerLabel.stringValue = elapsedText
+
+        // Measure drop-down sheet height
+        var sheetH: CGFloat = 0
+        let showApproval = isAwaiting && pendingRequest != nil
+        let showReply = !showApproval && (isDone || isFailed || (isListening && !summaryText.isEmpty) || (isPaused && !summaryText.isEmpty))
+        let showChecklist = isRunning
+
+        var replyH: CGFloat = 0
+        var apTitleH: CGFloat = 0
+        var apDetailH: CGFloat = 0
+        var stepsH: CGFloat = 0
+        let rowH: CGFloat = 20
+
+        if showApproval, let req = pendingRequest {
+            let isQuestion = req.kind == "question"
+            dividerTop.isHidden = false
+            approvalTitleLabel.isHidden = false
+            approvalDetailLabel.isHidden = false
+            approvalTitleLabel.stringValue = req.title.isEmpty ? (isQuestion ? "NOCA needs your reply" : "Approval needed") : req.title
+            approvalDetailLabel.stringValue = req.detail.isEmpty ? "Confirm to proceed." : req.detail
+            apTitleH = 17
+            apDetailH = measureWrappedHeight(approvalDetailLabel.stringValue, font: approvalDetailLabel.font ?? NSFont.systemFont(ofSize: 11.5), width: contentW, maxLines: 3)
+            let btnRowH: CGFloat = isQuestion ? 0 : 26
+            allowButton.isHidden = isQuestion
+            allowAllButton.isHidden = isQuestion
+            denyButton.isHidden = isQuestion
+            sheetH = 1 + 9 + apTitleH + 3 + apDetailH + (isQuestion ? 0 : 10 + btnRowH) + 12
+        } else if showReply {
+            dividerTop.isHidden = false
+            replyLabel.isHidden = false
+            let prefix = isFailed || summaryIsError ? "✕ " : (isPaused ? "⏸ " : "")
+            let body = summaryText.isEmpty ? (isFailed ? "Task failed." : "Done.") : summaryText
+            replyLabel.stringValue = prefix + body
+            replyLabel.textColor = (isFailed || summaryIsError) ? hexColor(0xFECACA) : (isPaused ? hexColor(0xFDE68A) : textPrimary)
+            replyH = measureWrappedHeight(replyLabel.stringValue, font: replyLabel.font ?? NSFont.systemFont(ofSize: 12.0), width: contentW, maxLines: 4)
+            sheetH = 1 + 9 + replyH + 11
+        } else if showChecklist {
+            dividerTop.isHidden = false
+            stepsContainer.isHidden = false
+            dividerBottom.isHidden = false
+            actionLabel.isHidden = false
+            hintLabel.isHidden = false
+            let visibleSteps = selectVisibleSteps(steps)
+            let sig = status + "|" + visibleSteps.map { "\($0.id):\($0.status):\($0.label)" }.joined(separator: ";")
+            if sig != lastRenderedSignature {
+                lastRenderedSignature = sig
+                rebuildStepRows(visibleSteps)
+            }
+            stepsH = visibleSteps.isEmpty ? 20 : CGFloat(visibleSteps.count) * rowH
+            let modelSuffix = model.isEmpty ? "" : " · \(model)"
+            let fallbackAct = status == "planning" ? "Planning steps…" : "Working…"
+            actionLabel.stringValue = (actionText.isEmpty ? fallbackAct : actionText) + modelSuffix
+            sheetH = 1 + 8 + stepsH + 8 + 1 + 7 + 18 + 10
+        }
+
+        let totalH = barHeight + sheetH
         frame = NSRect(x: 0, y: 0, width: guideWidth, height: totalH)
         effectView.frame = bounds
         backdropView.frame = bounds
 
-        var y = totalH - 12 - topRowH
-        statusDot.frame = NSRect(x: padX, y: y + 8, width: 8, height: 8)
-        titleLabel.frame = NSRect(x: padX + 14, y: y + 4, width: 40, height: 16)
+        // Lay out top 44pt pill bar
+        let barY = totalH - barHeight
+        let midY = barY + barHeight / 2.0
+        statusDot.frame = NSRect(x: padX, y: midY - 4, width: 8, height: 8)
 
-        let stopW: CGFloat = 44
-        let steerW: CGFloat = 46
-        let btnH: CGFloat = 20
-        stopButton.frame = NSRect(x: guideWidth - padX - stopW, y: y + 2, width: stopW, height: btnH)
-        steerButton.frame = NSRect(x: stopButton.frame.minX - 6 - steerW, y: y + 2, width: steerW, height: btnH)
-        timerLabel.frame = NSRect(x: steerButton.frame.minX - 42, y: y + 4, width: 36, height: 15)
+        var rightEdge = guideWidth - padX
+        let btnH: CGFloat = 22
+        if !endButton.isHidden {
+            let w: CGFloat = endButton.title == "Dismiss" ? 58 : 42
+            endButton.frame = NSRect(x: rightEdge - w, y: midY - btnH / 2, width: w, height: btnH)
+            rightEdge = endButton.frame.minX - 6
+        }
+        if !stopButton.isHidden {
+            let w: CGFloat = 44
+            stopButton.frame = NSRect(x: rightEdge - w, y: midY - btnH / 2, width: w, height: btnH)
+            rightEdge = stopButton.frame.minX - 6
+        }
+        if !resumeButton.isHidden {
+            let w: CGFloat = 66
+            resumeButton.frame = NSRect(x: rightEdge - w, y: midY - btnH / 2, width: w, height: btnH)
+            rightEdge = resumeButton.frame.minX - 6
+        }
+        let micW: CGFloat = micActive ? 54 : 38
+        micButton.frame = NSRect(x: rightEdge - micW, y: midY - btnH / 2, width: micW, height: btnH)
+        rightEdge = micButton.frame.minX - 6
 
-        let modelX = titleLabel.frame.maxX + 4
-        let modelW = max(0, timerLabel.frame.minX - modelX - 4)
-        modelLabel.frame = NSRect(x: modelX, y: y + 5, width: modelW, height: 14)
-
-        y -= (5 + queryH)
-        queryLabel.frame = NSRect(x: padX, y: y, width: guideWidth - padX * 2, height: queryH)
-
-        y -= 9
-        dividerTop.frame = NSRect(x: padX, y: y, width: guideWidth - padX * 2, height: 1)
-
-        y -= (8 + stepsH)
-        stepsContainer.frame = NSRect(x: padX, y: y, width: guideWidth - padX * 2, height: stepsH)
-        var rowY = stepsH - rowH
-        for row in stepRowViews {
-            row.frame = NSRect(x: 0, y: rowY, width: stepsContainer.bounds.width, height: rowH)
-            rowY -= rowH
+        if !timerLabel.isHidden {
+            let tw: CGFloat = 34
+            timerLabel.frame = NSRect(x: rightEdge - tw, y: midY - 7.5, width: tw, height: 15)
+            rightEdge = timerLabel.frame.minX - 6
         }
 
-        y -= 9
-        dividerBottom.frame = NSRect(x: padX, y: y, width: guideWidth - padX * 2, height: 1)
+        let inputX = padX + 16
+        let inputW = max(80, rightEdge - inputX)
+        displayLabel.frame = NSRect(x: inputX, y: midY - 9, width: inputW, height: 18)
+        inputField.frame = NSRect(x: inputX, y: midY - 9, width: inputW, height: 18)
 
-        y -= (7 + footerH)
-        let hintW: CGFloat = 66
-        hintLabel.frame = NSRect(x: guideWidth - padX - hintW, y: y + 2, width: hintW, height: 15)
-        actionLabel.frame = NSRect(x: padX, y: y + 2, width: hintLabel.frame.minX - padX - 6, height: 16)
+        // Lay out drop-down sheet
+        if sheetH > 0 {
+            var y = barY - 1
+            dividerTop.frame = NSRect(x: padX, y: y, width: contentW, height: 1)
 
+            if showApproval, let req = pendingRequest {
+                y -= (9 + apTitleH)
+                approvalTitleLabel.frame = NSRect(x: padX, y: y, width: contentW, height: apTitleH)
+                y -= (3 + apDetailH)
+                approvalDetailLabel.frame = NSRect(x: padX, y: y, width: contentW, height: apDetailH)
+                if req.kind != "question" {
+                    y -= (10 + 24)
+                    let aw: CGFloat = 60
+                    let allW: CGFloat = 70
+                    let dw: CGFloat = 54
+                    allowButton.frame = NSRect(x: padX, y: y, width: aw, height: 24)
+                    allowAllButton.frame = NSRect(x: allowButton.frame.maxX + 6, y: y, width: allW, height: 24)
+                    denyButton.frame = NSRect(x: allowAllButton.frame.maxX + 6, y: y, width: dw, height: 24)
+                }
+            } else if showReply {
+                y -= (9 + replyH)
+                replyLabel.frame = NSRect(x: padX, y: y, width: contentW, height: replyH)
+            } else if showChecklist {
+                y -= (8 + stepsH)
+                stepsContainer.frame = NSRect(x: padX, y: y, width: contentW, height: stepsH)
+                var rowY = stepsH - rowH
+                for row in stepRowViews {
+                    row.frame = NSRect(x: 0, y: rowY, width: stepsContainer.bounds.width, height: rowH)
+                    rowY -= rowH
+                }
+                y -= 9
+                dividerBottom.frame = NSRect(x: padX, y: y, width: contentW, height: 1)
+                y -= (7 + 18)
+                let hintW: CGFloat = 64
+                hintLabel.frame = NSRect(x: guideWidth - padX - hintW, y: y + 1, width: hintW, height: 15)
+                actionLabel.frame = NSRect(x: padX, y: y + 1, width: hintLabel.frame.minX - padX - 6, height: 16)
+            }
+        }
         return totalH
     }
 
@@ -1187,13 +1386,14 @@ private final class GuideCardView: NSView {
     private func rebuildStepRows(_ steps: [StepItem]) {
         for v in stepRowViews { v.removeFromSuperview() }
         stepRowViews.removeAll()
+        let width = guideWidth - 26
 
         if steps.isEmpty {
-            let row = NSView(frame: NSRect(x: 0, y: 0, width: guideWidth - 26, height: 20))
+            let row = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 20))
             let lbl = NSTextField(labelWithString: currentStatus == "planning" ? "Planning steps…" : "Executing task…")
             lbl.font = NSFont.systemFont(ofSize: 11, weight: .regular)
             lbl.textColor = textMuted
-            lbl.frame = NSRect(x: 18, y: 2, width: row.bounds.width - 18, height: 16)
+            lbl.frame = NSRect(x: 18, y: 2, width: width - 18, height: 16)
             row.addSubview(lbl)
 
             let dot = NSTextField(labelWithString: "●")
@@ -1207,7 +1407,6 @@ private final class GuideCardView: NSView {
             return
         }
 
-        let width = guideWidth - 26
         for step in steps {
             let row = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 20))
             let glyph: String
@@ -1264,6 +1463,7 @@ private final class TakeoverMonitor {
     var ignorePids: Set<Int64> = []
     var statusProvider: () -> String = { "running" }
     var takeoverModeProvider: () -> String = { "full" }
+    var isTypingProvider: () -> Bool = { false }
     var targetWindowRectProvider: () -> CGRect = { .zero }
     var activatedAtProvider: () -> TimeInterval = { 0 }
     var pillFrameProvider: () -> CGRect = { .zero }
@@ -1355,6 +1555,7 @@ private final class TakeoverMonitor {
                 return
             }
             if isBackgroundAx { return }
+            if isTypingProvider() { return }
             if srcPid != 0 || ignorePids.contains(srcPid) { return }
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
@@ -1403,12 +1604,11 @@ private final class TakeoverMonitor {
             return
         }
 
-        if type == .mouseMoved || type == .leftMouseDragged {
+        if type == .leftMouseDragged {
             if isBackgroundAx {
                 moveSamples.removeAll()
                 return
             }
-            // Only abort on pointer motion while actively driving the desktop ("running")
             guard statusProvider() == "running" else {
                 moveSamples.removeAll()
                 return
@@ -1423,8 +1623,7 @@ private final class TakeoverMonitor {
                     let curr = moveSamples[i]
                     totalDist += hypot(curr.x - prev.x, curr.y - prev.y)
                 }
-                let threshold = type == .leftMouseDragged ? mouseDragTakeoverDistance : mouseTakeoverDistance
-                if totalDist >= threshold {
+                if totalDist >= mouseDragTakeoverDistance {
                     triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
                 }
             }
@@ -1451,17 +1650,20 @@ private final class TakeoverMonitor {
 private final class HUDController: NSObject, NSApplicationDelegate {
     private var overlayPanel: NonActivatingPanel!
     private var overlayView: OverlayCanvasView!
-    private var guidePanel: NonActivatingPanel!
+    private var guidePanel: CommandBarPanel!
     private var guideView: GuideCardView!
     private var timer: Timer?
     private let takeoverMonitor = TakeoverMonitor()
 
     private var active = false
+    private var isDucked = false
     private var status = "running"
     private var query = ""
     private var model = ""
     private var summary = ""
     private var summaryIsError = false
+    private var micActive = false
+    private var pendingRequest: PendingRequest?
     private var startedEpochMs: Double = 0
     private var actionText = ""
     private var steps: [StepItem] = []
@@ -1499,8 +1701,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayView.primaryScreenHeight = primaryH
         overlayPanel.contentView = overlayView
 
-        guidePanel = NonActivatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: guideWidth, height: 140),
+        guidePanel = CommandBarPanel(
+            contentRect: NSRect(x: 0, y: 0, width: guideWidth, height: barHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -1510,11 +1712,12 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         guidePanel.hasShadow = true
         guidePanel.ignoresMouseEvents = false
         guidePanel.hidesOnDeactivate = false
+        guidePanel.appearance = NSAppearance(named: .darkAqua)
         guidePanel.sharingType = .readOnly
         guidePanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
         guidePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        guideView = GuideCardView(frame: NSRect(x: 0, y: 0, width: guideWidth, height: 140))
+        guideView = GuideCardView(frame: NSRect(x: 0, y: 0, width: guideWidth, height: barHeight))
         guideView.onStop = { [weak self] in
             self?.hideAll()
             emitJSON(["event": "stop_clicked"])
@@ -1529,6 +1732,33 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self?.hideAll()
             emitJSON(["event": "end_voice_clicked"])
         }
+        guideView.onSubmit = { text in
+            emitJSON(["event": "command_submitted", "text": text])
+        }
+        guideView.onMicToggle = {
+            emitJSON(["event": "mic_toggled"])
+        }
+        guideView.onApprove = {
+            emitJSON(["event": "approve_clicked"])
+        }
+        guideView.onApproveAll = {
+            emitJSON(["event": "approve_all_clicked"])
+        }
+        guideView.onDeny = {
+            emitJSON(["event": "deny_clicked"])
+        }
+        guideView.onRequestInputFocus = { [weak self] in
+            guard let self = self else { return }
+            self.guidePanel.allowKey = true
+            self.guidePanel.makeKey()
+            self.guidePanel.makeFirstResponder(self.guideView.commandField)
+        }
+        guideView.onResignInputFocus = { [weak self] in
+            guard let self = self else { return }
+            self.guidePanel.makeFirstResponder(nil)
+            self.guidePanel.resignKey()
+            self.guidePanel.allowKey = false
+        }
         guidePanel.contentView = guideView
 
         takeoverMonitor.statusProvider = { [weak self] in
@@ -1536,6 +1766,10 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         }
         takeoverMonitor.takeoverModeProvider = { [weak self] in
             self?.takeoverMode ?? "full"
+        }
+        takeoverMonitor.isTypingProvider = { [weak self] in
+            guard let self = self else { return false }
+            return self.guidePanel.allowKey || self.guideView.isInputFocused
         }
         takeoverMonitor.targetWindowRectProvider = { [weak self] in
             self?.targetWindowRect ?? .zero
@@ -1609,6 +1843,14 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             handleNumbers(obj)
         case "highlight":
             handleHighlight(obj)
+        case "duck":
+            let hide = (obj["hidden"] as? Bool) ?? false
+            isDucked = hide
+            if hide {
+                guidePanel.orderOut(nil)
+            } else if active {
+                guidePanel.orderFrontRegardless()
+            }
         case "hide":
             hideAll()
         case "quit":
@@ -1638,6 +1880,17 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             summary = ""
         }
         summaryIsError = (obj["summary_is_error"] as? Bool) ?? false
+        micActive = (obj["mic_active"] as? Bool) ?? (status == "listening")
+        if let pr = obj["pending_request"] as? [String: Any] {
+            pendingRequest = PendingRequest(
+                id: (pr["id"] as? String) ?? "",
+                kind: (pr["kind"] as? String) ?? "approval",
+                title: (pr["title"] as? String) ?? "Approval needed",
+                detail: (pr["detail"] as? String) ?? ""
+            )
+        } else {
+            pendingRequest = nil
+        }
         if let pf = rectFromArray(obj["pill_frame"]) {
             pillFrame = pf
         }
@@ -1721,7 +1974,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         } else {
             overlayPanel.orderOut(nil)
         }
-        guidePanel.orderFrontRegardless()
+        if !isDucked {
+            guidePanel.orderFrontRegardless()
+        }
         ensureTimer()
         takeoverMonitor.setEnabled(takeoverEnabled)
         overlayView.needsDisplay = true
@@ -1778,11 +2033,13 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             actionText: actionText,
             summaryText: summary,
             summaryIsError: summaryIsError,
-            steps: steps
+            steps: steps,
+            pendingRequest: pendingRequest,
+            micActive: micActive
         )
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let originX = visible.maxX - guideWidth - guideMarginRight
+        let originX = visible.midX - guideWidth / 2.0
         let originY = visible.maxY - height - guideMarginTop
         guidePanel.setFrame(NSRect(x: originX, y: originY, width: guideWidth, height: height), display: true)
     }
@@ -1885,7 +2142,13 @@ private final class HUDController: NSObject, NSApplicationDelegate {
 
     private func hideAll() {
         active = false
+        isDucked = false
         doneHideAt = 0
+        pendingRequest = nil
+        micActive = false
+        guidePanel.makeFirstResponder(nil)
+        guidePanel.resignKey()
+        guidePanel.allowKey = false
         takeoverMode = "full"
         targetWindowRect = .zero
         pendingSequence.removeAll()
