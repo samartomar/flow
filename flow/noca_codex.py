@@ -208,6 +208,11 @@ class CodexSession:
                     "features.shell_tool": False,
                     "features.hooks": False,
                     "features.apps": False,
+                    "features.plugins": False,
+                    "features.multi_agent": False,
+                    "features.memories": False,
+                    "features.view_image": False,
+                    "skills.include_instructions": False,
                     "project_doc_max_bytes": 0,
                 },
             }

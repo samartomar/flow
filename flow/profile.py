@@ -531,6 +531,7 @@ class Profile:
         self.noca_enabled: bool = False
         self.noca_auto_approve: bool = False
         self.noca_approval_mode: str = ""
+        self.noca_execution_mode: str = "act"
         self.noca_talkback: bool = False
         self.noca_continuous: bool = False
         self.noca_debug_log: bool = False
@@ -1081,6 +1082,8 @@ class Profile:
             self.noca_auto_approve = take("noca_auto_approve", _flag, False)
             raw_am = take("noca_approval_mode", _text, "")
             self.noca_approval_mode = raw_am if raw_am in ("sensitive", "always", "auto") else ""
+            raw_em = take("noca_execution_mode", _text, "act")
+            self.noca_execution_mode = raw_em if raw_em in ("act", "review", "guide", "dry_run") else "act"
             self.noca_talkback = take("noca_talkback", _flag, False)
             self.noca_continuous = take("noca_continuous", _flag, False)
             self.noca_debug_log = take("noca_debug_log", _flag, False)
@@ -1159,6 +1162,7 @@ class Profile:
             "noca_enabled": self.noca_enabled,
             "noca_auto_approve": self.noca_auto_approve,
             "noca_approval_mode": self.noca_approval_mode,
+            "noca_execution_mode": self.noca_execution_mode if self.noca_execution_mode in ("act", "review", "guide", "dry_run") else "act",
             "noca_talkback": self.noca_talkback,
             "noca_continuous": self.noca_continuous,
             "noca_debug_log": self.noca_debug_log,

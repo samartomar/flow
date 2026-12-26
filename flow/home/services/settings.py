@@ -390,6 +390,12 @@ class SettingsService:
                 return mgr.configure(approval_mode=str(body.get("mode") or ""))
             except ValueError as exc:
                 raise ApiError(str(exc)) from exc
+        if action == "execution_mode":
+            self.api._need_profile()
+            try:
+                return mgr.configure(execution_mode=str(body.get("mode") or ""))
+            except ValueError as exc:
+                raise ApiError(str(exc)) from exc
         if action == "test_model":
             result = mgr.test_vision_model()
             snap = mgr.snapshot()

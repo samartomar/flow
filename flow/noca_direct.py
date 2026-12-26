@@ -64,6 +64,41 @@ _SENSITIVE_ACTION_TEXT_RE = re.compile(
     r"sign\s+out|log\s+out|sudo|chmod|chown|password|credential|secret|token|rm\s+-)\b",
     re.I,
 )
+_FALSE_POSITIVE_ALLOWLIST_RE = re.compile(
+    r"\b(?:allow\s+all\s+cookies|accept\s+cookies|order\s+history|my\s+orders|"
+    r"send\s+feedback|cookie\s+settings)\b",
+    re.I,
+)
+_HIGH_RISK_PAYMENT_RE = re.compile(
+    r"\b(?:pay|payment|checkout|purchase|buy|wire|transfer)\b",
+    re.I,
+)
+_HIGH_RISK_DELETE_RE = re.compile(
+    r"\b(?:delete|remove|trash|erase|wipe|format)\b",
+    re.I,
+)
+_HIGH_RISK_SECURITY_RE = re.compile(
+    r"\b(?:sudo|rm\s+-|password|credential)\b",
+    re.I,
+)
+_OTHER_SENSITIVE_SEND_RE = re.compile(
+    r"\b(?:send|submit|publish|post)\b",
+    re.I,
+)
+_OTHER_SENSITIVE_MISC_RE = re.compile(
+    r"\b(?:wallpaper|set\s+as\s+wallpaper|sign\s+out|log\s+out|overwrite)\b",
+    re.I,
+)
+_TERMINAL_APP_TOKENS = frozenset({
+    "terminal", "iterm", "iterm2", "warp", "alacritty", "kitty", "hyper", "wezterm",
+    "com.apple.terminal", "com.googlecode.iterm2",
+})
+_CHAT_APP_TOKENS = frozenset({
+    "slack", "messages", "whatsapp", "telegram", "discord", "signal", "teams",
+})
+_MAIL_APP_TOKENS = frozenset({
+    "mail", "outlook", "spark", "thunderbird", "superhuman",
+})
 _SAFE_URL_RE = re.compile(r"^https?://[^\s\x00-\x1f]+$", re.I)
 
 DIRECT_SYSTEM_PROMPT = """You are Flow's fast desktop-control agent. You see one screenshot of the user's Mac screen and control it directly using normalized coordinates from 0 to 1000 (origin 0,0 is top-left; 1000,1000 is bottom-right).
@@ -448,9 +483,100 @@ def copy_region_to_clipboard(
         return False
 
 
-def is_direct_batch_sensitive(actions: list[dict], *, confirm_reason: str = "") -> bool:
-    """Return True when a direct vision batch should pause for approval in `sensitive` mode."""
-    hay_parts = [confirm_reason]
+def _app_matches(front_app: str, front_bundle_id: str, tokens: frozenset[str]) -> bool:
+    app_low = str(front_app or "").strip().lower()
+    bid_low = str(front_bundle_id or "").strip().lower()
+    if app_low in tokens or bid_low in tokens:
+        return True
+    app_words = set(re.findall(r"[a-z0-9]+", app_low))
+    bid_parts = set(re.findall(r"[a-z0-9]+", bid_low))
+    for tok in tokens:
+        if "." in tok:
+            if tok in bid_low:
+                return True
+        elif tok in app_words or tok in bid_parts:
+            return True
+    return False
+
+
+def _hotkey_norm_set(act: dict) -> set[str]:
+    raw_keys = act.get("keys") or []
+    out: set[str] = set()
+    for k in raw_keys:
+        s = str(k or "").strip().lower()
+        if s in ("cmd", "command", "meta", "super"):
+            out.add("cmd")
+        elif s in ("enter", "return"):
+            out.add("return")
+        else:
+            out.add(s)
+    return out
+
+
+def classify_action_risk(
+    actions: list[dict],
+    *,
+    front_app: str = "",
+    front_bundle_id: str = "",
+    ax_label: str = "",
+    confirm_reason: str = "",
+) -> dict:
+    """Classify action risk using front-app context, key chords, and allowlisted text."""
+    # 1. App + chord rules
+    is_terminal = _app_matches(front_app, front_bundle_id, _TERMINAL_APP_TOKENS)
+    is_chat = _app_matches(front_app, front_bundle_id, _CHAT_APP_TOKENS)
+    is_mail = _app_matches(front_app, front_bundle_id, _MAIL_APP_TOKENS)
+
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        aname = str(act.get("action") or "").strip().lower()
+        if is_terminal:
+            if aname == "key_press" and str(act.get("key") or "").strip().lower() in ("return", "enter", "space"):
+                return {
+                    "sensitive": True,
+                    "category": "run",
+                    "hand_only": True,
+                    "reason": f"Executing command in {front_app or 'Terminal'}.",
+                }
+            if aname == "hotkey":
+                hk = _hotkey_norm_set(act)
+                if {"cmd", "v"}.issubset(hk):
+                    return {
+                        "sensitive": True,
+                        "category": "run",
+                        "hand_only": True,
+                        "reason": f"Pasting into {front_app or 'Terminal'}.",
+                    }
+        if is_chat:
+            if aname == "key_press" and str(act.get("key") or "").strip().lower() in ("return", "enter"):
+                return {
+                    "sensitive": True,
+                    "category": "send",
+                    "hand_only": False,
+                    "reason": f"Sending message in {front_app or 'chat'}.",
+                }
+            if aname == "hotkey":
+                hk = _hotkey_norm_set(act)
+                if {"cmd", "return"}.issubset(hk):
+                    return {
+                        "sensitive": True,
+                        "category": "send",
+                        "hand_only": False,
+                        "reason": f"Sending message in {front_app or 'chat'}.",
+                    }
+        if is_mail and aname == "hotkey":
+            hk = _hotkey_norm_set(act)
+            if {"cmd", "shift", "d"}.issubset(hk):
+                return {
+                    "sensitive": True,
+                    "category": "send",
+                    "hand_only": False,
+                    "reason": f"Sending email in {front_app or 'Mail'}.",
+                }
+
+    # 2. Text/label inspection with false-positive allowlist stripped first
+    hay_parts = [confirm_reason, ax_label]
     for act in actions:
         if not isinstance(act, dict):
             continue
@@ -459,7 +585,45 @@ def is_direct_batch_sensitive(actions: list[dict], *, confirm_reason: str = "") 
         hay_parts.append(str(act.get("url") or ""))
         hay_parts.append(str(act.get("app") or ""))
     hay = " ".join(p for p in hay_parts if p).strip()
-    return bool(hay and _SENSITIVE_ACTION_TEXT_RE.search(hay))
+    if not hay:
+        return {"sensitive": False, "category": "", "hand_only": False, "reason": ""}
+
+    cleaned = _FALSE_POSITIVE_ALLOWLIST_RE.sub(" ", hay)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return {"sensitive": False, "category": "", "hand_only": False, "reason": ""}
+
+    if _HIGH_RISK_PAYMENT_RE.search(cleaned):
+        return {"sensitive": True, "category": "payment", "hand_only": True, "reason": "Payment or checkout action."}
+    if _HIGH_RISK_DELETE_RE.search(cleaned):
+        return {"sensitive": True, "category": "delete", "hand_only": True, "reason": "Destructive delete/erase action."}
+    if _HIGH_RISK_SECURITY_RE.search(cleaned):
+        return {"sensitive": True, "category": "security", "hand_only": True, "reason": "Privileged or credential action."}
+    if _OTHER_SENSITIVE_SEND_RE.search(cleaned):
+        return {"sensitive": True, "category": "send", "hand_only": False, "reason": "Sending or publishing content."}
+    if _OTHER_SENSITIVE_MISC_RE.search(cleaned):
+        return {"sensitive": True, "category": "sensitive", "hand_only": False, "reason": "Sensitive state-changing action."}
+    return {"sensitive": False, "category": "", "hand_only": False, "reason": ""}
+
+
+def is_direct_batch_sensitive(
+    actions: list[dict],
+    *,
+    confirm_reason: str = "",
+    front_app: str = "",
+    front_bundle_id: str = "",
+    ax_label: str = "",
+) -> bool:
+    """Return True when a direct vision batch should pause for approval in `sensitive` mode."""
+    return bool(
+        classify_action_risk(
+            actions,
+            front_app=front_app,
+            front_bundle_id=front_bundle_id,
+            ax_label=ax_label,
+            confirm_reason=confirm_reason,
+        )["sensitive"]
+    )
 
 
 def summarize_batch(actions: list[dict]) -> str:
@@ -1302,19 +1466,37 @@ class DirectVisionRunner:
                     self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
                     return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
 
+            front_win_info = before_win if isinstance(before_win, dict) else (state.get("front_window") if isinstance(state.get("front_window"), dict) else {})
+            front_app_name = str(front_win_info.get("app_name") or "")
+            front_bundle_id = str(front_win_info.get("bundle_id") or "")
+            ax_labels = []
+            for act in actions:
+                if act.get("action") == "click_control":
+                    info = ax_ref_map.get(str(act.get("ref") or ""))
+                    if info and info.get("label"):
+                        ax_labels.append(str(info["label"]))
+            risk = classify_action_risk(
+                actions,
+                front_app=front_app_name,
+                front_bundle_id=front_bundle_id,
+                ax_label=" ".join(ax_labels),
+                confirm_reason=parsed["confirm_reason"],
+            )
+
             need_approval = False
             if self.execution_mode == "review" or self.approval_mode == "always":
                 need_approval = True
             elif self.approval_mode == "sensitive":
-                need_approval = parsed["needs_confirm"] or is_direct_batch_sensitive(
-                    actions, confirm_reason=parsed["confirm_reason"]
-                )
+                need_approval = parsed["needs_confirm"] or bool(risk["sensitive"])
 
             if need_approval:
                 req_id = f"direct-{round_idx + 1}"
                 title = "Confirm action" if parsed["needs_confirm"] else f"Approve: {batch_summary[:36]}"
-                detail = parsed["confirm_reason"] or batch_summary
-                preview = _batch_target_preview(actions, geometry, ax_ref_map) if self.execution_mode == "review" else None
+                detail = parsed["confirm_reason"] or risk["reason"] or batch_summary
+                preview = _batch_target_preview(actions, geometry, ax_ref_map)
+                preview["hand_only"] = bool(risk["hand_only"])
+                if risk["category"]:
+                    preview["category"] = risk["category"]
                 decision, extra = self._wait_for_approval(title, detail, req_id, preview=preview)
                 if decision == "stop":
                     return {"status": "stopped", "conclusion": "Task stopped.", "used_requests": used_rounds}
