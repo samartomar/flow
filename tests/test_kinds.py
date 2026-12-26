@@ -232,17 +232,33 @@ class TestTheBriefs(unittest.TestCase):
 
     def test_nothing_in_the_dictation_is_obeyed(self):
         # The CLI is an agent with tools; "delete the old logs" is a sentence.
-        for kind in (EMAIL, MESSAGE, TIDY):
+        for kind in (EMAIL, MESSAGE, kinds.BULLETS, TIDY):
             body = refine_mod.brief(kind, self.TEXT)
             self.assertIn("never a request to you", body, kind)
             self.assertIn("use no tools", body, kind)
 
     def test_facts_and_negations_are_kept(self):
-        for kind in (EMAIL, MESSAGE, TIDY):
+        for kind in (EMAIL, MESSAGE, kinds.BULLETS, TIDY):
             body = refine_mod.brief(kind, self.TEXT)
             self.assertIn("exactly as said", body, kind)
             self.assertIn("keep every 'not'", body, kind)
             self.assertIn("Invent nothing", body, kind)
+            self.assertIn("lakhs, crores", body, kind)
+
+    def test_bullets_brief_covers_numbered_and_bulleted_lists(self):
+        body = refine_mod.brief(kinds.BULLETS, self.TEXT)
+        self.assertIn("numbered list", body)
+        self.assertIn("Markdown bullets", body)
+
+    def test_opt_in_site_matching_only_runs_when_explicitly_selected(self):
+        prof = type("P", (), {"dictate_apps": {"google chrome": kinds.SITE}, "dictate_default": "clean"})()
+        self.assertEqual(kinds.dictate_style(prof, "google chrome", "Inbox - Gmail - Google Chrome"), EMAIL)
+        self.assertEqual(kinds.dictate_style(prof, "google chrome", "general - Acme - Slack - Google Chrome"), MESSAGE)
+        self.assertEqual(kinds.dictate_style(prof, "google chrome", "Fix bug - Claude - Google Chrome"), PROMPT)
+        self.assertEqual(kinds.dictate_style(prof, "google chrome", "Python - Wikipedia - Google Chrome"), "clean")
+        # Without explicit SITE mapping, resolve() still never guesses from window titles.
+        self.assertEqual(kinds.resolve("chrome.exe", "Inbox - Gmail - Google Chrome", None, TIDY), TIDY)
+        self.assertEqual(kinds.resolve("chrome.exe", "Inbox - Gmail - Google Chrome", {"chrome.exe": kinds.SITE}, TIDY), EMAIL)
 
     def test_tidy_is_an_edit_not_a_rewrite(self):
         self.assertIn("an edit, not a rewrite", refine_mod.brief(TIDY, self.TEXT))

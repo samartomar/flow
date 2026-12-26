@@ -4205,6 +4205,14 @@ class CompactPill(tk.Tk):
         self._next_style = key
         self._say("Next dictation · " + (kinds.dictate_label(key) if key else "Saved style"))
 
+    def _fast_style_available(self) -> bool:
+        profile = getattr(self.session, "profile", None)
+        if profile is None:
+            return False
+        from . import noca
+
+        return noca._has_fast_model_opt_in(profile) and noca.pick_smart_cleanup_model(profile) is not None
+
     def _begin_dictation_style(self):
         if not self._mac_workspace():
             return
@@ -4213,7 +4221,8 @@ class CompactPill(tk.Tk):
         if self._click_return_mode is not None or self.session.mode != DICTATE:
             return
         app = self._landing_app()
-        key = self._next_style or kinds.dictate_style(self.session.profile, app)
+        title = self.session.target_title if isinstance(getattr(self.session, "target_title", None), str) else ""
+        key = self._next_style or kinds.dictate_style(self.session.profile, app, title=title)
         self._next_style = ""
         self.session.dictate_style = key
         if kinds.valid(key):
@@ -4232,7 +4241,7 @@ class CompactPill(tk.Tk):
                 self._handed_over(words, "not pasted: you moved to another window")
                 self._say("Window changed · Use Paste last")
             return True
-        if (not target or not self._cli_offered() or not kinds.valid(key)
+        if (not target or not (self._cli_offered() or self._fast_style_available()) or not kinds.valid(key)
                 or self._holds_here() or self._draft_at_hold):
             self._say("Writing style skipped · Keeping your words")
             return False
@@ -9005,8 +9014,12 @@ class CompactPill(tk.Tk):
         chosen = here() if callable(here) else kinds.PROMPT
         keys = kinds.keys()
         if self._mac_workspace():
-            chosen = kinds.dictate_style(profile, self._landing_app())
+            landing = self._landing_app()
+            title = self.session.target_title if isinstance(getattr(self.session, "target_title", None), str) else ""
+            chosen = kinds.dictate_style(profile, landing, title=title)
             keys = (*kinds.LOCAL_STYLES, *keys)
+            if kinds.is_browser(landing):
+                keys = (*keys, kinds.SITE)
         self._app_style_var = tk.StringVar(value=chosen)
         for key in keys:
             menu.add_radiobutton(label=kinds.dictate_label(key), value=key,
@@ -9268,7 +9281,8 @@ class CompactPill(tk.Tk):
     def _app_settings_rows(self) -> tuple[tuple[str, str], ...]:
         here = getattr(self.session, "kind_here", None)
         selected = here() if callable(here) else getattr(self.session, "refine_kind", kinds.PROMPT)
-        label = (kinds.dictate_label(kinds.dictate_style(self.session.profile, self._landing_app()))
+        title = self.session.target_title if isinstance(getattr(self.session, "target_title", None), str) else ""
+        label = (kinds.dictate_label(kinds.dictate_style(self.session.profile, self._landing_app(), title=title))
                  if self._mac_workspace() else kinds.get(selected).noun.capitalize())
         return (
             ("Writing style", label),

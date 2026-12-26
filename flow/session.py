@@ -5464,7 +5464,7 @@ class Session:
         profile = self.profile
         return kinds.resolve(
             self.target_app if isinstance(self.target_app, str) else "",
-            "",
+            self.target_title if isinstance(getattr(self, "target_title", None), str) else "",
             getattr(profile, "kinds", None) if profile is not None else None,
             getattr(profile, "refine_kind", kinds.PROMPT) if profile is not None
             else kinds.PROMPT,
@@ -5595,6 +5595,7 @@ class Session:
                     skipped=passed_over, app=app, kind=wanted, name=signed,
                     instructions=styled,
                     health=self.cli_health, use_acp=self.use_acp,
+                    fast_profile=self.profile,
                 )
             except Exception as exc:
                 result = (None, f"refine error: {exc}")

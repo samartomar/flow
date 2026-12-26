@@ -5501,3 +5501,103 @@ def smart_polish_text(
         return None
     return _validate_smart_polish(draft, raw_out)
 
+
+def _has_fast_model_opt_in(profile) -> bool:
+    """True when the user has opted into a fast HTTP model (local, BYOK, NOCA, or Smart)."""
+    if profile is None:
+        return False
+    ep = str(getattr(profile, "noca_endpoint", "") or "").strip()
+    if ep:
+        resolved = _BYOK_PRESET_MAP.get(ep.lower(), ep)
+        if resolved != noca_codex.CODEX_ENDPOINT:
+            return True
+    if bool(getattr(profile, "noca_enabled", False)):
+        return True
+    return getattr(profile, "cleanup_level", "") == "smart"
+
+
+def fast_style_rewrite(
+    prompt: str,
+    profile,
+    *,
+    timeout: float = 12.0,
+) -> tuple[str | None, str]:
+    """Run a text-only Writing style rewrite via the configured fast local/BYOK HTTP model.
+
+    Returns ``(text, label)`` on success, or ``(None, "")`` so ``refine()`` falls back
+    cleanly to the configured agent CLI.
+    """
+    if not _has_fast_model_opt_in(profile):
+        return (None, "")
+    picked = pick_smart_cleanup_model(profile)
+    if picked is None:
+        return (None, "")
+    model, token = picked
+    base_url = str(model.get("base_url") or "").rstrip("/")
+    model_id = str(model.get("id") or "")
+    if not base_url or not model_id:
+        return (None, "")
+    req_timeout = min(max(float(timeout), 1.0), 15.0)
+    host = endpoint_host(base_url)
+    try:
+        if host == "api.anthropic.com":
+            url = f"{base_url}/messages"
+            payload = {
+                "model": model_id,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0,
+                "max_tokens": 1536,
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "x-api-key": token,
+                "anthropic-version": "2023-06-01",
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+            parts = [
+                str(blk.get("text") or "")
+                for blk in (parsed.get("content") or [])
+                if isinstance(blk, dict) and blk.get("type") == "text"
+            ]
+            content = "".join(parts).strip()
+        else:
+            url = f"{base_url}/chat/completions"
+            payload = {
+                "model": model_id,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.0,
+                "max_tokens": 1536,
+            }
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            if host == "openrouter.ai":
+                payload["reasoning"] = {"effort": "none"}
+                headers.update(_OPENROUTER_HEADERS)
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+            choices = parsed.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                return (None, "")
+            content = str((choices[0].get("message") or {}).get("content") or "").strip()
+    except Exception:
+        return (None, "")
+    if not content:
+        return (None, "")
+    label = _short_model_label(model_id) or model_id
+    return (content, label)
+
+

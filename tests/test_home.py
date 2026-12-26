@@ -1614,7 +1614,7 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         self.assertEqual(page["writing"]["name"], "")
         self.assertEqual([k["key"] for k in page["writing"]["kinds"]],
                          (["clean", "verbatim"] if sys.platform == "darwin" else []) +
-                         ["prompt", "email", "message", "tidy"])
+                         ["prompt", "email", "message", "bullets", "tidy"])
 
     def test_the_default_is_saved(self):
         h = Pumped(self)
@@ -1659,7 +1659,25 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self.app_styles(Profile(h.profile.path)), {"notepad.exe": "email"})
         self.assertEqual(page["apps"], [{"exe": "notepad.exe", "instruction": "",
-                                         "kind": "email"}])
+                                         "kind": "email", "is_browser": False}])
+
+    def test_match_site_is_accepted_only_for_browsers_and_mac_syncs_kinds(self):
+        h = Pumped(self)
+        bad, _ = self.post(h, "/api/settings/apps", {"exe": "notepad.exe", "kind": "site"})
+        self.assertEqual(bad, 400)
+        ok, page = self.post(h, "/api/settings/apps", {"exe": "chrome.exe", "kind": "site"})
+        self.assertEqual(ok, 200)
+        self.assertEqual(page["apps"][0]["kind"], "site")
+        self.assertTrue(page["apps"][0]["is_browser"])
+        if sys.platform == "darwin":
+            self.post(h, "/api/settings/writing", {"default": "email"})
+            saved = Profile(h.profile.path)
+            self.assertEqual(saved.dictate_default, "email")
+            self.assertEqual(saved.refine_kind, "email")
+            self.post(h, "/api/settings/apps", {"exe": "mail", "kind": "message"})
+            saved = Profile(h.profile.path)
+            self.assertEqual(saved.dictate_apps["mail"], "message")
+            self.assertEqual(saved.kinds["mail"], "message")
 
     def test_a_kind_that_is_not_one_is_refused(self):
         h = Pumped(self)
@@ -1728,7 +1746,7 @@ class TestStylesAreSeenEditedAndYourOwn(unittest.TestCase):
     def test_the_built_ins_show_the_brief_refine_sends(self):
         from flow import refine
         st = self.styles(self.page(Pumped(self)))
-        self.assertEqual(list(st), ["prompt", "email", "message", "tidy"])
+        self.assertEqual(list(st), ["prompt", "email", "message", "bullets", "tidy"])
         self.assertEqual(st["tidy"]["instructions"], refine.style_text("tidy"))
         self.assertFalse(st["email"]["edited"])
 
