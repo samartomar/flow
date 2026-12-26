@@ -66,10 +66,132 @@ private final class LockedBox<T>: @unchecked Sendable {
     }
 }
 
+private final class NativeFrameGate {
+    static let cols = 256
+    static let rows = 160
+    static let threshold = 8
+    static let maxRects = 32
+    private var baseline: [UInt8]?
+
+    func reset(with image: CGImage) {
+        baseline = sampleGrid(image)
+    }
+
+    func sampleGrid(_ image: CGImage) -> [UInt8]? {
+        let w = Self.cols
+        let h = Self.rows
+        var buf = [UInt8](repeating: 0, count: w * h)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        let ok = buf.withUnsafeMutableBytes { ptr -> Bool in
+            guard let base = ptr.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w,
+                      space: colorSpace,
+                      bitmapInfo: CGImageAlphaInfo.none.rawValue
+                  ) else {
+                return false
+            }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? buf : nil
+    }
+
+    func compare(with image: CGImage) -> [String: Any] {
+        guard let cur = sampleGrid(image) else {
+            return ["changed_rects": [], "changed_area_ratio": 0.0, "caret_only": false, "has_baseline": false]
+        }
+        guard let base = baseline, base.count == cur.count else {
+            baseline = cur
+            return ["changed_rects": [], "changed_area_ratio": 0.0, "caret_only": false, "has_baseline": false]
+        }
+        let topSkipRows = Int(Double(Self.rows) * 0.03)
+        var rawChangedNonBar = 0
+        var runs: [(c0: Int, c1: Int, r0: Int, r1: Int)] = []
+        var openRuns: [Int: Int] = [:]
+        for r in 0..<Self.rows {
+            if r < topSkipRows {
+                openRuns.removeAll()
+                continue
+            }
+            var nextOpen: [Int: Int] = [:]
+            var runStart: Int?
+            for c in 0...Self.cols {
+                let changed: Bool
+                if c < Self.cols {
+                    let idx = r * Self.cols + c
+                    let diff = abs(Int(cur[idx]) - Int(base[idx]))
+                    changed = diff > Self.threshold
+                } else {
+                    changed = false
+                }
+                if changed {
+                    rawChangedNonBar += 1
+                    if runStart == nil { runStart = c }
+                    continue
+                }
+                guard let c0 = runStart else { continue }
+                runStart = nil
+                let c1 = c - 1
+                if let existingIdx = openRuns[c0], runs[existingIdx].c1 == c1 {
+                    runs[existingIdx].r1 = r
+                    nextOpen[c0] = existingIdx
+                } else if runs.count < 256 {
+                    nextOpen[c0] = runs.count
+                    runs.append((c0, c1, r, r))
+                }
+            }
+            openRuns = nextOpen
+        }
+
+        // Convert runs to normalized 0..1000 rects, separating caret-like narrow slivers.
+        var significantRects: [[Double]] = []
+        var significantCells = 0
+        var sawOnlyCaret = rawChangedNonBar > 0
+        for run in runs {
+            let cellW = run.c1 - run.c0 + 1
+            let cellH = run.r1 - run.r0 + 1
+            let x = (Double(run.c0) / Double(Self.cols)) * 1000.0
+            let y = (Double(run.r0) / Double(Self.rows)) * 1000.0
+            let w = (Double(cellW) / Double(Self.cols)) * 1000.0
+            let h = (Double(cellH) / Double(Self.rows)) * 1000.0
+            let isCaretSliver = (w <= 8.0 && h <= 45.0) || (cellW == 1 && cellH <= 6)
+            if isCaretSliver {
+                continue
+            }
+            sawOnlyCaret = false
+            significantCells += cellW * cellH
+            if significantRects.count < Self.maxRects {
+                significantRects.append([
+                    (x * 10.0).rounded() / 10.0,
+                    (y * 10.0).rounded() / 10.0,
+                    (w * 10.0).rounded() / 10.0,
+                    (h * 10.0).rounded() / 10.0,
+                ])
+            }
+        }
+        let bodyCells = max(1, (Self.rows - topSkipRows) * Self.cols)
+        let ratio = Double(significantCells) / Double(bodyCells)
+        let caretOnly = rawChangedNonBar > 0 && sawOnlyCaret
+        return [
+            "changed_rects": significantRects,
+            "changed_area_ratio": (ratio * 1_000_000.0).rounded() / 1_000_000.0,
+            "caret_only": caretOnly,
+            "has_baseline": true,
+        ]
+    }
+}
+
 private final class ControllerState {
     private let lock = NSLock()
     private var axRefs: [String: AXUIElement] = [:]
     private var stateCounter: Int = 0
+    private let frameGate = NativeFrameGate()
 
     func nextStateId() -> String {
         lock.lock()
@@ -88,6 +210,18 @@ private final class ControllerState {
         lock.lock()
         defer { lock.unlock() }
         return axRefs[ref]
+    }
+
+    func resetFrameGate(with image: CGImage) {
+        lock.lock()
+        frameGate.reset(with: image)
+        lock.unlock()
+    }
+
+    func compareFrameGate(with image: CGImage) -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return frameGate.compare(with: image)
     }
 }
 
@@ -676,6 +810,14 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
         captureBounds: captureBounds
     )
     let lumaData = computeLumaGrid(masked.image, width: defaultLumaW, height: defaultLumaH)
+    let resetGate = (boolVal(cmd["reset_frame_gate"]) ?? false) || !lumaOnly
+    let frameGateInfo: [String: Any]
+    if resetGate {
+        state.resetFrameGate(with: masked.image)
+        frameGateInfo = ["changed_rects": [], "changed_area_ratio": 0.0, "caret_only": false, "has_baseline": true]
+    } else {
+        frameGateInfo = state.compareFrameGate(with: masked.image)
+    }
     var imgB64 = ""
     var mediaType = "image/\(format == "png" ? "png" : "jpeg")"
     if !lumaOnly {
@@ -700,6 +842,7 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
         "luma_b64": lumaData?.base64EncodedString() ?? "",
         "luma_w": defaultLumaW,
         "luma_h": defaultLumaH,
+        "frame_gate": frameGateInfo,
         "geometry": [
             "capture_bounds_desktop_px": [
                 "x": captureBounds.origin.x,
@@ -975,6 +1118,91 @@ private func postClick(at pt: CGPoint, button: String, count: Int) {
     }
 }
 
+private func extractActionRef(_ act: [String: Any]) -> String? {
+    if let r = stringVal(act["ref"]), !r.isEmpty { return r }
+    if let t = act["target"] as? [String: Any], let r = stringVal(t["ref"]), !r.isEmpty { return r }
+    return nil
+}
+
+private func resolveFocusedElement() -> AXUIElement? {
+    let pid = frontmostAppPid()
+    if pid > 0 {
+        let appEl = AXUIElementCreateApplication(pid)
+        if let el = focusedElement(on: appEl).element {
+            return el
+        }
+    }
+    let sysWide = AXUIElementCreateSystemWide()
+    return focusedElement(on: sysWide).element
+}
+
+private func axElementCenter(_ el: AXUIElement) -> CGPoint? {
+    let pos = axCopyAttribute(el, kAXPositionAttribute).value
+    let sz = axCopyAttribute(el, kAXSizeAttribute).value
+    guard let b = axBounds(position: pos, size: sz) else { return nil }
+    return CGPoint(x: b.midX, y: b.midY)
+}
+
+private func axIsSettable(_ el: AXUIElement, _ attribute: String) -> Bool {
+    var settable: DarwinBoolean = false
+    let err = AXUIElementIsAttributeSettable(el, attribute as CFString, &settable)
+    return err == .success && settable.boolValue
+}
+
+private func axPerformSelectText(
+    element: AXUIElement,
+    needle: String,
+    selectAll: Bool,
+    occurrence: String
+) -> (ok: Bool, selectedText: String) {
+    if isSecureElement(element) {
+        return (false, "")
+    }
+    let valStr: String = {
+        if let s = axCopyAttribute(element, kAXValueAttribute).value as? String { return s }
+        if let n = axCopyAttribute(element, kAXValueAttribute).value as? NSNumber { return n.stringValue }
+        return ""
+    }()
+    let utf16Len = valStr.utf16.count
+    var cfRange = CFRange(location: 0, length: utf16Len)
+
+    if !selectAll && !needle.isEmpty && needle != "*" {
+        let nsStr = valStr as NSString
+        let options: NSString.CompareOptions = occurrence == "first" ? [] : [.backwards]
+        var found = nsStr.range(of: needle, options: options)
+        if found.location == NSNotFound {
+            var ciOpts = options
+            ciOpts.insert(.caseInsensitive)
+            found = nsStr.range(of: needle, options: ciOpts)
+        }
+        guard found.location != NSNotFound && found.length > 0 else {
+            return (false, "")
+        }
+        cfRange = CFRange(location: found.location, length: found.length)
+    }
+
+    guard axIsSettable(element, kAXSelectedTextRangeAttribute) else {
+        return (false, "")
+    }
+    guard let axVal = AXValueCreate(.cfRange, &cfRange) else {
+        return (false, "")
+    }
+    let err = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axVal)
+    guard err == .success else {
+        return (false, "")
+    }
+    var actualSelected = ""
+    if let selStr = axCopyAttribute(element, kAXSelectedTextAttribute).value as? String {
+        actualSelected = String(selStr.prefix(160))
+    } else if !valStr.isEmpty {
+        let nsStr = valStr as NSString
+        if cfRange.location >= 0 && cfRange.location + cfRange.length <= nsStr.length {
+            actualSelected = String(nsStr.substring(with: NSRange(location: cfRange.location, length: cfRange.length)).prefix(160))
+        }
+    }
+    return (true, actualSelected)
+}
+
 private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [String: Any] {
     let reqId = cmd["id"]
     if !AXIsProcessTrusted() && !CGPreflightPostEventAccess() {
@@ -1029,6 +1257,29 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 didMovePointer = true
                 lastTarget = pt
                 results.append(["action": name, "dispatched": true])
+            } else if let r = extractActionRef(act), let el = state.axElement(for: r) {
+                if let pt = axElementCenter(el) {
+                    if !glideCursor(to: pt, enabled: glide) { return takeoverResponse() }
+                    let count = name == "double_click" ? 2 : (intVal(act["count"]) ?? 1)
+                    let button = name == "right_click" ? "right" : (stringVal(act["button"]) ?? "left").lowercased()
+                    postClick(at: pt, button: button, count: count)
+                    didMovePointer = true
+                    lastTarget = pt
+                    results.append(["action": name, "dispatched": true])
+                } else if name == "click" {
+                    let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                    results.append(["action": name, "dispatched": err == .success])
+                } else {
+                    results.append(["action": name, "dispatched": false])
+                }
+            } else {
+                results.append(["action": name, "dispatched": false])
+            }
+
+        case "focus":
+            if let r = extractActionRef(act), let el = state.axElement(for: r) {
+                let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                results.append(["action": name, "dispatched": err == .success])
             } else {
                 results.append(["action": name, "dispatched": false])
             }
@@ -1056,6 +1307,22 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             }
 
         case "type_text":
+            let targetEl: AXUIElement? = {
+                if let r = extractActionRef(act) { return state.axElement(for: r) }
+                return nil
+            }()
+            if let el = targetEl {
+                if isSecureElement(el) {
+                    var out: [String: Any] = [
+                        "ok": false,
+                        "blocked_secure_field": true,
+                        "error": "Blocked typing into secure field",
+                    ]
+                    if let reqId = reqId { out["id"] = reqId }
+                    return out
+                }
+                _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
             if isFocusedFieldSecure() {
                 var out: [String: Any] = [
                     "ok": false,
@@ -1067,9 +1334,84 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             }
             let text = stringVal(act["text"]) ?? ""
             if !text.isEmpty {
-                postChunkedUnicodeText(text)
+                var insertedViaAX = false
+                if let el = targetEl, axIsSettable(el, kAXSelectedTextAttribute) {
+                    if AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+                        insertedViaAX = true
+                    }
+                }
+                if !insertedViaAX {
+                    postChunkedUnicodeText(text)
+                }
             }
             results.append(["action": name, "dispatched": true])
+
+        case "set_text":
+            let targetEl: AXUIElement? = {
+                if let r = extractActionRef(act) { return state.axElement(for: r) }
+                return resolveFocusedElement()
+            }()
+            if let el = targetEl, isSecureElement(el) {
+                var out: [String: Any] = [
+                    "ok": false,
+                    "blocked_secure_field": true,
+                    "error": "Blocked setting text in secure field",
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
+            }
+            if isFocusedFieldSecure() {
+                var out: [String: Any] = [
+                    "ok": false,
+                    "blocked_secure_field": true,
+                    "error": "Blocked setting text in secure field",
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
+            }
+            let text = stringVal(act["text"]) ?? ""
+            var ok = false
+            if let el = targetEl {
+                _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                if axIsSettable(el, kAXValueAttribute) {
+                    let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFString)
+                    if err == .success {
+                        ok = true
+                    }
+                }
+                if !ok && axIsSettable(el, kAXSelectedTextRangeAttribute) {
+                    let selAll = axPerformSelectText(element: el, needle: "", selectAll: true, occurrence: "last")
+                    if selAll.ok {
+                        postChunkedUnicodeText(text)
+                        ok = true
+                    }
+                }
+            }
+            results.append(["action": name, "dispatched": ok])
+
+        case "select_text":
+            let targetEl: AXUIElement? = {
+                if let r = extractActionRef(act) { return state.axElement(for: r) }
+                return resolveFocusedElement()
+            }()
+            guard let el = targetEl else {
+                results.append(["action": name, "dispatched": false])
+                break
+            }
+            if isSecureElement(el) || isFocusedFieldSecure() {
+                var out: [String: Any] = [
+                    "ok": false,
+                    "blocked_secure_field": true,
+                    "error": "Blocked selecting text in secure field",
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
+            }
+            let needle = stringVal(act["text"]) ?? ""
+            let selectAll = (boolVal(act["select_all"]) ?? false) || needle.isEmpty || needle == "*"
+            let occurrence = (stringVal(act["occurrence"]) ?? "last").lowercased()
+            let res = axPerformSelectText(element: el, needle: needle, selectAll: selectAll, occurrence: occurrence)
+            results.append(["action": name, "dispatched": res.ok, "selected_text": res.selectedText])
 
         case "key_press":
             let keyName = stringVal(act["key"]) ?? ""
@@ -1201,6 +1543,9 @@ private let axBatchAttrs: [String] = [
     kAXSizeAttribute,
     kAXFocusedAttribute,
     kAXChildrenAttribute,
+    kAXSelectedTextAttribute,
+    kAXEnabledAttribute,
+    kAXSelectedAttribute,
 ]
 
 private let interactiveAxRoles: Set<String> = [
@@ -1289,13 +1634,29 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
             if isSecure {
                 valStr = "[REDACTED]"
             } else if let s = rawVal as? String {
-                valStr = String(s.prefix(120))
+                valStr = String(s.prefix(160))
+            } else if let n = rawVal as? NSNumber {
+                valStr = n.stringValue
             } else {
                 valStr = ""
             }
             let bounds = axBounds(position: attrVal(5), size: attrVal(6))
             let focused = axBool(attrVal(7))
             let children = attrVal(8) as? [AXUIElement] ?? []
+            let rawSelText = attrVal(9)
+            let selTextStr: String
+            if isSecure {
+                selTextStr = ""
+            } else if let s = rawSelText as? String {
+                selTextStr = String(s.prefix(120))
+            } else {
+                selTextStr = ""
+            }
+            let enabledVal = attrVal(10)
+            let enabled = enabledVal == nil ? true : axBool(enabledVal)
+            let selectedVal = attrVal(11)
+            let hasSelected = selectedVal != nil
+            let selected = hasSelected ? axBool(selectedVal) : false
 
             let hasLabel = !title.isEmpty || !desc.isEmpty || !valStr.isEmpty
             if interactiveAxRoles.contains(role) || (focused && bounds != nil) || (current.depth <= 2 && hasLabel && bounds != nil) {
@@ -1309,9 +1670,16 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
                     "name": title.isEmpty ? desc : title,
                     "description": desc,
                     "focused": focused,
+                    "enabled": enabled,
                 ]
+                if hasSelected {
+                    node["selected"] = selected
+                }
                 if !valStr.isEmpty {
                     node["value"] = valStr
+                }
+                if !selTextStr.isEmpty {
+                    node["selected_text"] = selTextStr
                 }
                 if let b = bounds {
                     node["bounds"] = [
@@ -1341,6 +1709,7 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
 
     var resp: [String: Any] = [
         "ok": true,
+        "state_id": UUID().uuidString,
         "outline": outlineBox.get(),
         "front_window": front,
     ]

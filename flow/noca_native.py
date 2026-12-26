@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Any, Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -436,6 +437,8 @@ class NativeMacController:
                     "width": int(resp.get("luma_w") or 64),
                     "height": int(resp.get("luma_h") or 36),
                 }
+            if isinstance(resp.get("frame_gate"), dict):
+                state_out["frame_gate"] = dict(resp["frame_gate"])
             return {"ok": True, "data": {"state": state_out}}
 
         if verb == "POST" and norm_path == "/actions":
@@ -448,7 +451,13 @@ class NativeMacController:
                 cmd["restore_cursor"] = body["restore_cursor"]
             if body.get("state_id"):
                 cmd["state_id"] = body["state_id"]
-            return self._send_command(cmd, timeout=timeout)
+            resp = self._send_command(cmd, timeout=timeout)
+            if isinstance(resp, dict):
+                out = dict(resp)
+                results = list(resp.get("results") or []) if isinstance(resp.get("results"), list) else []
+                out.setdefault("data", {"results": results})
+                return out
+            return resp
 
         if verb == "GET" and norm_path == "/accessibility/windows":
             resp = self._send_command({"cmd": "ax_windows"}, timeout=timeout)
@@ -482,11 +491,19 @@ class NativeMacController:
             resp = self._send_command(cmd, timeout=timeout)
             if not resp.get("ok"):
                 return resp
+            outline = list(resp.get("outline") or [])
+            front_win = resp.get("front_window") or {}
+            state_id = str(resp.get("state_id") or f"native-ax-{uuid.uuid4().hex[:12]}")
             return {
                 "ok": True,
                 "data": {
-                    "outline": list(resp.get("outline") or []),
-                    "front_window": resp.get("front_window") or {},
+                    "outline": outline,
+                    "front_window": front_win,
+                    "state": {
+                        "header": {"state_id": state_id},
+                        "outline": outline,
+                        "front_window": front_win,
+                    },
                 },
             }
 

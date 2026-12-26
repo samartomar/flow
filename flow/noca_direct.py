@@ -53,6 +53,8 @@ ALLOWED_DIRECT_ACTIONS = frozenset({
     "copy_region",
     "zoom_click",
     "click_control",
+    "select_text",
+    "inspect",
 })
 _POINTER_ACTIONS = frozenset({"click", "double_click", "right_click", "drag", "zoom_click", "click_control"})
 _VALID_EXECUTION_MODES = frozenset({"act", "review", "guide", "dry_run"})
@@ -130,11 +132,13 @@ Allowed actions:
 - {"action": "copy_region", "x1": 100, "y1": 150, "x2": 600, "y2": 650, "label": "game board"}
 - {"action": "zoom_click", "x": 500, "y": 500, "label": "small icon"}
 - {"action": "click_control", "ref": "c3", "label": "Save"}  (preferred when an AX control ref is listed)
+- {"action": "select_text", "text": "exact phrase", "ref": "optional_ref"}  (highlights text directly via Accessibility — ALWAYS prefer over dragging!)
+- {"action": "inspect", "x": 200, "y": 300, "w": 400, "h": 250, "label": "note text"}  (crops a zoomed region to inspect next round; no click)
 Each action may include an optional short "why" narration string (<=80 chars).
 
 Rules:
 1. Understand the full task first and execute the COMPLETE sequence in ONE turn whenever possible (for example: open_app + type_text + key_press "return"; or click a search input + type_text + key_press "return"; or multiple arrow keys in a row).
-2. Prefer keyboard input over clicking individual keys/buttons one by one (for example: in Calculator use `open_app` "Calculator" + `type_text` "123+456=" + `key_press` "return" in ONE turn instead of clicking 8 buttons!). Never guess raw screen coordinates after a page load, navigation, or menu open.
+2. Prefer keyboard input over clicking individual keys/buttons one by one (for example: in Calculator use `open_app` "Calculator" + `type_text` "123+456=" + `key_press` "return" in ONE turn instead of clicking 8 buttons!). To highlight or select text, ALWAYS prefer `select_text` or keyboard shortcuts (`Cmd+A`, `Shift+Option+Left`, `Cmd+F`) instead of dragging the mouse over small text. Never guess raw screen coordinates after a page load, navigation, or menu open.
 3. Set "needs_confirm": true and explain in "confirm_reason" before irreversible/sensitive actions (sending messages/emails, paying/checkout, deleting files, publishing, changing system wallpaper/settings, logging out).
 4. Set "done": true with a concise, factual 1-sentence "reply" in the SAME turn whenever your action batch finishes the user's request (do NOT take an extra turn just to say done). Include exact values visible on screen.
 5. Set "fallback_to_noca": true (with empty actions) ONLY if the task strictly requires terminal commands, local scripting, or deep multi-page headless research.
@@ -215,6 +219,35 @@ def _sanitize_action(item: object) -> dict | None:
         if not ref:
             return None
         out = {"action": "click_control", "ref": ref}
+        if label:
+            out["label"] = label
+        return _with_why(out)
+    if name == "select_text":
+        raw_text = item.get("text")
+        if raw_text is None:
+            raw_text = item.get("target_text")
+        text = str(raw_text or "")[:500]
+        select_all = bool(item.get("select_all", False))
+        if not text and not select_all:
+            return None
+        out: dict = {"action": "select_text", "text": text}
+        if select_all:
+            out["select_all"] = True
+        ref = str(item.get("ref") or "").strip()[:40]
+        if ref:
+            out["ref"] = ref
+        occ = str(item.get("occurrence") or "").strip().lower()
+        if occ in ("first", "last"):
+            out["occurrence"] = occ
+        if label:
+            out["label"] = label
+        return _with_why(out)
+    if name == "inspect":
+        x = round(_clamp_norm(item.get("x", 250.0)), 1)
+        y = round(_clamp_norm(item.get("y", 250.0)), 1)
+        w = round(max(40.0, min(1000.0, _clamp_norm(item.get("w", 400.0), 400.0))), 1)
+        h = round(max(40.0, min(1000.0, _clamp_norm(item.get("h", 300.0), 300.0))), 1)
+        out = {"action": "inspect", "x": x, "y": y, "w": w, "h": h}
         if label:
             out["label"] = label
         return _with_why(out)
@@ -366,7 +399,7 @@ def split_up_to_next_look(actions: list[dict]) -> list[dict]:
         if is_pointer and (saw_pointer or saw_state_change or saw_open_app):
             break
         out.append(act)
-        if name in ("open_url", "copy_region", "zoom_click"):
+        if name in ("open_url", "copy_region", "zoom_click", "inspect"):
             break
         if name == "open_app":
             saw_open_app = True
@@ -684,6 +717,11 @@ def summarize_batch(actions: list[dict]) -> str:
             parts.append(f"Open {act.get('url', '')[:28]}")
         elif name == "copy_region":
             parts.append(f'Copy region "{label}"' if label else "Copy region")
+        elif name == "select_text":
+            txt = str(act.get("text") or "")[:20]
+            parts.append("Select all" if act.get("select_all") or not txt else f'Select "{txt}"')
+        elif name == "inspect":
+            parts.append(f'Inspect "{label}"' if label else "Inspect region")
         elif name == "wait":
             parts.append("Wait")
     more = f" +{len(actions) - 4}" if len(actions) > 4 else ""
@@ -788,6 +826,14 @@ def _translate_to_controller_action(
         }
     if name == "type_text":
         return {"action": "type_text", "target": {"focused": True}, "text": act["text"]}, None
+    if name == "select_text":
+        target = {"ref": act["ref"]} if act.get("ref") else {"focused": True}
+        ctrl_sel: dict = {"action": "select_text", "target": target, "text": act.get("text", "")}
+        if act.get("select_all"):
+            ctrl_sel["select_all"] = True
+        if act.get("occurrence"):
+            ctrl_sel["occurrence"] = act["occurrence"]
+        return ctrl_sel, None
     if name == "key_press":
         return {"action": "key_press", "target": {"focused": True}, "key": act["key"]}, None
     if name == "hotkey":
@@ -1086,8 +1132,9 @@ class DirectVisionRunner:
         env_context_fn: Callable[[], str] | None = None,
         ax_press_fn: Callable[[str], bool] | None = None,
         fresh_capture_fn: Callable[[], tuple[bytes, dict | None, dict | None]] | None = None,
-        luma_poll_fn: Callable[[], tuple[bytes, int, int, dict | None] | None] | None = None,
+        luma_poll_fn: Callable[[], tuple | None] | None = None,
         on_ledger_span: Callable[[dict], None] | None = None,
+        verify_goal_fn: Callable[[str, str, list[str]], str | None] | None = None,
         native_capture_excludes_hud: bool = False,
     ) -> None:
         self._computer_fn = computer_fn
@@ -1114,8 +1161,10 @@ class DirectVisionRunner:
         self._fresh_capture_fn = fresh_capture_fn
         self._luma_poll_fn = luma_poll_fn
         self._on_ledger_span = on_ledger_span
+        self._verify_goal_fn = verify_goal_fn
         self._native_capture_excludes_hud = bool(native_capture_excludes_hud)
         self._no_change_guard = noca_verify.RollingNoChangeGuard()
+        self._loop_guard = noca_verify.ActionLoopGuard()
 
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()
@@ -1230,7 +1279,7 @@ class DirectVisionRunner:
         with self._decision_lock:
             return self._decision_value
 
-    def run(self, query: str) -> dict:
+    def run(self, query: str, *, prior_ledger: list[str] | None = None) -> dict:
         active_query = str(query or "").strip()
         history_text = self._history.format_context()
         env_header = ""
@@ -1239,17 +1288,18 @@ class DirectVisionRunner:
                 env_header = str(self._env_context_fn() or "").strip()
             except Exception:
                 env_header = ""
-        ledger: list[str] = []
+        ledger: list[str] = [str(e) for e in (prior_ledger or []) if str(e).strip()]
         steps: list[dict] = []
         used_rounds = 0
         last_batch_sig = ""
         repeat_count = 0
         last_verdict = ""
+        pending_inspect_crop: tuple[str, str, str] | None = None  # (b64, media_type, label)
         self._no_change_guard.reset()
+        self._loop_guard.reset()
 
-        # DeskDive-style append-only KV-cache prefix: static system + task context frozen once;
-        # old screenshots are NEVER stored in committed history — only the single live frame
-        # rides on the ephemeral tail user message each round.
+        # DeskDive-style append-only KV-cache prefix with rolling 6-turn window so rounds 7+
+        # never freeze on an identical stale prefix.
         sys_prompt = GUIDE_SYSTEM_PROMPT if self.execution_mode == "guide" else DIRECT_SYSTEM_PROMPT
         prefix_lines: list[str] = []
         if env_header:
@@ -1260,7 +1310,7 @@ class DirectVisionRunner:
             prefix_lines.append("")
             prefix_lines.append(history_text)
         conv_messages: list[dict] = [{"role": "system", "content": sys_prompt}]
-        committed_rounds = 0
+        turn_pairs: list[tuple[dict, dict]] = []
 
         for round_idx in range(self._max_rounds):
             capture_ms = 0.0
@@ -1269,9 +1319,11 @@ class DirectVisionRunner:
             ground_ms = 0.0
             input_ms = 0.0
             settle_ms = 0.0
+            round_action_trace: list[str] = []
+            round_verdict_reason = ""
 
             def _span(verdict: str) -> dict:
-                return {
+                out_span: dict = {
                     "lane": "direct_vision",
                     "round": round_idx + 1,
                     "capture_ms": round(capture_ms, 2),
@@ -1282,6 +1334,11 @@ class DirectVisionRunner:
                     "settle_ms": round(settle_ms, 2),
                     "verdict": verdict,
                 }
+                if round_action_trace:
+                    out_span["actions"] = round_action_trace[:8]
+                if round_verdict_reason:
+                    out_span["verdict_reason"] = round_verdict_reason
+                return out_span
 
             if self._stop_event.is_set():
                 return {"status": "stopped", "conclusion": "Task stopped.", "used_requests": used_rounds}
@@ -1299,6 +1356,7 @@ class DirectVisionRunner:
                     break
             if steered_any:
                 self._no_change_guard.reset()
+                self._loop_guard.reset()
 
             if callable(self._privacy_check_fn):
                 blocked_msg = self._privacy_check_fn()
@@ -1397,15 +1455,26 @@ class DirectVisionRunner:
                 round_user_text = "\n".join(prefix_lines + [""] + tail_lines)
             else:
                 round_user_text = "\n".join(tail_lines)
-            messages = list(conv_messages) + [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": round_user_text},
-                        {"type": "image_url", "image_url": {"url": f"data:{send_media};base64,{send_b64}"}},
-                    ],
-                },
+            tail_content: list[dict] = [
+                {"type": "text", "text": round_user_text},
+                {"type": "image_url", "image_url": {"url": f"data:{send_media};base64,{send_b64}"}},
             ]
+            if pending_inspect_crop is not None:
+                crop_b64, crop_media, crop_lbl = pending_inspect_crop
+                pending_inspect_crop = None
+                tail_content.append({
+                    "type": "text",
+                    "text": f"Zoomed inspection crop ({crop_lbl or 'region'}):",
+                })
+                tail_content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{crop_media};base64,{crop_b64}"},
+                })
+            messages = list(conv_messages)
+            for asst_m, usr_m in turn_pairs[-6:]:
+                messages.append(asst_m)
+                messages.append(usr_m)
+            messages.append({"role": "user", "content": tail_content})
 
             self._emit_progress(
                 f"Step {round_idx + 1} · Thinking…",
@@ -1472,6 +1541,14 @@ class DirectVisionRunner:
                     }
 
             batch_summary = summarize_batch(actions)
+            round_action_trace = [
+                (
+                    f"{a.get('action')}:{a.get('label') or a.get('ref') or a.get('key') or a.get('direction') or a.get('app') or ''}"
+                    if a.get("action") != "type_text"
+                    else "type_text:[omitted]"
+                )[:48]
+                for a in actions[:8]
+            ]
 
             # Dry-run mode: emit overlay cues only, zero OS input dispatched.
             if self.execution_mode == "dry_run":
@@ -1518,21 +1595,91 @@ class DirectVisionRunner:
                 guide_reply = parsed["reply"] or f"Guide: {summarize_batch(guide_actions)}"
                 return {"status": "succeeded", "conclusion": guide_reply, "used_requests": used_rounds, "guide": True}
 
-            batch_sig = json.dumps(actions, sort_keys=True, separators=(",", ":"))
-            if self._fresh_capture_fn is None or last_verdict == "uncertain":
-                if batch_sig == last_batch_sig:
-                    repeat_count += 1
-                else:
-                    last_batch_sig = batch_sig
-                    repeat_count = 1
-                if repeat_count >= 3:
-                    stop_reply = "Stopped repeating the same action — tell me how you'd like to continue."
-                    self._emit_span(_span("repeat_guard"))
+            # Handle read-only `inspect` zoom crop without dispatching any OS input.
+            if len(actions) == 1 and actions[0].get("action") == "inspect":
+                insp = actions[0]
+                loop_dec, loop_reason = self._loop_guard.check_before_execute(actions)
+                if loop_dec == "stop":
+                    round_verdict_reason = loop_reason
+                    stop_reply = "Stopped repeating that step without completing the goal — tell me how you'd like to continue."
+                    self._emit_span(_span("loop_guard"))
                     self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
                     return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
-            else:
-                last_batch_sig = batch_sig
-                repeat_count = 1
+                try:
+                    raw_img_bytes = base64.b64decode(raw_b64)
+                except (ValueError, TypeError):
+                    raw_img_bytes = b""
+                decoded_crop = noca_verify.decode_image_rgb(raw_img_bytes) if raw_img_bytes else None
+                if decoded_crop is not None:
+                    rgb_arr, iw, ih = decoded_crop
+                    x0 = max(0, min(iw - 1, int(round((float(insp["x"]) / 1000.0) * iw))))
+                    y0 = max(0, min(ih - 1, int(round((float(insp["y"]) / 1000.0) * ih))))
+                    cw = max(16, min(iw - x0, int(round((float(insp["w"]) / 1000.0) * iw))))
+                    ch = max(16, min(ih - y0, int(round((float(insp["h"]) / 1000.0) * ih))))
+                    crop_png, _cw, _ch = grounding.crop_rgb_and_encode_png(
+                        rgb_arr.tobytes(), iw, ih, (x0, y0, x0 + cw, y0 + ch), scale=2
+                    )
+                    if crop_png:
+                        pending_inspect_crop = (
+                            base64.b64encode(crop_png).decode("ascii"),
+                            "image/png",
+                            str(insp.get("label") or "region"),
+                        )
+                self._loop_guard.record_executed(actions, verdict="confirmed")
+                ledger.append(f"INSPECTED: {insp.get('label') or 'region'}")
+                if len(conv_messages) == 1:
+                    conv_messages.append({"role": "user", "content": [{"type": "text", "text": round_user_text}]})
+                turn_pairs.append((
+                    {"role": "assistant", "content": json.dumps({"actions": actions, "done": False}, separators=(",", ":"))},
+                    {"role": "user", "content": f"Zoomed crop attached for {insp.get('label') or 'region'}."},
+                ))
+                round_verdict_reason = "inspect_crop"
+                self._emit_span(_span("inspect"))
+                continue
+
+            # Verdict-independent anti-loop, oscillation, and reopen-cooldown guard.
+            loop_dec, loop_reason = self._loop_guard.check_before_execute(actions)
+            if loop_dec == "warn" and last_verdict == "unchanged" and loop_reason == "consecutive_repeat":
+                loop_dec = "stop"
+            if loop_dec == "warn":
+                round_verdict_reason = loop_reason
+                self._loop_guard.record_warned(actions)
+                warn_msg = (
+                    f'STRATEGY_SWITCH ({loop_reason}): You already tried "{batch_summary}" — '
+                    "do NOT repeat it. Switch approach (use select_text, keyboard shortcuts, "
+                    "an AX control ref, inspect zoom, or finish/ask the user)."
+                )
+                ledger.append(warn_msg)
+                if len(conv_messages) == 1:
+                    conv_messages.append({"role": "user", "content": [{"type": "text", "text": round_user_text}]})
+                turn_pairs.append((
+                    {"role": "assistant", "content": json.dumps({"actions": actions, "done": False}, separators=(",", ":"))},
+                    {"role": "user", "content": warn_msg},
+                ))
+                self._emit_span(_span("loop_warn"))
+                if callable(self._verify_goal_fn):
+                    try:
+                        gv = self._verify_goal_fn(active_query, batch_summary, ledger[-6:])
+                        if gv == "complete":
+                            early_reply = parsed["reply"] or "Done."
+                            self._history.add(query, "; ".join(ledger[-4:]), early_reply)
+                            return {"status": "succeeded", "conclusion": early_reply, "used_requests": used_rounds}
+                    except Exception:
+                        pass
+                continue
+            if loop_dec == "stop":
+                round_verdict_reason = loop_reason
+                if last_verdict == "unchanged":
+                    stop_reply = "Stopped repeating an action with no visible screen change — tell me how you'd like to continue."
+                else:
+                    stop_reply = "Stopped repeating that step without completing the goal — tell me how you'd like to continue."
+                self._emit_span(_span("loop_guard"))
+                self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
+                return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
+
+            batch_sig = json.dumps(actions, sort_keys=True, separators=(",", ":"))
+            last_batch_sig = batch_sig
+            repeat_count = 1
 
             front_win_info = before_win if isinstance(before_win, dict) else (state.get("front_window") if isinstance(state.get("front_window"), dict) else {})
             front_app_name = str(front_win_info.get("app_name") or "")
@@ -1574,6 +1721,7 @@ class DirectVisionRunner:
                     ledger.append(f"USER STEER: {extra}")
                     active_query = f"{active_query}\n[Updated direction: {extra}]"
                     self._no_change_guard.reset()
+                    self._loop_guard.reset()
                     continue
                 if decision == "deny":
                     ledger.append(f"DENIED by user: {batch_summary}")
@@ -1865,16 +2013,18 @@ class DirectVisionRunner:
 
             steps = [{**s, "status": "completed"} for s in steps]
             ledger.append(batch_summary)
-            if committed_rounds < 6:
-                if len(conv_messages) == 1:
-                    conv_messages.append({"role": "user", "content": [{"type": "text", "text": round_user_text}]})
-                compact_assistant = json.dumps(
-                    {"actions": actions, "done": bool(parsed["done"])},
-                    separators=(",", ":"),
-                )
-                conv_messages.append({"role": "assistant", "content": compact_assistant})
-                conv_messages.append({"role": "user", "content": f"Executed: {batch_summary}"})
-                committed_rounds += 1
+            if len(conv_messages) == 1:
+                conv_messages.append({"role": "user", "content": [{"type": "text", "text": round_user_text}]})
+            compact_assistant = json.dumps(
+                {"actions": actions, "done": bool(parsed["done"])},
+                separators=(",", ":"),
+            )
+            turn_pairs.append((
+                {"role": "assistant", "content": compact_assistant},
+                {"role": "user", "content": f"Executed: {batch_summary}"},
+            ))
+            if len(turn_pairs) > 8:
+                turn_pairs = turn_pairs[-8:]
 
             if parsed["done"]:
                 self._emit_span(_span("done"))
@@ -1904,6 +2054,7 @@ class DirectVisionRunner:
                 prev_grid = initial_luma_grid
                 last_grid = initial_luma_grid
                 after_win: dict | None = None
+                last_frame_gate: dict | None = None
                 saw_change = False
                 init_body = initial_luma_grid[2:, :].astype(_np.int16)
                 while time.monotonic() < deadline:
@@ -1913,7 +2064,12 @@ class DirectVisionRunner:
                         break
                     if lp is None:
                         break
-                    lb, lw, lh, poll_win = lp
+                    if isinstance(lp, tuple) and len(lp) >= 5:
+                        lb, lw, lh, poll_win, fg_item = lp[:5]
+                        if isinstance(fg_item, dict):
+                            last_frame_gate = fg_item
+                    else:
+                        lb, lw, lh, poll_win = lp
                     after_win = poll_win if isinstance(poll_win, dict) else after_win
                     if not lb or len(lb) != lw * lh:
                         break
@@ -1935,27 +2091,52 @@ class DirectVisionRunner:
                         break
                     self._sleep(0.05)
                 settle_ms = (time.monotonic() - t_settle) * 1000.0
-                win_changed = bool(
-                    isinstance(before_win, dict)
-                    and isinstance(after_win, dict)
-                    and (
-                        before_win.get("window_id") != after_win.get("window_id")
-                        or before_win.get("title") != after_win.get("title")
-                        or before_win.get("bundle_id") != after_win.get("bundle_id")
+                if last_frame_gate is not None:
+                    roi_norm: tuple[float, float, float, float] | None = None
+                    if primary_norm_pt is not None:
+                        roi_norm = (
+                            max(0.0, primary_norm_pt[0] - 80.0),
+                            max(0.0, primary_norm_pt[1] - 80.0),
+                            min(1000.0, primary_norm_pt[0] + 80.0),
+                            min(1000.0, primary_norm_pt[1] + 80.0),
+                        )
+                    fg_res = noca_verify.verify_frame_gate(
+                        last_frame_gate,
+                        roi_norm,
+                        before_win=before_win,
+                        after_win=after_win,
                     )
-                )
-                final_diff = _np.abs(last_grid[2:, :].astype(_np.int16) - init_body)
-                final_changed_cells = int((final_diff >= 10).sum())
-                final_max_cell = int(final_diff.max()) if final_diff.size else 0
-                if win_changed:
-                    verdict = "confirmed"
-                    ledger.append("VERIFIED: window changed")
-                elif saw_change or final_changed_cells >= 2 or final_max_cell >= 20:
-                    verdict = "confirmed"
-                    ledger.append("VERIFIED: visible change detected")
+                    verdict = str(fg_res.get("verdict") or "uncertain")
+                    round_verdict_reason = str(fg_res.get("reason") or "")
+                    if verdict == "confirmed":
+                        ledger.append(f"VERIFIED: {round_verdict_reason or 'visible change detected'}")
+                    elif verdict == "unchanged":
+                        ledger.append(f"WARNING: no meaningful change ({round_verdict_reason or 'unchanged'}) — do not repeat blindly")
                 else:
-                    verdict = "unchanged"
-                    ledger.append("WARNING: no visible change detected — do not repeat blindly")
+                    win_changed = bool(
+                        isinstance(before_win, dict)
+                        and isinstance(after_win, dict)
+                        and (
+                            before_win.get("window_id") != after_win.get("window_id")
+                            or before_win.get("title") != after_win.get("title")
+                            or before_win.get("bundle_id") != after_win.get("bundle_id")
+                        )
+                    )
+                    final_diff = _np.abs(last_grid[2:, :].astype(_np.int16) - init_body)
+                    final_changed_cells = int((final_diff >= 10).sum())
+                    final_max_cell = int(final_diff.max()) if final_diff.size else 0
+                    if win_changed:
+                        verdict = "confirmed"
+                        round_verdict_reason = "window_changed"
+                        ledger.append("VERIFIED: window changed")
+                    elif saw_change or final_changed_cells >= 2 or final_max_cell >= 20:
+                        verdict = "confirmed"
+                        round_verdict_reason = "luma_changed"
+                        ledger.append("VERIFIED: visible change detected")
+                    else:
+                        verdict = "unchanged"
+                        round_verdict_reason = "no_visible_change"
+                        ledger.append("WARNING: no visible change detected — do not repeat blindly")
                 guard_sig = json.dumps(
                     [{"action": a.get("action"), "label": a.get("label"), "key": a.get("key"), "direction": a.get("direction")} for a in actions],
                     sort_keys=True,
@@ -1963,10 +2144,20 @@ class DirectVisionRunner:
                 )
                 self._emit_span(_span(verdict))
                 last_verdict = verdict
-                if self._no_change_guard.record(guard_sig, primary_norm_pt, verdict):
+                loop_post = self._loop_guard.record_executed(actions, verdict=verdict)
+                if loop_post == "stop" or self._no_change_guard.record(guard_sig, primary_norm_pt, verdict):
                     stop_reply = "Stopped because the screen did not change after repeating that action."
                     self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
                     return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
+                if callable(self._verify_goal_fn) and round_idx >= 2:
+                    try:
+                        gv = self._verify_goal_fn(active_query, batch_summary, ledger[-6:])
+                        if gv == "complete":
+                            early_reply = parsed["reply"] or "Done."
+                            self._history.add(query, "; ".join(ledger[-4:]), early_reply)
+                            return {"status": "succeeded", "conclusion": early_reply, "used_requests": used_rounds}
+                    except Exception:
+                        pass
             elif self._fresh_capture_fn is not None:
                 t_settle = time.monotonic()
                 self._sleep(0.15)
@@ -2046,12 +2237,14 @@ class DirectVisionRunner:
 
                 self._emit_span(_span(verdict))
                 last_verdict = verdict
+                loop_post = self._loop_guard.record_executed(actions, verdict=verdict)
                 hit_guard = self._no_change_guard.record(batch_sig, primary_desktop_pt, verdict)
-                if hit_guard:
+                if loop_post == "stop" or hit_guard:
                     stop_reply = "Stopped repeating an action with no visible screen change — tell me how you'd like to continue."
                     self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
                     return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
             else:
+                self._loop_guard.record_executed(actions, verdict=verdict)
                 self._emit_span(_span(verdict))
 
             if parsed["done"]:

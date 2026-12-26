@@ -537,7 +537,7 @@ _FAST_AX_DISQUALIFIERS = (
     "email", "send ", "delete ", "rm ", "file transfer",
 )
 _FAST_AX_ALLOWED_ACTIONS = frozenset({
-    "press", "click", "focus", "select", "invoke",
+    "press", "click", "focus", "select", "invoke", "select_text",
     "type_text", "set_text", "set_value", "key_press", "hotkey", "wait",
 })
 
@@ -702,7 +702,12 @@ def format_compact_ax_table(
 
     lines: list[str] = []
     ref_map: dict[str, dict] = {}
+    total_chars = 0
     for seq_num, (_orig_idx, _tier, raw_ref, role, name, value, text, actions, focused, bounds) in enumerate(selected, 1):
+        orig_node = outline[_orig_idx] if 0 <= _orig_idx < len(outline) and isinstance(outline[_orig_idx], dict) else {}
+        selected_text = _extract_ax_field(orig_node, "selected_text")
+        is_selected = orig_node.get("selected") is True
+        is_disabled = orig_node.get("enabled") is False
         short_id = str(seq_num)
         ref_map[short_id] = {
             "real_ref": raw_ref,
@@ -710,9 +715,12 @@ def format_compact_ax_table(
             "name": name,
             "value": value,
             "text": text,
+            "selected_text": selected_text,
             "actions": actions,
             "bounds": bounds,
             "focused": focused,
+            "selected": is_selected,
+            "enabled": not is_disabled,
         }
         parts = [f"[{short_id}]", role or "node"]
         if name:
@@ -721,11 +729,21 @@ def format_compact_ax_table(
             parts.append(f"val={json.dumps(value[:40], ensure_ascii=False)}")
         elif text:
             parts.append(f"txt={json.dumps(text[:40], ensure_ascii=False)}")
+        if selected_text:
+            parts.append(f"sel={json.dumps(selected_text[:32], ensure_ascii=False)}")
         if actions:
             parts.append("[" + ",".join(actions[:5]) + "]")
         if focused:
             parts.append("(focused)")
-        lines.append(" ".join(parts))
+        if is_selected:
+            parts.append("(selected)")
+        if is_disabled:
+            parts.append("(disabled)")
+        line = " ".join(parts)
+        if lines and (total_chars + len(line) + 1) > 3800:
+            break
+        lines.append(line)
+        total_chars += len(line) + 1
     return "\n".join(lines), ref_map
 
 
@@ -862,7 +880,7 @@ def parse_fast_ax_plan_full(raw_content: str, ref_map: dict[str, dict]) -> tuple
             else:
                 return None
         elif target.get("focused") is True:
-            if name not in ("type_text", "key_press", "hotkey"):
+            if name not in ("type_text", "key_press", "hotkey", "select_text", "set_text"):
                 return None
         else:
             return None
@@ -907,13 +925,27 @@ def format_spoken_feedback(kind: str, text: str) -> str:
         return raw
     if kind in ("approval", "question"):
         return raw[:180] if len(raw) > 180 else raw
-    # Result / failure: keep at most 1-2 short sentences within 180 chars.
+    # Result / failure: keep spoken output crisp (1 sentence, <=120 chars for results)
+    # and drop noisy long parenthetical debug clauses. Full text remains in the HUD card.
     if kind == "failure":
         low_raw = raw.lower()
         if "runner_active" in low_raw or "runner active" in low_raw:
             return "Previous task is still stopping. Please try again in a second."
         if "model_http_429" in low_raw or "rate limit" in low_raw:
             return "Model is rate limited right now. Try another model or Codex."
+    if kind == "result":
+        stripped = re.sub(r"\s*\([^)]{26,}\)", "", raw)
+        stripped = re.sub(r"\s*\((?:displayed|shown|formatted)\s+as\b[^)]*\)", "", stripped, flags=re.I)
+        stripped = " ".join(stripped.split())
+        if stripped:
+            raw = stripped
+        sentences = re.split(r"(?<=[.!?])\s+", raw)
+        picked = sentences[0]
+        if len(sentences) > 1 and len(picked) < 90 and len(picked) + 1 + len(sentences[1]) <= 120:
+            picked = f"{picked} {sentences[1]}"
+        if len(picked) > 120:
+            picked = picked[:117].rsplit(" ", 1)[0] + "…"
+        return picked
     sentences = re.split(r"(?<=[.!?])\s+", raw)
     picked = sentences[0]
     if len(sentences) > 1 and len(picked) < 90 and len(picked) + 1 + len(sentences[1]) <= 180:
@@ -968,6 +1000,132 @@ def _stem_echo_word(word: str) -> str:
     if len(w) >= 5 and w.endswith("s") and not w.endswith("ss"):
         return w[:-1]
     return w
+
+
+_ECHO_CONTROL_WORDS = frozenset({
+    "stop", "cancel", "pause", "halt", "quit", "abort", "approve", "deny",
+})
+_ECHO_EXPANDED_FILLER = frozenset({
+    "crore", "crores", "lakh", "lakhs", "lac", "lacs",
+    "thousand", "million", "billion", "hundred", "equals", "equal", "times", "into",
+})
+
+
+def _echo_tokens_and_stems(text: str) -> tuple[list[str], list[str]]:
+    norm = _normalize_voice_phrase(text)
+    if not norm:
+        return [], []
+    words = [w for w in norm.split() if w]
+    filtered = [w for w in words if w not in _ECHO_EXPANDED_FILLER and not w.isdigit()]
+    stems = [_stem_echo_word(w) for w in filtered]
+    return filtered, stems
+
+
+def _is_control_utterance(text: str) -> bool:
+    words = _normalize_voice_phrase(text).split()
+    return bool(words) and (
+        (len(words) == 1 and words[0] in _ECHO_CONTROL_WORDS)
+        or any(w in ("stop", "cancel", "halt", "abort") for w in words)
+    )
+
+
+def _match_echo_stems(heard_words: list[str], heard_stems: list[str], spoken_words: list[str], spoken_stems: list[str]) -> list[int]:
+    """Return ordered indices in `spoken_stems` matched by `heard_stems`."""
+    if not heard_stems or not spoken_stems:
+        return []
+    hits: list[int] = []
+    spoken_set = set(spoken_stems)
+    pos = 0
+    for hw, hs in zip(heard_words, heard_stems):
+        matched_idx: int | None = None
+        for idx in range(pos, len(spoken_stems)):
+            if spoken_stems[idx] == hs or (
+                len(hw) >= 3 and len(spoken_words[idx]) >= 3
+                and difflib.SequenceMatcher(None, hw, spoken_words[idx]).ratio() >= 0.78
+            ):
+                matched_idx = idx
+                break
+        if matched_idx is not None:
+            hits.append(matched_idx)
+            pos = matched_idx + 1
+        elif hs in spoken_set:
+            hits.append(spoken_stems.index(hs))
+    return hits
+
+
+class _SpokenRecord:
+    __slots__ = ("text", "ts", "words", "stems", "heard_to")
+
+    def __init__(self, text: str, ts: float) -> None:
+        self.text = text
+        self.ts = ts
+        words, stems = _echo_tokens_and_stems(text)
+        self.words = words
+        self.stems = stems
+        self.heard_to: int | None = None
+
+
+class TranscriptEchoTracker:
+    """Freefall-inspired echo tracker with `heard_to` cursor for pause-split TTS echoes."""
+
+    def __init__(self, *, window_sec: float = 30.0, keep: int = 4) -> None:
+        self._window_sec = max(5.0, float(window_sec))
+        self._keep = max(1, int(keep))
+        self._recent: list[_SpokenRecord] = []
+
+    def clear(self) -> None:
+        self._recent.clear()
+
+    def note(self, text: str, now: float) -> None:
+        raw = str(text or "").strip()
+        if not raw:
+            return
+        rec = _SpokenRecord(raw, float(now))
+        if rec.stems:
+            self._recent.append(rec)
+            if len(self._recent) > self._keep:
+                self._recent = self._recent[-self._keep :]
+
+    def is_echo(self, heard: str, now: float) -> bool:
+        t = float(now)
+        self._recent = [r for r in self._recent if (t - r.ts) <= self._window_sec and (t - r.ts) >= -1.0]
+        if not self._recent:
+            return False
+        if _is_control_utterance(heard):
+            return False
+        h_words, h_stems = _echo_tokens_and_stems(heard)
+        if not h_stems:
+            return False
+        for rec in reversed(self._recent):
+            # Exact / substring echo check on raw normalized text.
+            if is_tts_echo(heard, rec.text, max(0.0, min(_ECHO_WINDOW_SEC, t - rec.ts))) and (t - rec.ts) <= 12.0:
+                hits = _match_echo_stems(h_words, h_stems, rec.words, rec.stems)
+                if hits:
+                    rec.heard_to = max(rec.heard_to or 0, hits[-1])
+                return True
+            # Split-utterance continuation: compare non-numeric content words against spoken record
+            # even when Indian/English voices expand numbers and insert a pause.
+            hits = _match_echo_stems(h_words, h_stems, rec.words, rec.stems)
+            if not hits:
+                continue
+            ratio = len(hits) / float(len(h_stems))
+            if len(h_stems) >= 3 and ratio >= 0.60:
+                if rec.heard_to is not None and min(hits) >= max(0, rec.heard_to - 2):
+                    rec.heard_to = max(rec.heard_to, hits[-1])
+                    return True
+                if ratio >= 0.72:
+                    rec.heard_to = max(rec.heard_to or 0, hits[-1])
+                    return True
+            # Single trailing stray word immediately after a split reply was already heard.
+            if (
+                len(h_stems) == 1
+                and rec.heard_to is not None
+                and hits[0] >= max(0, rec.heard_to - 1)
+                and (t - rec.ts) <= 15.0
+            ):
+                rec.heard_to = max(rec.heard_to, hits[0])
+                return True
+        return False
 
 
 def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
@@ -1816,6 +1974,35 @@ def resolve_role_models(
         for role in ("planner", "terminal_use", "browser_use"):
             routes[role] = fast
     return routes
+
+
+def resolve_fast_verifier_model(
+    primary_model: dict,
+    available_models: list[dict] | None = None,
+) -> dict | None:
+    """Return a distinct small local verifier model on a *separate* loopback port, if any.
+
+    Never returns a model sharing `primary_model["base_url"]`, so single-slot brokers
+    (like Splash) never evict and cold-reload the resident vision model.
+    """
+    if not available_models:
+        return None
+    primary_id = str(primary_model.get("id") or "")
+    primary_url = str(primary_model.get("base_url") or "").rstrip("/")
+    if is_remote_endpoint(primary_url):
+        return None
+    for cand in available_models:
+        if not isinstance(cand, dict):
+            continue
+        cid = str(cand.get("id") or "")
+        curl = str(cand.get("base_url") or "").rstrip("/")
+        if not cid or not curl or cid == primary_id or curl == primary_url:
+            continue
+        if is_remote_endpoint(curl):
+            continue
+        if _is_fast_text_model(cand):
+            return cand
+    return None
 
 
 def _pick_reasoning_effort(model_info: dict) -> str | None:
@@ -2673,6 +2860,7 @@ class NocaManager:
         self._codex_session: noca_codex.CodexSession | None = None
         self._direct_history = noca_direct.DirectVisionHistory()
         self._direct_runner: noca_direct.DirectVisionRunner | None = None
+        self._fast_ax_handoff: dict[str, list[str]] = {}
         self._arbiter = noca_arbiter.TaskArbiter()
         self._undo_journal = noca_arbiter.ActionUndoJournal()
         self._last_guide_annotation: list[dict] = []
@@ -3725,6 +3913,31 @@ class NocaManager:
             self._recent_turns.clear()
         self._direct_history.clear()
 
+    def _desktop_request(
+        self,
+        method: str,
+        route: str,
+        *,
+        payload: dict | None = None,
+        timeout: float = 10.0,
+        prefer_native: bool = True,
+    ) -> dict:
+        """Route desktop window/capture/action requests to `flow-noca-ctrl` when usable."""
+        computer_patched = (
+            "_computer_request" in self.__dict__
+            or type(self)._computer_request is not NocaManager._computer_request
+        )
+        if prefer_native and sys.platform == "darwin" and not computer_patched and self._native_ctrl is not None:
+            can_use = bool(self._native_ctrl_injected)
+            if not can_use:
+                cap_fn = getattr(self._native_ctrl, "can_capture", None)
+                act_fn = getattr(self._native_ctrl, "can_act", None)
+                if callable(cap_fn) and callable(act_fn):
+                    can_use = bool(cap_fn() and act_fn())
+            if can_use:
+                return self._native_ctrl.request(method, route, payload=payload, timeout=timeout)
+        return self._computer_request(method, route, payload=payload, timeout=timeout)
+
     def _computer_request(
         self,
         method: str,
@@ -3829,9 +4042,9 @@ class NocaManager:
 
     def lock_active_window(self) -> dict:
         """Restrict NOCA capture and actions strictly to the currently active window."""
-        if not (self.token_path.is_file() and self.ca_path.is_file()):
+        if not (self.token_path.is_file() and self.ca_path.is_file()) and not self._native_ctrl_available():
             raise RuntimeError("Screen controller is not running yet.")
-        win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+        win_env = self._desktop_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
         roots = ((win_env.get("data") or {}).get("roots")) or []
         non_flow = [
             r for r in roots
@@ -4441,10 +4654,10 @@ class NocaManager:
             )
         if kind == "key_sequence":
             keys = [str(k) for k in (cmd.get("keys") or []) if str(k).strip()]
-            if not keys or not (self.token_path.is_file() and self.ca_path.is_file()):
+            if not keys or (not (self.token_path.is_file() and self.ca_path.is_file()) and not self._native_ctrl_available()):
                 return None
             try:
-                win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+                win_env = self._desktop_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
                 roots = ((win_env.get("data") or {}).get("roots")) or []
                 chosen = next(
                     (r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and (r.get("focused") or r.get("active"))),
@@ -4455,12 +4668,12 @@ class NocaManager:
                 root_id = str(chosen.get("root_id") or "")
                 if not root_id:
                     return None
-                shot = self._computer_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
+                shot = self._desktop_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
                 state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
                 if not state_id:
                     return None
                 actions = [{"action": "key_press", "target": {"focused": True}, "key": k} for k in keys]
-                res = self._computer_request(
+                res = self._desktop_request(
                     "POST",
                     "/actions",
                     payload={"state_id": state_id, "actions": actions, "deadline_ms": 10000},
@@ -4533,10 +4746,10 @@ class NocaManager:
                 return f"Volume {op}."
             return None
         if kind in ("hotkey", "scroll"):
-            if not (self.token_path.is_file() and self.ca_path.is_file()):
+            if not (self.token_path.is_file() and self.ca_path.is_file()) and not self._native_ctrl_available():
                 return None
             try:
-                win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+                win_env = self._desktop_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
                 roots = ((win_env.get("data") or {}).get("roots")) or []
                 chosen = next(
                     (r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and (r.get("focused") or r.get("active"))),
@@ -4548,7 +4761,7 @@ class NocaManager:
                 bounds = chosen.get("bounds") or {}
                 if not root_id:
                     return None
-                shot = self._computer_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
+                shot = self._desktop_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
                 state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
                 if not state_id:
                     return None
@@ -4566,7 +4779,7 @@ class NocaManager:
                         "amount": int(cmd["amount"]),
                     }
                     done_msg = f"Scrolled {cmd['direction']}."
-                res = self._computer_request("POST", "/actions", payload={"state_id": state_id, "actions": [action], "deadline_ms": 8000}, timeout=8.0)
+                res = self._desktop_request("POST", "/actions", payload={"state_id": state_id, "actions": [action], "deadline_ms": 8000}, timeout=8.0)
                 results = (res.get("data") or {}).get("results") or []
                 if res.get("ok") and results and results[0].get("dispatched"):
                     if kind == "scroll":
@@ -4792,6 +5005,13 @@ class NocaManager:
         if sys.platform != "darwin" or not (services.get("computer_ready") or can_use_native) or not should_try_fast_ax(text):
             return None
         dispatch = self._native_ctrl.request if can_use_native else self._computer_request
+
+        def _skip_fast_ax(reason: str) -> None:
+            try:
+                self.log_event("fast_ax_skip", task_id=task_id, reason=reason, use_native=can_use_native)
+            except Exception:
+                pass
+
         # Handle "Open <App> and <action>" by launching any installed app natively first (zero hardcoding).
         opened_app: str | None = None
         open_m = _OPEN_AND_ACT_RE.match(text)
@@ -4807,6 +5027,7 @@ class NocaManager:
             roots = ((win_env.get("data") or {}).get("roots")) or []
             target_win = self._pick_target_window(roots, text, preferred_app=opened_app)
             if target_win is None:
+                _skip_fast_ax("no_target_window")
                 return None
             root_id = str(target_win["root_id"])
             app_name = str(target_win.get("app_name") or target_win.get("title") or "app")
@@ -4847,6 +5068,8 @@ class NocaManager:
                 '- {"action":"click","target":{"ref":"1"}}\n'
                 '- {"action":"focus","target":{"ref":"1"}}\n'
                 '- {"action":"set_text","target":{"ref":"1"},"text":"..."}\n'
+                '- {"action":"select_text","target":{"ref":"1"},"text":"exact phrase"}\n'
+                '- {"action":"select_text","target":{"focused":true},"text":"exact phrase"}\n'
                 '- {"action":"type_text","target":{"focused":true},"text":"..."}\n'
                 '- {"action":"type_text","target":{"ref":"1"},"text":"..."}\n'
                 '- {"action":"key_press","target":{"focused":true},"key":"return"}\n'
@@ -4871,15 +5094,28 @@ class NocaManager:
                     timeout=5.0,
                 )
                 ax_ms = (time.monotonic() - (t_ax0 if ax_round == 0 else t_snap)) * 1000.0
-                state = ((snap_env.get("data") or {}).get("state")) or {}
+                data_obj = snap_env.get("data") or {}
+                state = data_obj.get("state") or {}
                 state_id = str((state.get("header") or {}).get("state_id") or "")
-                outline = state.get("outline") or []
+                outline = state.get("outline")
+                if not isinstance(outline, list):
+                    outline = data_obj.get("outline") or []
+                if not state_id and isinstance(outline, list) and outline and can_use_native:
+                    state_id = "native-ax"
                 if not state_id or not isinstance(outline, list) or len(outline) < 1:
+                    if ax_round == 0:
+                        _skip_fast_ax("empty_snapshot" if state_id else "missing_state_id")
+                    elif ax_ledger:
+                        self._fast_ax_handoff[task_id] = list(ax_ledger)
                     return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
                 if self.privacy_shield:
                     outline, _ = privacy_shield.redact_ax_nodes(outline)
                 table_text, ref_map = format_compact_ax_table(outline)
                 if not table_text or not ref_map:
+                    if ax_round == 0:
+                        _skip_fast_ax("empty_ax_table")
+                    elif ax_ledger:
+                        self._fast_ax_handoff[task_id] = list(ax_ledger)
                     return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
 
                 prev_note = ("\nAlready executed:\n" + "\n".join(f"- {e}" for e in ax_ledger)) if ax_ledger else ""
@@ -4897,6 +5133,10 @@ class NocaManager:
                     return None
                 parsed = parse_fast_ax_plan_full(raw_reply, ref_map)
                 if parsed is None:
+                    if ax_round == 0:
+                        _skip_fast_ax("model_declined_or_invalid")
+                    elif ax_ledger:
+                        self._fast_ax_handoff[task_id] = list(ax_ledger)
                     return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
                 actions, summary, is_done = parsed
                 last_summary = summary or last_summary
@@ -4957,8 +5197,12 @@ class NocaManager:
                 if waits_ms:
                     time.sleep(min(2.0, sum(waits_ms) / 1000.0))
                 input_ms = (time.monotonic() - t_in) * 1000.0
-                results = ((act_env.get("data") or {}).get("results")) or []
+                results = ((act_env.get("data") or {}).get("results")) or act_env.get("results") or []
                 if exec_actions and (not act_env.get("ok") or not results or not all(r.get("dispatched") for r in results)):
+                    if ax_round == 0:
+                        _skip_fast_ax("action_not_dispatched")
+                    elif ax_ledger:
+                        self._fast_ax_handoff[task_id] = list(ax_ledger)
                     return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
                 self._record_undo({
                     "kind": "cmd_z",
@@ -4999,7 +5243,8 @@ class NocaManager:
                     return summary or f"Done in {app_name}."
                 time.sleep(0.18)
             return last_summary or f"Done in {app_name}."
-        except Exception:
+        except Exception as exc:
+            _skip_fast_ax(f"exception:{type(exc).__name__}:{str(exc)[:80]}")
             return None
 
     def start_task(
@@ -5843,9 +6088,40 @@ class NocaManager:
                 lw = int(luma.get("width") or 64)
                 lh = int(luma.get("height") or 36)
                 fw = state.get("front_window") if isinstance(state.get("front_window"), dict) else None
-                return raw_luma, lw, lh, fw
+                fg = state.get("frame_gate") if isinstance(state.get("frame_gate"), dict) else None
+                return raw_luma, lw, lh, fw, fg
             except Exception:
                 return None
+
+        verifier_model = None
+        with self._lock:
+            avail_snapshot = list(self._models or [])
+        verifier_model = resolve_fast_verifier_model(model, avail_snapshot)
+
+        def _verify_goal(task_text: str, last_summary: str, recent_ledger: list[str]) -> str | None:
+            if verifier_model is None:
+                return None
+            prompt = (
+                f"Task: {task_text}\n"
+                f"Last step: {last_summary}\n"
+                "Recent log:\n"
+                + "\n".join(f"- {e}" for e in recent_ledger[-5:])
+                + "\nReply with ONE word only: complete, incomplete, or unknown."
+            )
+            try:
+                ans = self._llm_chat_once(
+                    verifier_model,
+                    [{"role": "user", "content": prompt}],
+                    timeout=1.5,
+                    disable_thinking=True,
+                )
+            except Exception:
+                return None
+            low_ans = str(ans or "").strip().lower()
+            for tok in ("complete", "incomplete", "unknown"):
+                if low_ans.startswith(tok):
+                    return tok
+            return None
 
         def _compress_for_model(raw_b64: str, media_type: str) -> tuple[str, str]:
             geom = latest_geometry[0]
@@ -5880,15 +6156,17 @@ class NocaManager:
             fresh_capture_fn=_fresh_capture,
             luma_poll_fn=_luma_poll if luma_ctrl is not None else None,
             on_ledger_span=_on_ledger_span,
+            verify_goal_fn=_verify_goal if verifier_model is not None else None,
             native_capture_excludes_hud=bool(native_ctrl is not None and hud_pid_excluded),
         )
         with self._lock:
             self._direct_runner = runner
+            prior_ledger = self._fast_ax_handoff.pop(task_id, None)
             if self._task and self._task.get("task_id") == task_id:
                 self._task["model_label"] = f"{_short_model_label(model['id'])} · Direct"
                 self._revision += 1
         try:
-            return runner.run(text)
+            return runner.run(text, prior_ledger=prior_ledger)
         finally:
             with self._lock:
                 if self._direct_runner is runner:

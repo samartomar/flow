@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 import numpy as np
@@ -543,3 +544,250 @@ def check_ambiguous_voice_command(
         if stripped not in _GENERIC_LABELS:
             return None
     return "Which item on screen would you like me to click?"
+
+
+_LOOP_POINTER_VERBS = frozenset({
+    "click", "double_click", "right_click", "drag", "scroll", "zoom_click", "click_control",
+})
+
+
+def _bucket_coord(val: object, size: int = 24) -> int:
+    try:
+        return int(float(val) // size)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def action_fingerprint(actions: list[dict]) -> str:
+    """Build a normalized semantic fingerprint for loop and oscillation detection.
+
+    Buckets pointer coordinates to 16-unit (~1.6%) cells, ignores transient `why`
+    narration, and lowercases verbs/keys/labels/refs.
+    """
+    norm: list[dict] = []
+    for act in actions or []:
+        if not isinstance(act, dict):
+            continue
+        name = str(act.get("action") or "").strip().lower()
+        if not name:
+            continue
+        item: dict = {"a": name}
+        if name in ("click", "double_click", "right_click", "move_pointer", "zoom_click"):
+            item["x"] = _bucket_coord(act.get("x"))
+            item["y"] = _bucket_coord(act.get("y"))
+            lbl = " ".join(str(act.get("label") or "").lower().split())
+            if lbl:
+                item["l"] = lbl
+        elif name in ("drag", "copy_region"):
+            item["x1"] = _bucket_coord(act.get("x1"))
+            item["y1"] = _bucket_coord(act.get("y1"))
+            item["x2"] = _bucket_coord(act.get("x2"))
+            item["y2"] = _bucket_coord(act.get("y2"))
+        elif name == "click_control":
+            item["r"] = str(act.get("ref") or "").strip().lower()
+            lbl = " ".join(str(act.get("label") or "").lower().split())
+            if lbl:
+                item["l"] = lbl
+        elif name == "type_text":
+            item["t"] = str(act.get("text") or "").strip()
+        elif name == "select_text":
+            item["t"] = str(act.get("text") or "").strip().lower()
+            if act.get("ref"):
+                item["r"] = str(act.get("ref") or "").strip().lower()
+        elif name == "key_press":
+            item["k"] = str(act.get("key") or "").strip().lower()
+        elif name == "hotkey":
+            item["ks"] = sorted(str(k).strip().lower() for k in (act.get("keys") or []) if str(k).strip())
+        elif name == "scroll":
+            item["d"] = str(act.get("direction") or "down").strip().lower()
+            item["x"] = _bucket_coord(act.get("x", 500.0), size=32)
+            item["y"] = _bucket_coord(act.get("y", 500.0), size=32)
+        elif name == "open_app":
+            item["app"] = " ".join(str(act.get("app") or "").lower().split())
+        elif name == "open_url":
+            item["u"] = str(act.get("url") or "").strip().lower().rstrip("/")
+        elif name == "inspect":
+            item["x"] = _bucket_coord(act.get("x"), size=32)
+            item["y"] = _bucket_coord(act.get("y"), size=32)
+            item["w"] = _bucket_coord(act.get("w"), size=32)
+            item["h"] = _bucket_coord(act.get("h"), size=32)
+        norm.append(item)
+    if not norm:
+        return ""
+    import json as _json
+    return _json.dumps(norm, sort_keys=True, separators=(",", ":"))
+
+
+class ActionLoopGuard:
+    """Verdict-independent loop, oscillation, reopen-cooldown, and still-pointer guard."""
+
+    def __init__(
+        self,
+        *,
+        repeat_warn: int = 2,
+        repeat_stop: int = 3,
+        still_limit: int = 3,
+        reopen_cooldown_sec: float = 30.0,
+        clock_fn=None,
+    ) -> None:
+        self._repeat_warn = max(2, int(repeat_warn))
+        self._repeat_stop = max(self._repeat_warn + 1, int(repeat_stop))
+        self._still_limit = max(2, int(still_limit))
+        self._reopen_cooldown_sec = max(1.0, float(reopen_cooldown_sec))
+        self._clock = clock_fn if callable(clock_fn) else time.monotonic
+        self._history: deque[str] = deque(maxlen=12)
+        self._reopen_times: dict[str, tuple[float, int]] = {}
+        self._still_pointer_streak = 0
+        self._warned_fps: set[str] = set()
+
+    def reset(self) -> None:
+        self._history.clear()
+        self._reopen_times.clear()
+        self._still_pointer_streak = 0
+        self._warned_fps.clear()
+
+    def check_before_execute(self, actions: list[dict]) -> tuple[str, str]:
+        """Inspect upcoming actions BEFORE execution.
+
+        Returns `(decision, reason)` where decision is `"ok"`, `"warn"`, or `"stop"`.
+        `"warn"` means inject a strategy-switch warning and do not execute blindly;
+        `"stop"` means abort the loop cleanly.
+        """
+        fp = action_fingerprint(actions)
+        if not fp:
+            return "ok", ""
+        now = float(self._clock())
+
+        # 1. Same-URL / same-app reopen cooldown (30s default)
+        for act in actions or []:
+            if not isinstance(act, dict):
+                continue
+            name = str(act.get("action") or "").strip().lower()
+            reopen_key = ""
+            if name == "open_url" and act.get("url"):
+                reopen_key = f"url:{str(act['url']).strip().lower().rstrip('/')}"
+            elif name == "open_app" and act.get("app"):
+                reopen_key = f"app:{' '.join(str(act['app']).lower().split())}"
+            if reopen_key:
+                prev = self._reopen_times.get(reopen_key)
+                if prev is not None and (now - prev[0]) <= self._reopen_cooldown_sec:
+                    count = prev[1] + 1
+                    self._reopen_times[reopen_key] = (now, count)
+                    if count >= self._repeat_stop:
+                        return "stop", f"reopen_cooldown:{reopen_key}"
+                    return "warn", f"reopen_cooldown:{reopen_key}"
+
+        # 2. Consecutive normalized repeat (independent of luma verdict!)
+        streak = 1
+        for prev_fp in reversed(self._history):
+            if prev_fp == fp:
+                streak += 1
+            else:
+                break
+        if streak >= self._repeat_stop:
+            return "stop", "consecutive_repeat"
+        if streak >= self._repeat_warn:
+            return "warn", "consecutive_repeat"
+
+        # 3. A -> B -> A -> B oscillation detection
+        hist = list(self._history)
+        if len(hist) >= 3 and hist[-1] != fp and hist[-2] == fp and hist[-3] == hist[-1]:
+            return "stop", "oscillation_abab"
+        if len(hist) >= 2 and hist[-1] != fp and hist[-2] == fp:
+            osc_key = f"osc:{fp}:{hist[-1]}"
+            if osc_key in self._warned_fps:
+                return "stop", "oscillation_aba"
+            self._warned_fps.add(osc_key)
+            return "warn", "oscillation_aba"
+
+        return "ok", ""
+
+    def record_executed(self, actions: list[dict], *, verdict: str = "") -> str:
+        """Record an executed action batch and its verification verdict.
+
+        Returns `"stop"` when `still_pointer_streak` hits `still_limit`, else `"ok"`.
+        """
+        fp = action_fingerprint(actions)
+        if fp:
+            self._history.append(fp)
+        now = float(self._clock())
+        for act in actions or []:
+            if not isinstance(act, dict):
+                continue
+            name = str(act.get("action") or "").strip().lower()
+            if name == "open_url" and act.get("url"):
+                reopen_key = f"url:{str(act['url']).strip().lower().rstrip('/')}"
+                prev = self._reopen_times.get(reopen_key)
+                if prev is None or (now - prev[0]) > self._reopen_cooldown_sec:
+                    self._reopen_times[reopen_key] = (now, 1)
+            elif name == "open_app" and act.get("app"):
+                reopen_key = f"app:{' '.join(str(act['app']).lower().split())}"
+                prev = self._reopen_times.get(reopen_key)
+                if prev is None or (now - prev[0]) > self._reopen_cooldown_sec:
+                    self._reopen_times[reopen_key] = (now, 1)
+
+        has_pointer = any(
+            isinstance(a, dict) and str(a.get("action") or "").strip().lower() in _LOOP_POINTER_VERBS
+            for a in (actions or [])
+        )
+        v = str(verdict or "").strip().lower()
+        if v == "confirmed":
+            self._still_pointer_streak = 0
+        elif has_pointer and v == "unchanged":
+            self._still_pointer_streak += 1
+            if self._still_pointer_streak >= self._still_limit:
+                return "stop"
+        elif not has_pointer:
+            self._still_pointer_streak = 0
+        return "ok"
+
+    def record_warned(self, actions: list[dict]) -> None:
+        """Record a warned fingerprint so the next identical emission escalates to `stop`."""
+        fp = action_fingerprint(actions)
+        if fp:
+            self._history.append(fp)
+
+
+def _rects_intersect(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> bool:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    return ax < (bx + bw) and (ax + aw) > bx and ay < (by + bh) and (ay + ah) > by
+
+
+def verify_frame_gate(
+    frame_gate: dict | None,
+    roi_norm: tuple[float, float, float, float] | None,
+    *,
+    before_win: dict | None = None,
+    after_win: dict | None = None,
+    ax_changed: bool = False,
+) -> dict:
+    """Verify action outcome using FrameGate changed rects, OS window identity, and AX delta."""
+    if _window_identity_changed(before_win, after_win):
+        return {"verdict": "confirmed", "reason": "window_changed", "changed_area_ratio": 1.0}
+    if ax_changed:
+        return {"verdict": "confirmed", "reason": "ax_changed", "changed_area_ratio": 0.0}
+    if not isinstance(frame_gate, dict) or frame_gate.get("has_baseline") is False:
+        return {"verdict": "uncertain", "reason": "missing_frame_gate", "changed_area_ratio": 0.0}
+    ratio = float(frame_gate.get("changed_area_ratio") or 0.0)
+    if bool(frame_gate.get("caret_only")):
+        return {"verdict": "unchanged", "reason": "caret_flicker_only", "changed_area_ratio": round(ratio, 6)}
+    rects_raw = frame_gate.get("changed_rects") or []
+    rects: list[tuple[float, float, float, float]] = []
+    if isinstance(rects_raw, list):
+        for r in rects_raw:
+            if isinstance(r, (list, tuple)) and len(r) == 4:
+                try:
+                    rects.append((float(r[0]), float(r[1]), float(r[2]), float(r[3])))
+                except (TypeError, ValueError):
+                    pass
+    if roi_norm is not None and rects:
+        for r in rects:
+            if _rects_intersect(r, roi_norm) and (r[2] * r[3]) >= 12.0:
+                return {"verdict": "confirmed", "reason": "roi_changed", "changed_area_ratio": round(ratio, 6)}
+    if ratio >= 0.002:
+        return {"verdict": "confirmed", "reason": "screen_changed", "changed_area_ratio": round(ratio, 6)}
+    return {"verdict": "unchanged", "reason": "no_visible_change", "changed_area_ratio": round(ratio, 6)}

@@ -21,6 +21,7 @@ import ctypes
 import difflib
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -1384,6 +1385,7 @@ class CompactPill(tk.Tk):
     _noca_speak_ended_at = 0.0
     _noca_first_heard_at = 0.0
     _noca_recent_spoken = ()
+    _noca_echo_tracker = None
     _noca_was_speaking = False
     _noca_approval_retries = 0
     _noca_rearm_after = 0.0
@@ -2770,11 +2772,18 @@ class CompactPill(tk.Tk):
                     elapsed_since_tts = 999.0
                 is_echo = False
                 if was_continuous:
-                    is_echo = noca_mod.is_tts_echo(
-                        text,
-                        getattr(self, "_noca_last_spoken", ""),
-                        elapsed_since_tts,
-                    )
+                    tracker = getattr(self, "_noca_echo_tracker", None)
+                    if tracker is not None:
+                        try:
+                            is_echo = bool(tracker.is_echo(text, now_mono))
+                        except Exception:
+                            is_echo = False
+                    if not is_echo:
+                        is_echo = noca_mod.is_tts_echo(
+                            text,
+                            getattr(self, "_noca_last_spoken", ""),
+                            elapsed_since_tts,
+                        )
                     if not is_echo:
                         for prev_txt, prev_start, prev_end in getattr(self, "_noca_recent_spoken", ()) or ():
                             if prev_end > 0.0:
@@ -5674,7 +5683,15 @@ class CompactPill(tk.Tk):
             started_now = time.monotonic()
             self._noca_speak_started_at = started_now
             self._noca_speak_ended_at = 0.0
-            self._noca_speak_min_end_at = started_now + max(2.5, len(spoken_text) / 11.0)
+            big_nums = len(re.findall(r"\d[\d,]{3,}", spoken_text))
+            self._noca_speak_min_end_at = started_now + max(
+                2.5, len(spoken_text) / 9.0 + 1.4 * big_nums
+            )
+            tracker = getattr(self, "_noca_echo_tracker", None)
+            if tracker is None:
+                tracker = noca_mod.TranscriptEchoTracker()
+                self._noca_echo_tracker = tracker
+            tracker.note(spoken_text, started_now)
             recent = list(getattr(self, "_noca_recent_spoken", ()) or ())
             recent.append((spoken_text, started_now, 0.0))
             self._noca_recent_spoken = tuple(recent[-3:])
