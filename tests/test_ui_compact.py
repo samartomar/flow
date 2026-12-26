@@ -1356,7 +1356,7 @@ class TestThePanelDraws(unittest.TestCase):
         p._say = mock.Mock()
         p._insert_answer()
         p._deliver.assert_called_once_with("Use ALTER TABLE.")
-        p._say.assert_called_once_with("answer inserted")
+        p._say.assert_called_once_with("answer inserted", uc.LANDED_FRAMES)
 
     def test_insert_label_tracks_target_pin_and_missing_destination(self):
         p = pill()

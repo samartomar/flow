@@ -1352,5 +1352,56 @@ class RedesignAuditRegressions(unittest.TestCase):
         self.assertTrue(shown_val)
 
 
+class TestFastHideAndWaveAnimation(unittest.TestCase):
+    def test_landed_notice_hides_faster_and_collapses_to_idle_bar(self):
+        p = panel_pill(State.IDLE, mode=DICTATE, armed=False, panel_flows=False)
+        p.session.target_app = "Slack"
+        p.on_send = mock.Mock(return_value="")
+        p._deliver("landed words")
+        self.assertEqual(p._notice_text, "Pasted in Slack")
+        self.assertEqual(p._notice, uc.LANDED_FRAMES)
+        self.assertLess(uc.LANDED_FRAMES, uc.COPIED_FRAMES)
+        with mock.patch.object(p, "_capture_workspace", return_value=True):
+            self.assertFalse(p._idle_bar())
+            for _ in range(uc.LANDED_FRAMES):
+                p._frame()
+            self.assertEqual(p._notice, 0)
+            self.assertTrue(p._idle_bar())
+
+    def test_clicking_notice_strip_dismisses_immediately(self):
+        p = panel_pill(State.IDLE, mode=DICTATE, panel_flows=False)
+        p._say("Pasted in Slack", uc.LANDED_FRAMES)
+        p._sync_shell()
+        y = p._notice_top() + 5
+        p._on_press(SimpleNamespace(x=20, y=y, x_root=120, y_root=400))
+        self.assertEqual(p._notice, 0)
+
+    def test_idle_bar_wave_animates_continuously_across_frames(self):
+        p = panel_pill(State.IDLE, mode=DICTATE, armed=False, panel_flows=False)
+        with mock.patch.object(p, "_capture_workspace", return_value=True):
+            self.assertTrue(p._idle_bar())
+            initial = p._idle_wave_heights()
+            for _ in range(6):
+                p._frame()
+            later = p._idle_wave_heights()
+            self.assertNotEqual(initial, later)
+            self.assertEqual(len(later), 4)
+            self.assertTrue(all(2.0 <= h <= 6.0 for h in later))
+
+    def test_recording_wave_animates_across_frames_and_scales_with_level(self):
+        p = pill(State.LISTENING, capturing=True, _press_talking=True)
+        p.session.hearing = True
+        p._meter_level = 0.8
+        first = p._live_meter()
+        p._frame()
+        p._frame()
+        p._meter_level = 0.8
+        second = p._live_meter()
+        self.assertEqual(len(first), 15)
+        self.assertEqual(len(second), 15)
+        self.assertNotEqual(first, second)
+        self.assertLess(uc.COMPACT_BOTTOM_OFFSET, uc.PANEL_BOTTOM_OFFSET)
+
+
 if __name__ == "__main__":
     unittest.main()

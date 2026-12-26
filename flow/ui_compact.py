@@ -157,6 +157,7 @@ PILL_ALPHA = 0.94
 
 SPLIT_OPEN_SEC = 0.150
 SPLIT_CLOSE_SEC = 0.300
+COMPACT_BOTTOM_OFFSET = 6
 SPLIT_W = PILL_W
 # Centres relative to the first visible capsule, shared by the icons and tooltip.
 MAC_CONTROL_X = {DICTATE: 15, "pin": 35, "draft": 35, CONVERSE: 73,
@@ -216,6 +217,8 @@ RECOVER_FRAMES = 300
 NOTICE_H = 28
 NOTICE_ACTION_H = 30
 COPIED_FRAMES = 100
+LANDED_FRAMES = 25
+REFINED_UNDO_FRAMES = 60
 #: The keys the strip tells somebody to press, by the platform's own name for
 #: them: on a Mac the paste is Command-V, and "Ctrl+V" there is a keystroke
 #: that does nothing in most apps — the one instruction this strip gives,
@@ -1058,6 +1061,8 @@ class CompactPill(tk.Tk):
     #: fixture draws the silent meter these describe.
     _eased_level = 0.0
     _meter_level = 0.0
+    _wave_phase = 0
+    _wave_tick = 0
     #: Frames of error flash left. Zero — no flash — is what a fixture reads.
     _flash = 0
     #: The press's two clocks and two flags: when the button went down, where
@@ -1505,7 +1510,7 @@ class CompactPill(tk.Tk):
             self.winfo_screenwidth(), self.winfo_screenheight(), self)
         x, y = bottom_centre(self.dev(PILL_W), self.dev(PILL_H),
                              self.full, self.work,
-                             round(PANEL_BOTTOM_OFFSET * self.k))
+                             round(COMPACT_BOTTOM_OFFSET * self.k))
         place = f"{self.dev(PILL_W)}x{self.dev(PILL_H)}+{x}+{y}"
         self.geometry(place)
         self._shell_xy = (x, y)
@@ -1914,6 +1919,12 @@ class CompactPill(tk.Tk):
             # words are going is the one thing the pill cannot show by colour, so
             # its line stays, and comes back whenever another has had its turn.
             self._say(self._pin_line())
+        if self._recording():
+            self._wave_phase = (self._wave_phase + 1) % 24
+        elif self._idle_bar():
+            self._wave_tick = (self._wave_tick + 1) % 3
+            if self._wave_tick == 0:
+                self._wave_phase = (self._wave_phase + 1) % 24
         # Only when the picture has changed. `_draw` rebuilds every item and
         # composites a whole bitmap, and an idle pill asked it to draw the
         # same pill thirty times a second — see `_draw_key` for the numbers
@@ -3401,7 +3412,7 @@ class CompactPill(tk.Tk):
                 app = self.pinned_name if self.pinned else getattr(self.session, "target_app", "")
                 if isinstance(app, str) and app and not (self.pinned and self._capture_workspace()):
                     name = app[:-4] if app.lower().endswith(".exe") else app
-                    self._say(f"Pasted in {name}")
+                    self._say(f"Pasted in {name}", LANDED_FRAMES)
             return
         problem = _copy_to_clipboard(self, text)
         if problem:
@@ -4900,6 +4911,12 @@ class CompactPill(tk.Tk):
                 and self._notice_top() <= self.design(e.y)
                 < self._notice_top() + self._notice_height()):
             _open_mac_mic_settings()
+            return
+        if (e is not None and self._notice_visible()
+                and self._notice_top() <= self.design(e.y)
+                < self._notice_top() + self._notice_height()):
+            self._notice = 0
+            self._sync_shell()
             return
         if (self._panel_open and e is not None
                 and self.design(getattr(e, "y", self.dev(PILL_H)))
@@ -7427,7 +7444,7 @@ class CompactPill(tk.Tk):
             self._say(problem or ("Rewrite failed · Original copied" if failed else COPIED_TEXT))
             return
         if not self._mac_workspace() and not failed and words.strip() == said.strip():
-            self._say("Already reads well")
+            self._say("Already reads well", LANDED_FRAMES)
             return
         if self.on_send and target and self.paste_target != target:
             # Kept, not pasted: `delivered` with a problem is how the session learns
@@ -7446,7 +7463,7 @@ class CompactPill(tk.Tk):
             if failed:
                 self._say("Rewrite failed · Kept your original words", ERROR_FRAMES)
             elif isinstance(run, PasteRun) and run.pastes and run.top.heard:
-                self._say(kind.tag, action="my_words_back", action_label="Undo")
+                self._say(kind.tag, REFINED_UNDO_FRAMES, action="my_words_back", action_label="Undo")
             return
         open_piece = getattr(self.session, "open_piece", None)
         piece = open_piece() if continuing and callable(open_piece) else None
@@ -8154,7 +8171,7 @@ class CompactPill(tk.Tk):
             return
         self._deliver(text)
         if not self._flash:
-            self._say("answer inserted")
+            self._say("answer inserted", LANDED_FRAMES)
 
     # -- hand-off jobs ---------------------------------------------------------
 
@@ -8416,13 +8433,28 @@ class CompactPill(tk.Tk):
         return bool(self.armed and self.session.capturing
                     and (self._press_talking or self._handsfree))
 
+    def _idle_wave_heights(self) -> tuple[float, float, float, float]:
+        phase = (self._wave_phase / 24.0) * 2.0 * math.pi
+        return tuple(
+            round(2.0 + 2.0 * (1.0 + math.sin(phase - i * 0.95)), 1)
+            for i in range(4)
+        )
+
     def _live_meter(self) -> tuple[int, ...]:
-        """Quantize to drawn pixels so a quiet mic can reuse its last frame."""
+        """Quantize to drawn pixels with a continuous traveling wave."""
         if not self._recording():
             return ()
-        level = self._meter_level if getattr(self.session, "hearing", True) else 0
-        peaks = (2, 4, 7, 5, 3, 6, 9, 11, 8, 5, 7, 5, 3, 4, 2)
-        return tuple(1 + round(level * peak) for peak in peaks)
+        level = self._meter_level if getattr(self.session, "hearing", True) else 0.0
+        phase = (self._wave_phase / 24.0) * 2.0 * math.pi
+        envelope = (0.35, 0.55, 0.78, 0.92, 1.0, 0.96, 1.0, 1.0, 1.0, 0.96, 1.0, 0.92, 0.78, 0.55, 0.35)
+        out = []
+        for i, env in enumerate(envelope):
+            wave = 0.55 + 0.45 * math.sin(phase - i * 0.55)
+            if level > 0.0:
+                out.append(1 + round(level * 11.0 * env * wave))
+            else:
+                out.append(1 + (1 if wave > 0.88 else 0))
+        return tuple(out)
 
     def _draw_key(self) -> tuple:
         """Everything `_draw` and its helpers read, as one comparable value.
@@ -8471,6 +8503,7 @@ class CompactPill(tk.Tk):
             bool(self._notice), self._notice_text, self._notice_w,
             self._notice_action, self._notice_action_label,
             self._shell_w, self._shell_h, self._split, self._hover_part, self._idle_bar(),
+            self._idle_wave_heights() if self._idle_bar() else (),
             self._drafting is not None,
             # The two the drawing reads off the session directly: the strip
             # prints the workspace, and the mode is what `_glyph_tint` has
@@ -8644,10 +8677,11 @@ class CompactPill(tk.Tk):
             grouped = bool(self._mac_workspace())
             _round_rect(c, 0, 0, IDLE_W, IDLE_H, IDLE_H / 2,
                         fill=MAC_PILL_FILL if grouped else "#292932", outline="#555560")
-            # Four strokes echo the app icon while keeping the idle hit area tiny.
-            for x, height in ((14, 2), (18, 4), (22, 3), (26, 6)):
+            # Four strokes echo the app icon as a continuous Flow wave.
+            for x, height in zip((14, 18, 22, 26), self._idle_wave_heights()):
                 c.create_line(x, (IDLE_H - height) / 2, x, (IDLE_H + height) / 2,
-                              width=1.5, fill="#bb94ff" if x == 26 and not grouped else "#efeff4")
+                              width=1.5, capstyle=tk.ROUND,
+                              fill="#bb94ff" if x == 26 and not grouped else "#efeff4")
             return
         ox = self._row_x()
         oy = self._capsule_off
