@@ -590,7 +590,7 @@ NOCA_QUIET_BLOCKS = 14
 NOCA_PARTIAL_STABLE_SEC = 1.25
 NOCA_SPECULATIVE_STOP_QUIET_BLOCKS = 3
 NOCA_CONTINUOUS_IDLE_SEC = 60.0
-NOCA_SPEAK_TAIL_SEC = 0.75
+NOCA_SPEAK_TAIL_SEC = 0.85
 NOCA_APPROVAL_MAX_RETRIES = 2
 CARD_W = 300
 CARD_GAP = 8
@@ -1375,6 +1375,8 @@ class CompactPill(tk.Tk):
     _smart_turn_key = 0
     _noca_speak_started_at = 0.0
     _noca_speak_ended_at = 0.0
+    _noca_first_heard_at = 0.0
+    _noca_recent_spoken = ()
     _noca_was_speaking = False
     _noca_approval_retries = 0
     _noca_rearm_after = 0.0
@@ -2734,8 +2736,10 @@ class CompactPill(tk.Tk):
                 log_noca = getattr(self, "_log_noca", None)
                 speak_ended_at = getattr(self, "_noca_speak_ended_at", 0.0)
                 speak_started_at = getattr(self, "_noca_speak_started_at", 0.0)
+                first_heard_at = getattr(self, "_noca_first_heard_at", 0.0)
                 still_tts = bool(getattr(getattr(self, "session", None), "speaking", False))
                 now_mono = time.monotonic()
+                speech_ref_time = first_heard_at if first_heard_at > 0.0 else now_mono
                 if still_tts or (
                     speak_ended_at <= 0.0
                     and speak_started_at > 0.0
@@ -2743,14 +2747,28 @@ class CompactPill(tk.Tk):
                 ):
                     elapsed_since_tts = 0.0
                 elif speak_ended_at > 0.0:
-                    elapsed_since_tts = now_mono - speak_ended_at
+                    elapsed_since_tts = max(0.0, speech_ref_time - speak_ended_at)
                 else:
                     elapsed_since_tts = 999.0
-                if was_continuous and noca_mod.is_tts_echo(
-                    text,
-                    getattr(self, "_noca_last_spoken", ""),
-                    elapsed_since_tts,
-                ):
+                is_echo = False
+                if was_continuous:
+                    is_echo = noca_mod.is_tts_echo(
+                        text,
+                        getattr(self, "_noca_last_spoken", ""),
+                        elapsed_since_tts,
+                    )
+                    if not is_echo:
+                        for prev_txt, prev_start, prev_end in getattr(self, "_noca_recent_spoken", ()) or ():
+                            if prev_end > 0.0:
+                                prev_elapsed = max(0.0, speech_ref_time - prev_end)
+                            elif prev_start > 0.0 and (now_mono - prev_start) <= 20.0:
+                                prev_elapsed = 0.0
+                            else:
+                                continue
+                            if noca_mod.is_tts_echo(text, prev_txt, prev_elapsed):
+                                is_echo = True
+                                break
+                if is_echo:
                     if callable(log_noca):
                         log_noca("voice_echo_dropped", capture_kind=kind, text=text)
                     if not still_tts and speak_ended_at <= 0.0:
@@ -4353,6 +4371,7 @@ class CompactPill(tk.Tk):
         self._noca_draft_changed_at = None
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_first_heard_at = 0.0
         self._noca_speculative_text = ""
         self._noca_prelaunched_app = ""
         if was_noca:
@@ -4995,6 +5014,7 @@ class CompactPill(tk.Tk):
         self._hold_words = ""
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_first_heard_at = 0.0
         self._noca_speculative_text = ""
         self._noca_prelaunched_app = ""
         if was_talking:
@@ -5356,6 +5376,7 @@ class CompactPill(tk.Tk):
         self._noca_draft_changed_at = None
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_first_heard_at = 0.0
         self._noca_speculative_text = ""
         self._noca_prelaunched_app = ""
         self._noca_approval_retries = 0
@@ -5480,8 +5501,12 @@ class CompactPill(tk.Tk):
                         pass
             self._noca_last_spoken = spoken_text
             self._noca_was_speaking = True
-            self._noca_speak_started_at = time.monotonic()
+            started_now = time.monotonic()
+            self._noca_speak_started_at = started_now
             self._noca_speak_ended_at = 0.0
+            recent = list(getattr(self, "_noca_recent_spoken", ()) or ())
+            recent.append((spoken_text, started_now, 0.0))
+            self._noca_recent_spoken = tuple(recent[-3:])
             speaker.say(spoken_text)
 
     def _start_noca_capture(
@@ -5509,6 +5534,7 @@ class CompactPill(tk.Tk):
         self._noca_last_draft_rev = self._draft_rev_at_hold
         self._noca_partial_text = ""
         self._noca_partial_since = None
+        self._noca_first_heard_at = 0.0
         self._noca_speculative_text = ""
         self._noca_prelaunched_app = ""
         if continuous:
@@ -5745,6 +5771,10 @@ class CompactPill(tk.Tk):
         elif getattr(self, "_noca_was_speaking", False):
             self._noca_was_speaking = False
             self._noca_speak_ended_at = now
+            recent = list(getattr(self, "_noca_recent_spoken", ()) or ())
+            if recent and recent[-1][2] == 0.0:
+                recent[-1] = (recent[-1][0], recent[-1][1], now)
+                self._noca_recent_spoken = tuple(recent)
 
         if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
             if not getattr(self, "_press_talking", False) or getattr(self, "_send_pending", False):
@@ -5756,6 +5786,8 @@ class CompactPill(tk.Tk):
             before = getattr(self, "_draft_at_hold", "") or ""
             piece = text[len(before):].strip() if (before and text.startswith(before)) else text.strip()
             live = (getattr(self, "_hold_words", "") or "").strip()
+            if (live or piece) and getattr(self, "_noca_first_heard_at", 0.0) <= 0.0:
+                self._noca_first_heard_at = now
             if rev != getattr(self, "_noca_last_draft_rev", None):
                 self._noca_last_draft_rev = rev
                 self._noca_listen_since = now
@@ -5868,16 +5900,11 @@ class CompactPill(tk.Tk):
         speaker = getattr(getattr(self, "session", None), "speaker", None)
         barge_ready = bool(getattr(speaker, "playback_ref", None) is not None)
         last_spoken_words = len((getattr(self, "_noca_last_spoken", "") or "").split())
-        short_tts_speaking = speaking and 0 < last_spoken_words <= 4
+        short_tts_speaking = speaking and 0 < last_spoken_words <= 7
+        in_speak_tail = (not speaking) and speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC
         if rearm_after > 0.0 and now < rearm_after:
             return
-        if short_tts_speaking or (
-            not barge_ready
-            and (
-                speaking
-                or (speak_ended_at > 0.0 and (now - speak_ended_at) < NOCA_SPEAK_TAIL_SEC)
-            )
-        ):
+        if short_tts_speaking or in_speak_tail or (not barge_ready and speaking):
             return
         mgr = self._noca_manager()
         if mgr is None or not mgr.enabled or not getattr(mgr, "installed", False):

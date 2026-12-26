@@ -103,7 +103,7 @@ _VISION_HINTS = ("vl", "vision", "glimmer", "gemma-4", "gemma4", "llava", "pixtr
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _PATH_RE = re.compile(r"(?:/[\w.\-]+){2,}")
-_ECHO_WINDOW_SEC = 2.5
+_ECHO_WINDOW_SEC = 6.0
 _SINGLE_WORD_COMMANDS = frozenset({
     "stop", "approve", "deny", "yes", "no", "cancel", "abort", "quit", "done", "ok", "okay",
 })
@@ -159,6 +159,7 @@ _FAST_APP_LAUNCH_RE = re.compile(
 )
 _SPOKEN_APP_ALIASES: dict[str, str] = {
     "chrome": "Google Chrome",
+    "browser": "Google Chrome",
     "settings": "System Settings",
     "system preferences": "System Settings",
     "notepad": "TextEdit",
@@ -379,6 +380,8 @@ _INSTANT_HOTKEYS: dict[str, list[str]] = {
     "switch apps": ["command", "tab"],
     "next app": ["command", "tab"],
     "select all": ["command", "a"],
+    "select all text": ["command", "a"],
+    "select all the text": ["command", "a"],
     "copy": ["command", "c"],
     "copy selection": ["command", "c"],
     "cut selection": ["command", "x"],
@@ -780,6 +783,12 @@ def format_spoken_feedback(kind: str, text: str) -> str:
     if kind in ("approval", "question"):
         return raw[:180] if len(raw) > 180 else raw
     # Result / failure: keep at most 1-2 short sentences within 180 chars.
+    if kind == "failure":
+        low_raw = raw.lower()
+        if "runner_active" in low_raw or "runner active" in low_raw:
+            return "Previous task is still stopping. Please try again in a second."
+        if "model_http_429" in low_raw or "rate limit" in low_raw:
+            return "Model is rate limited right now. Try another model or Codex."
     sentences = re.split(r"(?<=[.!?])\s+", raw)
     picked = sentences[0]
     if len(sentences) > 1 and len(picked) < 90 and len(picked) + 1 + len(sentences[1]) <= 180:
@@ -854,6 +863,14 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
     spoken_stems = [_stem_echo_word(w) for w in spoken_words]
     if len(heard_words) == 1 and len(spoken_words) == 1 and heard_stems[0] == spoken_stems[0]:
         return True
+    if (
+        len(heard_words) == 1
+        and heard_words[0] not in _SINGLE_WORD_COMMANDS
+        and len(spoken_words) >= 2
+        and heard_stems[0] == spoken_stems[0]
+        and elapsed_since_tts <= 4.0
+    ):
+        return True
     if len(heard_words) >= 3 and norm_heard in norm_spoken:
         return True
     if len(heard_words) > len(spoken_words) + 2:
@@ -864,6 +881,36 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
         return True
     seq_ratio = difflib.SequenceMatcher(None, norm_heard, norm_spoken).ratio()
     return len(heard_words) >= 2 and seq_ratio >= 0.72
+
+
+def _terminate_proc(proc: subprocess.Popen | None, *, wait_sec: float = 1.0) -> None:
+    """Terminate a child process and reap it cleanly so it releases any OS file locks."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=wait_sec)
+        return
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=wait_sec)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _format_runner_error(resp: dict) -> tuple[str, str]:
+    err = resp.get("error") or {}
+    code = str(err.get("code") or "").strip().lower()
+    msg = str(err.get("message") or "").strip().lower()
+    return code, msg
 
 
 def is_conversational_filler(text: str) -> bool:
@@ -2919,6 +2966,36 @@ class NocaManager:
             except Exception:
                 continue
 
+    def _wait_runner_lock_free(self, *, timeout: float = 2.5) -> bool:
+        """Wait briefly for any exiting `noca-agent` process to release `runner.lock`."""
+        lock_path = self.state_dir / "runner.lock"
+        if not lock_path.parent.is_dir():
+            return True
+        try:
+            import fcntl
+        except ImportError:
+            return True
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            handle = None
+            try:
+                handle = lock_path.open("a+b")
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.15)
+            except OSError:
+                return True
+            finally:
+                if handle is not None:
+                    try:
+                        handle.close()
+                    except OSError:
+                        pass
+
     def _spawn_loop(self, task_id: str, initial_args: list[str], *, auto_approve_run: bool) -> None:
         def worker() -> None:
             approvals_done = 0
@@ -2936,6 +3013,15 @@ class NocaManager:
                     poller.start()
                     try:
                         resp = self._run_cli(args, token)
+                        retry_idx = 0
+                        while not self._stop_event.is_set() and not resp.get("ok") and retry_idx < 3:
+                            code, msg = _format_runner_error(resp)
+                            if code == "runner_active" or "runner_active" in msg or "runner active" in msg:
+                                time.sleep(0.4 * (retry_idx + 1))
+                                retry_idx += 1
+                                resp = self._run_cli(args, token)
+                                continue
+                            break
                     finally:
                         poll_done.set()
                     if self._stop_event.is_set():
@@ -4386,6 +4472,11 @@ class NocaManager:
                 write_runtime_shims(self.runtime_dir)
                 write_skills(self.skills_dir)
                 self._set_task_step(task_id, "Planning…")
+                with self._lock:
+                    stale_proc = self._active_proc
+                if stale_proc is not None and stale_proc.poll() is None:
+                    _terminate_proc(stale_proc)
+                self._wait_runner_lock_free(timeout=2.5)
                 args = ["run", "--task-id", task_id, "--mode", "sequential", "--query", active_cli_query]
                 if effective_auto:
                     args.append("--approve-tools")
@@ -4584,20 +4675,17 @@ class NocaManager:
                 self._revision += 1
         if task_id:
             self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-        if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
-            def remote_stop() -> None:
-                try:
-                    token = self.token_path.read_text(encoding="utf-8").strip()
-                    self._run_control_cli(["stop", "--task-id", task_id], token)
-                except Exception:
-                    pass
+        if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
+            def cleanup_pause() -> None:
+                _terminate_proc(proc)
+                if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
+                    try:
+                        token = self.token_path.read_text(encoding="utf-8").strip()
+                        self._run_control_cli(["stop", "--task-id", task_id], token)
+                    except Exception:
+                        pass
 
-            threading.Thread(target=remote_stop, daemon=True, name=f"noca-pause-{task_id}").start()
+            threading.Thread(target=cleanup_pause, daemon=True, name=f"noca-pause-{task_id}").start()
         self._bump()
         return self.snapshot()
 
@@ -4653,20 +4741,17 @@ class NocaManager:
                 self._revision += 1
         if task_id:
             self.log_event("task_stop", task_id=task_id)
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-        if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
-            def remote_stop() -> None:
-                try:
-                    token = self.token_path.read_text(encoding="utf-8").strip()
-                    self._run_control_cli(["stop", "--task-id", task_id], token)
-                except Exception:
-                    pass
+        if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
+            def cleanup_stop() -> None:
+                _terminate_proc(proc)
+                if task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file():
+                    try:
+                        token = self.token_path.read_text(encoding="utf-8").strip()
+                        self._run_control_cli(["stop", "--task-id", task_id], token)
+                    except Exception:
+                        pass
 
-            threading.Thread(target=remote_stop, daemon=True, name=f"noca-stop-{task_id}").start()
+            threading.Thread(target=cleanup_stop, daemon=True, name=f"noca-stop-{task_id}").start()
         return self.snapshot()
 
     def clear_task(self) -> dict:

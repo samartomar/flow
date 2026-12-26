@@ -560,6 +560,32 @@ class NocaCoreTest(unittest.TestCase):
                 self.assertTrue(_wait_until(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
                 self.assertEqual(mgr.snapshot()["task"]["conclusion"], "All done.")
 
+    def test_spawn_loop_retries_transient_runner_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = SimpleNamespace(
+                noca_enabled=True, noca_auto_approve=True, noca_approval_mode="auto",
+                noca_talkback=False, noca_continuous=False, noca_debug_log=False,
+                noca_endpoint="", noca_model="", save=lambda: True,
+            )
+            mgr = noca.NocaManager(profile=profile, root=root)
+            mgr.token_path.parent.mkdir(parents=True, exist_ok=True)
+            mgr.token_path.write_text("tok", encoding="utf-8")
+            with mgr._lock:
+                mgr._task = {"task_id": "t-retry", "query": "hi", "status": "running", "auto_approve_run": True}
+            seq = [
+                {"ok": False, "error": {"code": "runner_active", "message": "Runner active."}},
+                {"ok": True, "data": {"status": "succeeded", "used_requests": 1, "final": {"conclusion": "Done."}}},
+            ]
+            with (
+                mock.patch.object(mgr, "_run_cli", side_effect=seq) as run_mock,
+                mock.patch("flow.noca.time.sleep", return_value=None),
+            ):
+                mgr._spawn_loop("t-retry", ["run", "--task-id", "t-retry"], auto_approve_run=True)
+                self.assertTrue(_wait_until(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
+            self.assertEqual(run_mock.call_count, 2)
+            self.assertEqual(mgr.snapshot()["task"]["conclusion"], "Done.")
+
     def test_start_task_uses_approve_tools_flag_when_auto_approve_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

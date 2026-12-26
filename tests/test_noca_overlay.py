@@ -335,7 +335,7 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
             "Opened note.txt and typed Hello. Everything verified.",
         )
         self.assertTrue(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 0.5))
-        self.assertFalse(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 4.0))
+        self.assertFalse(noca.is_tts_echo("approve or deny this action", "Approve or deny this action.", 8.0))
         self.assertFalse(noca.is_tts_echo("stop", "Say approve, approve all, deny, or stop.", 0.4))
         self.assertFalse(noca.is_tts_echo("open calculator", "Task completed.", 0.3))
         self.assertGreaterEqual(NOCA_SPEAK_TAIL_SEC, 0.5)
@@ -1549,6 +1549,108 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         c_open, l_open = _send_noca("Open")
         self.assertEqual(c_open, [])
         self.assertIn("voice_incomplete_dropped", l_open)
+
+    def test_runner_active_friendly_feedback_clipped_echo_and_first_heard_timing(self):
+        # 1. Friendly failure feedback never speaks raw "Runner active."
+        self.assertIn(
+            "still stopping",
+            noca.format_spoken_feedback("failure", "runner_active").lower(),
+        )
+        self.assertIn(
+            "rate limited",
+            noca.format_spoken_feedback("failure", "model_http_429").lower(),
+        )
+
+        # 2. Clipped single-word echo from TTS is dropped; "stop" is never suppressed.
+        self.assertTrue(
+            noca.is_tts_echo("Pressing", "Pressing Idle status button to activate runner", 1.0)
+        )
+        self.assertFalse(noca.is_tts_echo("stop", "Stop or approve this action", 1.0))
+
+        # 3. Echo timing uses _noca_first_heard_at (not delayed commit time).
+        now = time.monotonic()
+        logs: list[str] = []
+        calls: list[tuple] = []
+        mgr = SimpleNamespace(
+            talkback=True,
+            snapshot=lambda: {"busy": False, "task": {"task_id": "t1", "status": "succeeded"}},
+            start_task=lambda msg, **kw: calls.append(("start", msg)),
+        )
+        pill = SimpleNamespace(
+            _send_pending=True,
+            _ask_pending=False,
+            _send_since=None,
+            _click_window=None,
+            _noca_capture="task",
+            _noca_reply_request_id="",
+            _noca_continuous_capture=True,
+            _noca_continuous_active=True,
+            _noca_draft_changed_at=None,
+            _noca_last_spoken="Pressing Idle status button to activate runner",
+            _noca_recent_spoken=(),
+            _noca_speak_started_at=now - 10.0,
+            _noca_speak_ended_at=now - 7.5,  # commit arrived 7.5s after TTS ended!
+            _noca_first_heard_at=now - 7.2,  # but first heard only 0.3s after TTS ended!
+            _noca_was_speaking=False,
+            _noca_continuous_handled="old",
+            _noca_rearm_after=0.0,
+            _noca_notice="",
+            session=SimpleNamespace(
+                busy=False,
+                speaking=False,
+                speaker=None,
+                worker=SimpleNamespace(results_waiting=False),
+                last_utterance_was_barge_in=False,
+            ),
+            _take_noca_utterance=lambda: "Pressing idle status button to activate runner.",
+            _restore_click_mode=lambda: None,
+            _log_noca=lambda event, **_kw: logs.append(event),
+            _say=lambda _msg: None,
+            _noca_manager=lambda: mgr,
+            _sync_noca_card=lambda force=False: None,
+            _sync_noca_overlay=lambda _m, _t: None,
+            _hide_noca_overlay=lambda: None,
+            _show_noca_error_hud=lambda _msg: None,
+            _stop_noca_continuous=lambda _msg="": None,
+        )
+        CompactPill._pump_send(pill)
+        self.assertEqual(calls, [])
+        self.assertEqual(logs, ["voice_echo_dropped"])
+
+        # 4. _pump_noca_continuous enforces NOCA_SPEAK_TAIL_SEC even when barge_ready=True,
+        #    and holds off during <= 7-word conclusions.
+        started: list[tuple[str, bool]] = []
+        fake_mgr = SimpleNamespace(
+            enabled=True,
+            installed=True,
+            snapshot=lambda: {"task": {"task_id": "t1", "status": "succeeded", "conclusion": "Done."}},
+        )
+        pill_tail = SimpleNamespace(
+            session=SimpleNamespace(speaking=False, speaker=SimpleNamespace(playback_ref=object())),
+            _noca_was_speaking=False,
+            _noca_speak_ended_at=time.monotonic() - 0.2,
+            _noca_rearm_after=0.0,
+            _noca_last_spoken="Pressing Idle status button to activate runner",
+            _noca_recent_spoken=(),
+            _noca_capture="",
+            _noca_continuous_capture=False,
+            _noca_continuous_active=True,
+            _noca_continuous_handled="",
+            _press_talking=False,
+            _handsfree=False,
+            _click_utterance=False,
+            _send_pending=False,
+            _noca_manager=lambda: fake_mgr,
+            _start_noca_capture=lambda *, kind="task", request_id="", continuous=False: started.append((kind, continuous)),
+        )
+        CompactPill._pump_noca_continuous(pill_tail)
+        self.assertEqual(started, [])
+
+        pill_tail.session.speaking = True
+        pill_tail._noca_speak_ended_at = 0.0
+        pill_tail._noca_last_spoken = "Pressing Idle status button to activate runner"  # 7 words
+        CompactPill._pump_noca_continuous(pill_tail)
+        self.assertEqual(started, [])
 
 
 if __name__ == "__main__":
