@@ -341,6 +341,7 @@ class TestThisMacApi(unittest.TestCase):
                 mock.patch("flow.home.services.settings_mac_data.os.getuid", return_value=501, create=True), \
                 mock.patch("flow.home.services.settings_mac_data.Path.home",
                         return_value=Path(h.folder)), \
+                mock.patch("flow.mic_volume.get_input_volume", return_value=None), \
                 mock.patch("flow.home.services.settings_mac_data.subprocess.run",
                            return_value=completed) as run:
             status, page = h.call("POST", "/api/settings/this-mac", {"open_at_login": True})
