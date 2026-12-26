@@ -345,6 +345,59 @@ def _sanitize_action(item: object) -> dict | None:
     return None
 
 
+_MODIFIER_KEY_ALIASES: dict[str, str] = {
+    "command": "command",
+    "cmd": "command",
+    "meta": "command",
+    "super": "command",
+    "shift": "shift",
+    "option": "option",
+    "alt": "option",
+    "control": "control",
+    "ctrl": "control",
+}
+
+
+def _coalesce_modifier_key_presses(actions: list[dict]) -> list[dict]:
+    """Coalesce split modifier `key_press` sequences into single `hotkey` actions and drop dangling modifiers."""
+    if not actions:
+        return []
+    out: list[dict] = []
+    i = 0
+    n = len(actions)
+    while i < n:
+        act = actions[i]
+        if act.get("action") == "key_press":
+            mod = _MODIFIER_KEY_ALIASES.get(str(act.get("key") or "").strip().lower())
+            if mod:
+                mods = [mod]
+                j = i + 1
+                while j < n and actions[j].get("action") == "key_press":
+                    next_mod = _MODIFIER_KEY_ALIASES.get(str(actions[j].get("key") or "").strip().lower())
+                    if next_mod:
+                        if next_mod not in mods:
+                            mods.append(next_mod)
+                        j += 1
+                    else:
+                        break
+                if j < n and actions[j].get("action") == "key_press":
+                    primary = str(actions[j].get("key") or "").strip().lower()
+                    if primary:
+                        merged: dict = {"action": "hotkey", "keys": mods + [primary]}
+                        why = actions[j].get("why") or act.get("why")
+                        if why:
+                            merged["why"] = why
+                        out.append(merged)
+                    i = j + 1
+                    continue
+                # Dangling modifier key_press with no following key — drop it.
+                i = j
+                continue
+        out.append(act)
+        i += 1
+    return out
+
+
 def parse_direct_response(raw_reply: str) -> dict | None:
     """Validate a direct vision round JSON response."""
     obj = _strip_json_object(raw_reply)
@@ -359,6 +412,7 @@ def parse_direct_response(raw_reply: str) -> dict | None:
                 actions.append(clean)
             if len(actions) >= MAX_ACTIONS_PER_ROUND:
                 break
+    actions = _coalesce_modifier_key_presses(actions)
     thought = str(obj.get("thought") or "").strip()[:300]
     reply = str(obj.get("reply") or "").strip()[:500]
     done = bool(obj.get("done", False))
@@ -1543,9 +1597,11 @@ class DirectVisionRunner:
             batch_summary = summarize_batch(actions)
             round_action_trace = [
                 (
-                    f"{a.get('action')}:{a.get('label') or a.get('ref') or a.get('key') or a.get('direction') or a.get('app') or ''}"
-                    if a.get("action") != "type_text"
-                    else "type_text:[omitted]"
+                    "type_text:[omitted]"
+                    if a.get("action") == "type_text"
+                    else f"hotkey:{'+'.join(str(k) for k in (a.get('keys') or []))}"
+                    if a.get("action") == "hotkey"
+                    else f"{a.get('action')}:{a.get('label') or a.get('ref') or a.get('key') or a.get('direction') or a.get('app') or ''}"
                 )[:48]
                 for a in actions[:8]
             ]

@@ -535,9 +535,12 @@ _FAST_AX_DISQUALIFIERS = (
     "download", "upload", "research", "compare", "search the web",
     "http://", "https://", " and open ", " then open ", "multiple ",
     "email", "send ", "delete ", "rm ", "file transfer",
+    "i don't see", "don't see it", "dont see it", "not visible",
+    "didn't open", "didnt open", "nothing happened", "not there",
+    "middle of", "where is",
 )
 _FAST_AX_ALLOWED_ACTIONS = frozenset({
-    "press", "click", "focus", "select", "invoke", "select_text",
+    "press", "click", "double_click", "focus", "select", "invoke", "select_text",
     "type_text", "set_text", "set_value", "key_press", "hotkey", "wait",
 })
 
@@ -726,7 +729,8 @@ def format_compact_ax_table(
         if name:
             parts.append(json.dumps(name[:40], ensure_ascii=False))
         if value:
-            parts.append(f"val={json.dumps(value[:40], ensure_ascii=False)}")
+            val_cap = 160 if (focused and role.lower() in _AX_TEXT_ROLES) else 40
+            parts.append(f"val={json.dumps(value[:val_cap], ensure_ascii=False)}")
         elif text:
             parts.append(f"txt={json.dumps(text[:40], ensure_ascii=False)}")
         if selected_text:
@@ -5066,6 +5070,7 @@ class NocaManager:
                 "Allowed actions:\n"
                 '- {"action":"press","target":{"ref":"1"}}\n'
                 '- {"action":"click","target":{"ref":"1"}}\n'
+                '- {"action":"double_click","target":{"ref":"1"}}  (use to open calendar events, files, or list items)\n'
                 '- {"action":"focus","target":{"ref":"1"}}\n'
                 '- {"action":"set_text","target":{"ref":"1"},"text":"..."}\n'
                 '- {"action":"select_text","target":{"ref":"1"},"text":"exact phrase"}\n'
@@ -5107,7 +5112,8 @@ class NocaManager:
                         _skip_fast_ax("empty_snapshot" if state_id else "missing_state_id")
                     elif ax_ledger:
                         self._fast_ax_handoff[task_id] = list(ax_ledger)
-                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                        _skip_fast_ax("handoff_empty_snapshot")
+                    return None
                 if self.privacy_shield:
                     outline, _ = privacy_shield.redact_ax_nodes(outline)
                 table_text, ref_map = format_compact_ax_table(outline)
@@ -5116,7 +5122,8 @@ class NocaManager:
                         _skip_fast_ax("empty_ax_table")
                     elif ax_ledger:
                         self._fast_ax_handoff[task_id] = list(ax_ledger)
-                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                        _skip_fast_ax("handoff_empty_ax_table")
+                    return None
 
                 prev_note = ("\nAlready executed:\n" + "\n".join(f"- {e}" for e in ax_ledger)) if ax_ledger else ""
                 user_prompt = f"App: {app_name}{ctx_note}{prev_note}\nRequest: {text}\n\nControls:\n{table_text}"
@@ -5137,7 +5144,8 @@ class NocaManager:
                         _skip_fast_ax("model_declined_or_invalid")
                     elif ax_ledger:
                         self._fast_ax_handoff[task_id] = list(ax_ledger)
-                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                        _skip_fast_ax("handoff_model_declined")
+                    return None
                 actions, summary, is_done = parsed
                 last_summary = summary or last_summary
 
@@ -5203,7 +5211,8 @@ class NocaManager:
                         _skip_fast_ax("action_not_dispatched")
                     elif ax_ledger:
                         self._fast_ax_handoff[task_id] = list(ax_ledger)
-                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                        _skip_fast_ax("handoff_action_not_dispatched")
+                    return None
                 self._record_undo({
                     "kind": "cmd_z",
                     "app": app_name,
@@ -5242,7 +5251,10 @@ class NocaManager:
                         return f"{app_name}: {readback_val}"
                     return summary or f"Done in {app_name}."
                 time.sleep(0.18)
-            return last_summary or f"Done in {app_name}."
+            if ax_ledger:
+                self._fast_ax_handoff[task_id] = list(ax_ledger)
+                _skip_fast_ax("handoff_max_rounds")
+            return None
         except Exception as exc:
             _skip_fast_ax(f"exception:{type(exc).__name__}:{str(exc)[:80]}")
             return None

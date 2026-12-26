@@ -373,5 +373,140 @@ class TranscriptEchoAndSpokenTests(unittest.TestCase):
         self.assertEqual(noca.resolve_fast_verifier_model(primary, [primary, same_port, other_port])["id"], "qwen2.5-3b")
 
 
+class LiveRunFeedbackFixesTests(unittest.TestCase):
+    def test_fast_ax_incomplete_round_hands_off_instead_of_succeeding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = noca_native.NativeMacController(command=[sys.executable, str(_make_fake_native_ax_daemon(Path(tmp)))])
+            try:
+                mgr = noca.NocaManager(root=Path(tmp) / "noca", native_ctrl=ctrl)
+                replies = iter([
+                    json.dumps({
+                        "can_do": True,
+                        "done": False,
+                        "summary": "Opened Add Event popover.",
+                        "actions": [{"action": "press", "target": {"ref": "2"}}],
+                    }),
+                    json.dumps({"can_do": False, "done": True, "summary": "", "actions": []}),
+                ])
+                mgr._llm_chat_once = lambda *a, **kw: next(replies)
+                res = mgr._try_fast_ax_task(
+                    "t-handoff",
+                    "Create event in Calendar",
+                    {"id": "local-30b", "base_url": "http://127.0.0.1:18870/v1"},
+                    {"computer_ready": False},
+                    use_native=True,
+                )
+                self.assertIsNone(res)
+                self.assertEqual(mgr._fast_ax_handoff.get("t-handoff"), ["Opened Add Event popover."])
+            finally:
+                ctrl.close()
+
+    def test_visual_correction_phrases_skip_fast_ax_and_double_click_allowed(self):
+        self.assertFalse(noca.should_try_fast_ax("I don't see it."))
+        self.assertFalse(noca.should_try_fast_ax("In the middle of it, not at the end of it."))
+        self.assertFalse(noca.should_try_fast_ax("Nothing happened"))
+        self.assertTrue(noca.should_try_fast_ax("Click Done in Notes"))
+
+        ref_map = {"1": {"real_ref": "c1", "role": "AXButton", "name": "test"}}
+        parsed = noca.parse_fast_ax_plan_full(
+            json.dumps({
+                "can_do": True,
+                "done": True,
+                "summary": "Double-clicked test event.",
+                "actions": [{"action": "double_click", "target": {"ref": "1"}}],
+            }),
+            ref_map,
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0][0]["action"], "double_click")
+
+    def test_coalesce_modifier_key_presses_and_drop_dangling_modifiers(self):
+        parsed = noca_direct.parse_direct_response(json.dumps({
+            "actions": [
+                {"action": "key_press", "key": "command"},
+                {"action": "key_press", "key": "a"},
+                {"action": "key_press", "key": "command"},
+                {"action": "key_press", "key": "shift"},
+                {"action": "key_press", "key": "z"},
+                {"action": "key_press", "key": "command"},
+            ],
+            "done": False,
+        }))
+        self.assertEqual(
+            parsed["actions"],
+            [
+                {"action": "hotkey", "keys": ["command", "a"]},
+                {"action": "hotkey", "keys": ["command", "shift", "z"]},
+            ],
+        )
+
+    def test_round_action_trace_logs_hotkey_keys(self):
+        png = _make_tiny_png()
+        spans: list[dict] = []
+        step = [0]
+
+        def fake_llm(_msgs):
+            step[0] += 1
+            if step[0] == 1:
+                return json.dumps({
+                    "actions": [{"action": "hotkey", "keys": ["command", "a"]}],
+                    "done": False,
+                })
+            return json.dumps({"actions": [], "done": True, "reply": "Done."})
+
+        def fake_comp(method, route, payload=None, timeout=10.0):
+            if route.startswith("/screenshot"):
+                return {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s1"},
+                            "geometry": {"capture_bounds_desktop_px": {"x": 0, "y": 0, "width": 1000, "height": 1000}, "image_width_px": 32, "image_height_px": 32, "display_scale": 0.032},
+                            "image": {"base64": base64.b64encode(png).decode("ascii"), "media_type": "image/png"},
+                        }
+                    },
+                }
+            return {"ok": True, "data": {"results": [{"dispatched": True}]}}
+
+        runner = noca_direct.DirectVisionRunner(
+            computer_fn=fake_comp,
+            llm_fn=fake_llm,
+            sleep_fn=lambda _s: None,
+            on_ledger_span=spans.append,
+        )
+        runner.run("Select all")
+        self.assertIn("hotkey:command+a", spans[0]["actions"])
+
+    def test_action_fingerprint_collapses_arrow_key_runs(self):
+        batch1 = [
+            {"action": "click_control", "ref": "c1", "label": "note"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "return"},
+        ]
+        batch2 = [
+            {"action": "click_control", "ref": "c1", "label": "note"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "up"},
+            {"action": "key_press", "key": "return"},
+        ]
+        self.assertEqual(noca_verify.action_fingerprint(batch1), noca_verify.action_fingerprint(batch2))
+        g = noca_verify.ActionLoopGuard()
+        self.assertEqual(g.check_before_execute(batch1)[0], "ok")
+        g.record_executed(batch1, verdict="confirmed")
+        self.assertEqual(g.check_before_execute(batch2)[0], "warn")
+
+    def test_hud_swift_top_right_default_and_full_surface_drag(self):
+        hud_src = (ROOT / "native" / "flow_noca_hud.swift").read_text(encoding="utf-8")
+        self.assertIn("visible.maxX - guideWidth - 16.0", hud_src)
+        self.assertIn("userAnchor", hud_src)
+        self.assertIn("flow.noca.hud.anchor", hud_src)
+        self.assertIn("isDraggingHUDProvider", hud_src)
+        self.assertIn("case .leftMouseDragged:", hud_src)
+        self.assertIn("isInteractiveButton(at:", hud_src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -211,12 +211,104 @@ private final class NonActivatingPanel: NSPanel {
 
 private final class CommandBarPanel: NSPanel {
     var allowKey = false
+    var isInputFocusedProvider: () -> Bool = { false }
+    var onDragStateChanged: ((Bool) -> Void)?
+    var onUserMoved: ((CGFloat, CGFloat) -> Void)?
+    var onTopBarClick: (() -> Void)?
+
+    private var dragTracking = false
+    private var dragMoved = false
+    private var dragStartedInTopBar = false
+    private var dragStartScreen: CGPoint = .zero
+    private var dragStartOrigin: CGPoint = .zero
+    private let dragSlopPt: CGFloat = 5.0
+
     override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
+
+    private func isInteractiveButton(at pointInWindow: CGPoint) -> Bool {
+        guard let root = contentView else { return false }
+        var view = root.hitTest(pointInWindow)
+        while let v = view {
+            if let btn = v as? NSButton, btn.isEnabled, !btn.isHidden {
+                return true
+            }
+            view = v.superview
+        }
+        return false
+    }
+
+    private func isInsideActiveTextField(at pointInWindow: CGPoint) -> Bool {
+        guard isInputFocusedProvider(), let root = contentView else { return false }
+        var view = root.hitTest(pointInWindow)
+        while let v = view {
+            if v is NSTextField || v is NSTextView {
+                return true
+            }
+            view = v.superview
+        }
+        return false
+    }
+
+    private func clampOriginToScreens(_ origin: CGPoint) -> CGPoint {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return origin }
+        let testFrame = NSRect(origin: origin, size: frame.size)
+        let center = CGPoint(x: testFrame.midX, y: testFrame.midY)
+        let targetScreen = screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main ?? screens[0]
+        let vis = targetScreen.visibleFrame
+        let clampedX = max(vis.minX + 4, min(origin.x, vis.maxX - frame.width - 4))
+        let clampedY = max(vis.minY + 4, min(origin.y, vis.maxY - frame.height - 4))
+        return CGPoint(x: clampedX, y: clampedY)
+    }
 
     override func sendEvent(_ event: NSEvent) {
         if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
             return
+        }
+        switch event.type {
+        case .leftMouseDown:
+            let pt = event.locationInWindow
+            if !isInteractiveButton(at: pt) && !isInsideActiveTextField(at: pt) {
+                dragTracking = true
+                dragMoved = false
+                dragStartedInTopBar = pt.y >= (frame.height - barHeight)
+                dragStartScreen = NSEvent.mouseLocation
+                dragStartOrigin = frame.origin
+                return
+            }
+        case .leftMouseDragged:
+            if dragTracking {
+                let now = NSEvent.mouseLocation
+                let dx = now.x - dragStartScreen.x
+                let dy = now.y - dragStartScreen.y
+                if !dragMoved && hypot(dx, dy) >= dragSlopPt {
+                    dragMoved = true
+                    onDragStateChanged?(true)
+                }
+                if dragMoved {
+                    let next = clampOriginToScreens(CGPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy))
+                    setFrameOrigin(next)
+                    onUserMoved?(next.x, next.y + frame.height)
+                }
+                return
+            }
+        case .leftMouseUp:
+            if dragTracking {
+                let wasDrag = dragMoved
+                let wasTopBar = dragStartedInTopBar
+                dragTracking = false
+                dragMoved = false
+                dragStartedInTopBar = false
+                if wasDrag {
+                    onDragStateChanged?(false)
+                } else if wasTopBar {
+                    onTopBarClick?()
+                }
+                return
+            }
+        default:
+            break
         }
         super.sendEvent(event)
     }
@@ -1468,11 +1560,6 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        if pt.y >= bounds.height - barHeight {
-            beginEditing()
-            return
-        }
         super.mouseDown(with: event)
     }
 
@@ -1878,6 +1965,7 @@ private final class TakeoverMonitor {
     var statusProvider: () -> String = { "running" }
     var takeoverModeProvider: () -> String = { "full" }
     var isTypingProvider: () -> Bool = { false }
+    var isDraggingHUDProvider: () -> Bool = { false }
     var targetWindowRectProvider: () -> CGRect = { .zero }
     var activatedAtProvider: () -> TimeInterval = { 0 }
     var pillFrameProvider: () -> CGRect = { .zero }
@@ -2043,6 +2131,19 @@ private final class TakeoverMonitor {
                 moveSamples.removeAll()
                 return
             }
+            if isDraggingHUDProvider() {
+                moveSamples.removeAll()
+                return
+            }
+            let primaryH = NSScreen.screens.first?.frame.height ?? 0
+            let panelFrame = guidePanelFrame()
+            if !panelFrame.isEmpty {
+                let appKitPt = CGPoint(x: loc.x, y: primaryH - loc.y)
+                if panelFrame.insetBy(dx: -12, dy: -12).contains(appKitPt) {
+                    moveSamples.removeAll()
+                    return
+                }
+            }
             guard statusProvider() == "running" else {
                 moveSamples.removeAll()
                 return
@@ -2113,6 +2214,22 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var activatedAt: TimeInterval = 0
     private var pillFrame: CGRect = .zero
     private var doneHideAt: TimeInterval = 0
+    private var isDraggingHUD = false
+    private var userAnchor: (leftX: CGFloat, topY: CGFloat)?
+    private let hudAnchorKey = "flow.noca.hud.anchor"
+
+    private func loadUserAnchor() -> (leftX: CGFloat, topY: CGFloat)? {
+        guard let arr = UserDefaults.standard.array(forKey: hudAnchorKey) as? [NSNumber],
+              arr.count == 2 else {
+            return nil
+        }
+        return (CGFloat(arr[0].doubleValue), CGFloat(arr[1].doubleValue))
+    }
+
+    private func saveUserAnchor(_ leftX: CGFloat, _ topY: CGFloat) {
+        userAnchor = (leftX, topY)
+        UserDefaults.standard.set([Double(leftX), Double(topY)], forKey: hudAnchorKey)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -2200,6 +2317,19 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self.guidePanel.allowKey = false
         }
         guidePanel.contentView = guideView
+        userAnchor = loadUserAnchor()
+        guidePanel.isInputFocusedProvider = { [weak self] in
+            self?.guideView.isInputFocused ?? false
+        }
+        guidePanel.onDragStateChanged = { [weak self] dragging in
+            self?.isDraggingHUD = dragging
+        }
+        guidePanel.onUserMoved = { [weak self] leftX, topY in
+            self?.saveUserAnchor(leftX, topY)
+        }
+        guidePanel.onTopBarClick = { [weak self] in
+            self?.guideView.beginEditing()
+        }
 
         takeoverMonitor.statusProvider = { [weak self] in
             self?.status ?? "running"
@@ -2210,6 +2340,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMonitor.isTypingProvider = { [weak self] in
             guard let self = self else { return false }
             return self.guidePanel.allowKey || self.guideView.isInputFocused
+        }
+        takeoverMonitor.isDraggingHUDProvider = { [weak self] in
+            self?.isDraggingHUD ?? false
         }
         takeoverMonitor.targetWindowRectProvider = { [weak self] in
             self?.targetWindowRect ?? .zero
@@ -2540,8 +2673,16 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let primaryH = NSScreen.screens.first?.frame.height ?? visible.height
-        var originX = visible.midX - guideWidth / 2.0
+        var originX = visible.maxX - guideWidth - 16.0
         var originY = visible.maxY - height - guideMarginTop
+
+        if let anchor = userAnchor {
+            let anchorPt = CGPoint(x: anchor.leftX + guideWidth / 2.0, y: anchor.topY - height / 2.0)
+            let anchorScreen = NSScreen.screens.first(where: { $0.frame.contains(anchorPt) }) ?? screen
+            let aVis = anchorScreen?.visibleFrame ?? visible
+            originX = max(aVis.minX + 4, min(anchor.leftX, aVis.maxX - guideWidth - 4))
+            originY = max(aVis.minY + 4, min(anchor.topY - height, aVis.maxY - height - 4))
+        }
 
         if status == "awaiting_input", let pr = pendingRequest {
             var targetAppKitRect: CGRect?

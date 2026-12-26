@@ -595,7 +595,13 @@ def action_fingerprint(actions: list[dict]) -> str:
             if act.get("ref"):
                 item["r"] = str(act.get("ref") or "").strip().lower()
         elif name == "key_press":
-            item["k"] = str(act.get("key") or "").strip().lower()
+            k = str(act.get("key") or "").strip().lower()
+            item["k"] = k
+            if k in ("up", "down", "left", "right") and norm and norm[-1].get("a") == "key_press" and norm[-1].get("k") == k:
+                norm[-1]["run"] = True
+                continue
+            if k in ("up", "down", "left", "right"):
+                item["run"] = True
         elif name == "hotkey":
             item["ks"] = sorted(str(k).strip().lower() for k in (act.get("keys") or []) if str(k).strip())
         elif name == "scroll":

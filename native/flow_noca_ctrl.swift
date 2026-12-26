@@ -1629,19 +1629,20 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
             let title = axString(attrVal(2))
             let desc = axString(attrVal(3))
             let isSecure = (role == "AXSecureTextField") || subrole.lowercased().contains("securetextfield")
+            let focused = axBool(attrVal(7))
             let rawVal = attrVal(4)
             let valStr: String
             if isSecure {
                 valStr = "[REDACTED]"
             } else if let s = rawVal as? String {
-                valStr = String(s.prefix(160))
+                let cap = (focused && (role == "AXTextArea" || role == "AXTextField")) ? 500 : 160
+                valStr = String(s.prefix(cap))
             } else if let n = rawVal as? NSNumber {
                 valStr = n.stringValue
             } else {
                 valStr = ""
             }
             let bounds = axBounds(position: attrVal(5), size: attrVal(6))
-            let focused = axBool(attrVal(7))
             let children = attrVal(8) as? [AXUIElement] ?? []
             let rawSelText = attrVal(9)
             let selTextStr: String
