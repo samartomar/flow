@@ -426,6 +426,20 @@ _SCROLL_MORE_PHRASES = frozenset({
     "another page please",
     "one more page",
 })
+_SWITCH_TASK_PHRASES = frozenset({
+    "switch task",
+    "switch tasks",
+    "let's switch task",
+    "lets switch task",
+    "let's switch tasks",
+    "lets switch tasks",
+    "new task",
+    "next task",
+    "change task",
+    "start new task",
+    "start a new task",
+    "fresh task",
+})
 _SEQ_KEY_ALIASES: dict[str, str] = {
     "left": "left",
     "right": "right",
@@ -564,6 +578,8 @@ def match_instant_command(query: str) -> dict | None:
         return {"kind": "open_folder", "folder": key}
     if phrase in _SCROLL_MORE_PHRASES:
         return {"kind": "scroll_more", "amount": 12} if "page" in phrase else {"kind": "scroll_more"}
+    if phrase in _SWITCH_TASK_PHRASES:
+        return {"kind": "switch_task"}
     return None
 
 
@@ -3645,8 +3661,9 @@ class NocaManager:
                 "pending_request": None,
                 "finished_at": time.monotonic(),
             }
-            self._recent_turns.append((text, conclusion))
-            del self._recent_turns[:-MAX_RECENT_TURNS]
+            if not (log_kind == "task_instant" and extra_log.get("instant_kind") == "switch_task"):
+                self._recent_turns.append((text, conclusion))
+                del self._recent_turns[:-MAX_RECENT_TURNS]
             self._revision += 1
             elapsed = round(max(0.0, time.monotonic() - float(prev.get("started_at") or time.monotonic())), 3)
         self.log_event(log_kind, task_id=task_id, query=text, **extra_log)
@@ -3910,6 +3927,9 @@ class NocaManager:
             except Exception:
                 return None
             return None
+        if kind == "switch_task":
+            self.clear_recent_turns()
+            return "Ready for your next task."
         if kind == "undo_last":
             return self._execute_undo()
         if kind == "open_folder":
