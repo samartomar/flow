@@ -35,10 +35,29 @@ class MultipliersAndListsUnitTest(unittest.TestCase):
         self.assertEqual(clean.format_numbers("seven triple zero one"), "70001")
         self.assertEqual(clean.format_numbers("double zero seven point five"), "00 7.5")
         self.assertEqual(clean.format_numbers("triple seven point five"), "777.5")
-        self.assertEqual(clean.format_numbers("twenty two double zero"), "twenty two 00")
-        # Non-multiplier digit sequences stay spaced
-        self.assertEqual(clean.format_numbers("four five six"), "4 5 6")
-        self.assertEqual(clean.format_numbers("zero zero five"), "0 0 5")
+        self.assertEqual(clean.format_numbers("twenty two double zero"), "22 00")
+        # Plain space-separated single-digit runs compact; comma lists stay spaced
+        self.assertEqual(clean.format_numbers("four five six"), "456")
+        self.assertEqual(clean.format_numbers("zero zero five"), "005")
+        self.assertEqual(clean.format_numbers("zero zero seven"), "007")
+        self.assertEqual(clean.format_numbers("zero zero seven plus zero zero one zero."), "007 plus 0010.")
+        self.assertEqual(clean.format_numbers("Seven four zero."), "740.")
+        self.assertEqual(clean.format_numbers("one two three four five six"), "123456")
+        self.assertEqual(clean.format_numbers("One, two, three, four, five, six."), "1, 2, 3, 4, 5, 6.")
+        self.assertEqual(clean.format_numbers("four oh four"), "404")
+        # Compound & large numbers
+        self.assertEqual(clean.format_numbers("Forty-seven."), "47.")
+        self.assertEqual(clean.format_numbers("Seven forty."), "740.")
+        self.assertEqual(clean.format_numbers("seven forty-five"), "745")
+        self.assertEqual(clean.format_numbers("seven forty pm"), "seven forty pm")
+        self.assertEqual(clean.format_numbers("Say eleven thousand two hundred forty."), "Say 11,240.")
+        self.assertEqual(clean.format_numbers("eleven thousand two hundred and forty"), "11,240")
+        self.assertEqual(clean.format_numbers("twelve hundred"), "1,200")
+        self.assertEqual(clean.format_numbers("two thousand twenty-six"), "2,026")
+        self.assertEqual(clean.format_numbers("a hundred percent"), "a hundred percent")
+        self.assertEqual(clean.format_numbers("I'll be there in ten minutes."), "I'll be there in ten minutes.")
+        self.assertEqual(clean.format_numbers("one twenty-dollar bill"), "one twenty-dollar bill")
+        self.assertEqual(clean.format_numbers("twenty-one-year-old"), "twenty-one-year-old")
         # Ordinary prose stays untouched
         for prose in ("double check", "double click the icon", "triple threat", "double o'clock"):
             self.assertEqual(clean.format_numbers(prose), prose, msg=prose)
@@ -68,9 +87,29 @@ class MultipliersAndListsUnitTest(unittest.TestCase):
             clean.format_numbered_list("1 dot drop here"),
             "1. Drop here",
         )
-        # Decimals & bare "one dot" are NOT converted to list items
+        # Decimals, extensions, & bare "one dot" are NOT converted to list items
         self.assertEqual(clean.format_numbered_list("one dot two"), "one dot two")
         self.assertEqual(clean.format_numbered_list("one dot"), "one dot")
+        self.assertEqual(clean.format_numbered_list("one dot com"), "one dot com")
+        # Mid-utterance explicit dot after a digit run
+        self.assertEqual(
+            clean.format_numbered_list(clean.format_numbers("zero four seven one dot drop here")),
+            "047\n1. Drop here",
+        )
+        # Sequential labeled lists
+        self.assertEqual(
+            clean.format_numbered_list("question one question two question three"),
+            "Question 1\nQuestion 2\nQuestion 3",
+        )
+        self.assertEqual(
+            clean.format_numbered_list("question one yes, question two no, question three maybe"),
+            "Question 1. Yes\nQuestion 2. No\nQuestion 3. Maybe",
+        )
+        self.assertEqual(
+            clean.format_numbered_list("Okay, one yes, two no, three maybe"),
+            "Okay,\n1. Yes\n2. No\n3. Maybe",
+        )
+        self.assertEqual(clean.format_numbered_list("This is question one."), "This is question one.")
 
     def test_numbered_list_false_positive_prose_guards(self):
         for prose in (
@@ -94,6 +133,9 @@ class MultipliersAndListsUnitTest(unittest.TestCase):
         self.assertIsNone(clean.continue_numbered_list("1. Yes", "two hundred people"))
         self.assertIsNone(clean.continue_numbered_list("1. Yes", "hello world"))
         self.assertIsNone(clean.continue_numbered_list("plain sentence", "two items"))
+        self.assertEqual(clean.continue_numbered_list("Question 1. Yes", "question two no"), "\nQuestion 2. No")
+        self.assertEqual(clean.continue_numbered_list("Question 1", "question two"), "\nQuestion 2")
+        self.assertIsNone(clean.continue_numbered_list("Question 1. Yes", "item two no"))
 
         draft = Draft()
         draft.append("1. Drop here")
@@ -166,6 +208,22 @@ class AllSurfacesIntegrationTest(unittest.TestCase):
         self.s.draft.clear()
         self._decode("Shubhangi Parmar triple seven.", index=7)
         self.assertEqual(self.s.draft.text, "Shubhangi Parmar triple seven.")
+
+        # 6. End-to-end compounds, compact digit runs, and resilient lists in DICTATE and CONVERSE
+        self.s.dictate_style = "clean"
+        for idx_offset, (raw, expected) in enumerate([
+            ("Forty-seven.", "47."),
+            ("Say eleven thousand two hundred forty.", "Say 11,240."),
+            ("Seven forty.", "740."),
+            ("Zero zero seven.", "007."),
+            ("question one question two question three", "Question 1\nQuestion 2\nQuestion 3"),
+            ("zero four seven one dot drop here", "047\n1. Drop here"),
+        ], start=10):
+            for mode_i, mode in enumerate((DICTATE, CONVERSE)):
+                self.s.mode = mode
+                self.s.draft.clear()
+                self._decode(raw, index=idx_offset * 10 + mode_i)
+                self.assertEqual(self.s.draft.text, expected, msg=f"{mode}: {raw!r}")
 
 
 if __name__ == "__main__":

@@ -61,8 +61,8 @@ class CleanupLevels(TestCase):
 
     def test_digit_sequences(self):
         self.check_dictation("one, two, three", "1, 2, 3")
-        self.check_dictation("four five six", "4 5 6")
-        self.check_dictation("zero zero five", "0 0 5")
+        self.check_dictation("four five six", "456")
+        self.check_dictation("zero zero five", "005")
 
     def test_decimals_and_versions(self):
         self.check_dictation("three point five", "3.5")
@@ -77,15 +77,18 @@ class CleanupLevels(TestCase):
         self.check_dictation("Number one, one of the reasons is cost.",
                              "Number 1, one of the reasons is cost.")
         self.check_dictation("Number one, two hundred people attended.",
-                             "Number 1, two hundred people attended.")
+                             "Number 1, 200 people attended.")
         self.check_dictation("one, two, one of the reasons", "1, 2, one of the reasons")
-        self.check_dictation("one hundred, two, three", "one hundred, 2, 3")
-        self.check_dictation("twenty one, two, three", "twenty one, 2, 3")
+        self.check_dictation("one hundred, two, three", "100, 2, 3")
+        self.check_dictation("twenty one, two, three", "21, 2, 3")
 
     def test_ambiguous_numbers(self):
-        for raw in ("the point is", "one dot", "dot zero", "twenty one", "one of the reasons",
-                    "one plus two", "twenty one point five", "one two hundred", "number one hundred"):
+        for raw in ("the point is", "one dot", "dot zero", "one of the reasons", "one plus two"):
             self.check_dictation(raw, raw)
+        self.check_dictation("twenty one", "21")
+        self.check_dictation("twenty one point five", "21.5")
+        self.check_dictation("one two hundred", "one 200")
+        self.check_dictation("number one hundred", "number 100")
 
     def test_decimal_dictionary_priority(self):
         self.check_dictation("three point five", "half", "three point five -> half\n3.5 -> value")
@@ -130,7 +133,8 @@ class CleanupLevels(TestCase):
 
     def test_only_single_digits_after_labels(self):
         raw = "Keep number 4, number twenty one, number one hundred and one of the reasons."
-        self.check_dictation(raw, raw)
+        expected = "Keep number 4, number 21, number 100 and one of the reasons."
+        self.check_dictation(raw, expected)
 
     def test_scratch_removes_formatted_speech_without_sending(self):
         self.decode("number one")
