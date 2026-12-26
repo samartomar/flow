@@ -84,6 +84,7 @@ class InstantCommandsExpandedTest(unittest.TestCase):
         self.assertEqual(noca.match_instant_command("a little more"), {"kind": "scroll_more"})
         self.assertEqual(noca.match_instant_command("open downloads"), {"kind": "open_folder", "folder": "downloads"})
         self.assertEqual(noca.match_instant_command("open my desktop folder"), {"kind": "open_folder", "folder": "desktop"})
+        self.assertEqual(noca.match_instant_command("select all the text"), {"kind": "hotkey", "keys": ["command", "a"], "label": "select all the text"})
 
     def test_numbers_ax_press_and_point_highlight_and_scroll_more(self):
         with tempfile.TemporaryDirectory() as tmp:
