@@ -620,7 +620,7 @@ class DirectVisionRunner:
         copy_region_fn: Callable[[bytes, int, int, float, float, float, float], bool] | None = None,
         zoom_refine_fn: Callable[[str, bytes, int, int, float, float], tuple[float, float] | None] | None = None,
         compress_fn: Callable[[str, str], tuple[str, str]] | None = None,
-        sleep_fn: Callable[[float], None] = time.sleep,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self._computer_fn = computer_fn
         self._llm_fn = llm_fn
@@ -638,7 +638,7 @@ class DirectVisionRunner:
         self._copy_region_fn = copy_region_fn or copy_region_to_clipboard
         self._zoom_refine_fn = zoom_refine_fn
         self._compress_fn = compress_fn or compress_screenshot_b64
-        self._sleep = sleep_fn
+        self._sleep = sleep_fn if sleep_fn is not None else self._default_sleep
 
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()
@@ -646,6 +646,10 @@ class DirectVisionRunner:
         self._decision_lock = threading.Lock()
         self._decision_value: tuple[str, str] = ("", "")
         self._steer_queue: queue.Queue[str] = queue.Queue()
+
+    @staticmethod
+    def _default_sleep(sec: float) -> None:
+        time.sleep(sec)
 
     @staticmethod
     def _default_open_app(app: str) -> bool:
