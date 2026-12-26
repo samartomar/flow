@@ -937,7 +937,7 @@ console.log('OK');
         said = []
         mgr = SimpleNamespace(
             enabled=True,
-            approve=lambda req_id, approve_all=False: calls.append(("approve", req_id, approve_all)),
+            approve=lambda req_id, approve_all=False, from_voice=False: calls.append(("approve", req_id, approve_all)),
             deny=lambda req_id: calls.append(("deny", req_id)),
             stop_task=lambda: calls.append(("stop",)),
             answer=lambda req_id, text: calls.append(("answer", req_id, text)),

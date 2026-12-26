@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import difflib
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -39,7 +40,9 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_codex, noca_direct, noca_numbers, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
+
+_NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
 NOCA_VERSION = "v0.0.2"
 NOCA_REPO_URL = "https://github.com/NVIDIA/NOCA.git"
@@ -117,8 +120,14 @@ _APPROVE_ALL_PHRASES = frozenset({
 })
 _APPROVE_PHRASES = frozenset({
     "approve", "approved", "yes", "yeah", "yep", "allow",
-    "ok", "okay", "go ahead", "confirm", "proceed", "do it", "sure",
+    "go ahead", "confirm", "proceed", "do it",
 })
+_APPROVE_REJECT_TOKENS = frozenset({
+    "no", "not", "don't", "dont", "wait", "stop", "cancel",
+})
+_QUESTION_PREFIXES: tuple[str, ...] = (
+    "are you", "you sure", "should i", "can i", "do you",
+)
 _DENY_PHRASES = frozenset({
     "deny", "denied", "no", "nope", "reject", "skip",
     "don't", "do not", "cancel",
@@ -132,6 +141,16 @@ _EXIT_VOICE_PHRASES = frozenset({
     "that's all", "thats all", "never mind", "nevermind",
     "i'm done", "im done", "done", "bye", "goodbye",
 })
+EXECUTION_MODES: tuple[str, ...] = ("act", "review", "guide", "dry_run")
+_GUIDE_REQUEST_RE = re.compile(
+    r"\b(?:guide\s+me|walk\s+me\s+through|show\s+me\s+how\s+to|teach\s+me\s+how\s+to)\b",
+    re.I,
+)
+
+
+def detect_guide_request(text: str) -> bool:
+    """Return True when the user asks to be guided through a task instead of acting."""
+    return bool(_GUIDE_REQUEST_RE.search(str(text or "").strip()))
 
 
 def _normalize_voice_phrase(text: str) -> str:
@@ -141,17 +160,25 @@ def _normalize_voice_phrase(text: str) -> str:
 
 def parse_voice_decision(text: str) -> str | None:
     """Parse an exact spoken approval/deny/stop phrase, returning None if ambiguous."""
-    phrase = _normalize_voice_phrase(text)
+    raw = str(text or "")
+    if "?" in raw:
+        return None
+    phrase = _normalize_voice_phrase(raw)
     if not phrase:
+        return None
+    if any(phrase.startswith(p) for p in _QUESTION_PREFIXES):
+        return None
+    if phrase in _DENY_PHRASES:
+        return "deny"
+    if phrase in _STOP_PHRASES:
+        return "stop"
+    tokens = set(phrase.split())
+    if tokens & _APPROVE_REJECT_TOKENS:
         return None
     if phrase in _APPROVE_ALL_PHRASES:
         return "approve_all"
     if phrase in _APPROVE_PHRASES:
         return "approve"
-    if phrase in _DENY_PHRASES:
-        return "deny"
-    if phrase in _STOP_PHRASES:
-        return "stop"
     return None
 
 
@@ -1180,6 +1207,361 @@ _NEEDS_TERMINAL_OR_RESEARCH_RE = re.compile(
     r"multiple\s+search|research\s+and\s+compare|deep\s+research)\b",
     re.I,
 )
+
+
+def _is_ollama_endpoint(base_url: str, source: str = "") -> bool:
+    """Return True when the model endpoint is Ollama (by source tag or port 11434)."""
+    if str(source or "").strip().lower() == "ollama":
+        return True
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    if raw.isdigit():
+        return raw == "11434"
+    probe = raw if "://" in raw else f"http://{raw}"
+    try:
+        return urllib.parse.urlparse(probe).port == 11434
+    except ValueError:
+        return False
+
+
+def _ollama_root(base_url: str) -> str:
+    """Strip trailing `/v1` or `/` from an Ollama base URL so `/api/*` resolves cleanly."""
+    root = str(base_url or "").strip().rstrip("/")
+    if not root:
+        return "http://127.0.0.1:11434"
+    if root.isdigit():
+        return f"http://127.0.0.1:{root}"
+    if "://" not in root:
+        root = f"http://{root}"
+    if root.endswith("/v1"):
+        root = root[:-3].rstrip("/")
+    return root
+
+
+def _match_ollama_tag_entry(models: list, model_id: str) -> dict | None:
+    want = str(model_id or "").strip().lower()
+    if not want:
+        return None
+    want_base = want[:-7] if want.endswith(":latest") else want
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("name", "model"):
+            val = str(entry.get(key) or "").strip().lower()
+            if not val:
+                continue
+            val_base = val[:-7] if val.endswith(":latest") else val
+            if val == want or val_base == want_base:
+                return entry
+    return None
+
+
+def check_ollama_model_local(base_url: str, model_id: str, *, timeout: float = 0.8) -> tuple[bool, str]:
+    """Verify an Ollama model is genuinely local rather than cloud-forwarded."""
+    mid = str(model_id or "").strip()
+    if mid.lower().endswith(":cloud"):
+        return False, "Model uses :cloud suffix (cloud-forwarded)."
+    url = f"{_ollama_root(base_url)}/api/tags"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError) as exc:
+        return False, f"Failed to query Ollama tags: {exc}"
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return False, "Invalid Ollama tags response."
+    entry = _match_ollama_tag_entry(models, mid)
+    if entry is None:
+        return False, "Model not found in local Ollama tags."
+    if entry.get("remote_model") or entry.get("remote_host"):
+        return False, f"Model is cloud-forwarded ({entry.get('remote_host') or entry.get('remote_model')})."
+    return True, "local"
+
+
+def check_ollama_loaded(base_url: str, model_id: str, *, timeout: float = 0.5) -> bool:
+    """Return True if the specified Ollama model is currently warm in memory (`/api/ps`)."""
+    url = f"{_ollama_root(base_url)}/api/ps"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
+        return False
+    models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return False
+    return _match_ollama_tag_entry(models, model_id) is not None
+
+
+_OLLAMA_DATA_URL_RE = re.compile(r"^data:image/[a-z0-9+.-]+;base64,(?P<data>.+)$", re.I | re.S)
+
+
+def _convert_messages_for_ollama(messages: list[dict], *, picture_apart: bool = False) -> list[dict]:
+    out: list[dict] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        if isinstance(content, str):
+            out.append({"role": role, "content": content})
+            continue
+        if isinstance(content, list):
+            text_parts: list[str] = []
+            images: list[str] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = str(part.get("type") or "")
+                if ptype == "text":
+                    txt = str(part.get("text") or "")
+                    if txt:
+                        text_parts.append(txt)
+                elif ptype == "image_url":
+                    img_obj = part.get("image_url") or {}
+                    raw_url = str(img_obj.get("url") if isinstance(img_obj, dict) else img_obj or "").strip()
+                    m = _OLLAMA_DATA_URL_RE.match(raw_url)
+                    if m:
+                        images.append(m.group("data").strip())
+                    elif raw_url and not raw_url.startswith(("http://", "https://")):
+                        images.append(raw_url)
+            joined = "\n".join(text_parts)
+            if picture_apart and images:
+                out.append({"role": role, "content": "", "images": images})
+                if joined:
+                    out.append({"role": role, "content": joined})
+            else:
+                entry: dict = {"role": role, "content": joined}
+                if images:
+                    entry["images"] = images
+                out.append(entry)
+    return out
+
+
+def _ollama_chat_once(
+    model: dict,
+    messages: list[dict],
+    *,
+    role: str = "default",
+    format_schema: dict | None = None,
+    picture_apart: bool | None = None,
+    timeout: float = 30.0,
+) -> tuple[str, dict]:
+    """Call native Ollama `/api/chat` with strict local latency & formatting defaults."""
+    model_id = str(model.get("id") or "")
+    use_picture_apart = ("deixis" in model_id.lower()) if picture_apart is None else bool(picture_apart)
+    num_ctx = 4096 if role in ("grounding", "fast_ax") else 8192
+    payload: dict = {
+        "model": model_id,
+        "messages": _convert_messages_for_ollama(messages, picture_apart=use_picture_apart),
+        "stream": False,
+        "think": False,
+        "keep_alive": "30m",
+        "truncate": False,
+        "options": {
+            "temperature": 0.0,
+            "num_ctx": num_ctx,
+        },
+    }
+    if format_schema is not None:
+        payload["format"] = format_schema
+    url = f"{_ollama_root(str(model.get('base_url') or ''))}/api/chat"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        parsed = json.loads(resp.read().decode("utf-8"))
+    timings = {
+        "ollama_load_ms": round(float(parsed.get("load_duration") or 0) / 1_000_000.0, 2),
+        "ollama_prompt_eval_ms": round(float(parsed.get("prompt_eval_duration") or 0) / 1_000_000.0, 2),
+        "ollama_eval_ms": round(float(parsed.get("eval_duration") or 0) / 1_000_000.0, 2),
+    }
+    msg = parsed.get("message") if isinstance(parsed, dict) else {}
+    content = str((msg or {}).get("content") or "")
+    return content, timings
+
+
+def _rank_ax_controls_for_picker(query: str, controls: list[dict], *, limit: int = 16) -> list[dict]:
+    q_low = str(query or "").strip().lower()
+    q_words = set(re.findall(r"[a-z0-9]+", q_low))
+    scored: list[tuple[float, int, dict]] = []
+    for idx, node in enumerate(controls):
+        if not isinstance(node, dict):
+            continue
+        if node.get("enabled") is False:
+            continue
+        ref = str(node.get("ref") or "").strip()
+        if not ref:
+            continue
+        label = str(node.get("label") or node.get("name") or node.get("title") or "").strip()
+        role = str(node.get("role") or "control").strip()
+        l_low = label.lower()
+        l_words = set(re.findall(r"[a-z0-9]+", l_low))
+        overlap = float(len(q_words & l_words)) if (q_words and l_words) else 0.0
+        fuzzy = difflib.SequenceMatcher(None, q_low, l_low).ratio() if (q_low and l_low) else 0.0
+        scored.append((overlap * 2.0 + fuzzy, -idx, {"ref": ref, "role": role, "label": label}))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in scored[:limit]]
+
+
+def _default_ollama_post(url: str, payload: dict, timeout: float) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _build_picker_options(ranked: list[dict]) -> tuple[list[str], dict[str, dict], list[str]]:
+    letters = [chr(ord("A") + i) for i in range(len(ranked) + 3)]
+    options: dict[str, dict] = {}
+    lines: list[str] = []
+    for idx, ctrl in enumerate(ranked):
+        let = letters[idx]
+        options[let] = {"kind": "click_control", "ref": ctrl["ref"], "label": ctrl["label"]}
+        lines.append(f'{let}: [{ctrl["role"]}] "{ctrl["label"]}"')
+    trailing = (
+        ("scroll_down", "Scroll down to reveal more controls"),
+        ("done", "Task is already complete"),
+        ("vision", "Need screenshot vision instead"),
+    )
+    for offset, (t_kind, t_desc) in enumerate(trailing):
+        let = letters[len(ranked) + offset]
+        options[let] = {"kind": t_kind}
+        lines.append(f"{let}: {t_desc}")
+    return letters, options, lines
+
+
+def _action_identity_key(action: dict) -> str:
+    kind = str(action.get("kind") or "")
+    if kind == "click_control":
+        return f"click_control:{action.get('ref', '')}"
+    return kind
+
+
+def pick_ax_action_logprobs(
+    model: dict,
+    query: str,
+    controls: list[dict],
+    *,
+    min_confidence: float = 0.6,
+    timeout: float = 15.0,
+    post_fn=None,
+) -> dict | None:
+    """Select an AX action using 1-token constrained logprobs (with order-reversed fallback)."""
+    ranked = _rank_ax_controls_for_picker(query, controls, limit=16)
+    letters, options, lines = _build_picker_options(ranked)
+    url = f"{_ollama_root(str(model.get('base_url') or ''))}/api/chat"
+    sender = post_fn if callable(post_fn) else _default_ollama_post
+
+    prompt = (
+        f"User task: {str(query or '').strip()}\n"
+        "Pick the single best option letter:\n"
+        + "\n".join(lines)
+        + "\nReply with ONE letter only."
+    )
+    payload: dict = {
+        "model": str(model.get("id") or ""),
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "think": False,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 1},
+        "logprobs": True,
+        "top_logprobs": 20,
+    }
+    resp = sender(url, payload, timeout)
+    if not isinstance(resp, dict):
+        return None
+
+    raw_lp = resp.get("logprobs")
+    first_top = None
+    if isinstance(raw_lp, list) and raw_lp and isinstance(raw_lp[0], dict):
+        first_top = raw_lp[0].get("top_logprobs")
+    elif isinstance(raw_lp, dict):
+        first_top = raw_lp.get("top_logprobs")
+
+    legal_set = set(letters)
+    if isinstance(first_top, list) and first_top:
+        scores: dict[str, float] = {}
+        for item in first_top:
+            if not isinstance(item, dict):
+                continue
+            tok = str(item.get("token") or "").strip().upper()
+            if tok not in legal_set:
+                continue
+            lp_val = item.get("logprob")
+            if isinstance(lp_val, bool) or not isinstance(lp_val, (int, float)):
+                continue
+            fval = float(lp_val)
+            if tok not in scores or fval > scores[tok]:
+                scores[tok] = fval
+        if not scores:
+            return None
+        max_lp = max(scores.values())
+        exps = {k: math.exp(v - max_lp) for k, v in scores.items()}
+        denom = sum(exps.values())
+        if denom <= 0:
+            return None
+        probs = {k: v / denom for k, v in exps.items()}
+        best_letter = max(probs, key=lambda k: probs[k])
+        conf = probs[best_letter]
+        if conf < min_confidence:
+            return None
+        return {
+            "choice": best_letter,
+            "action": dict(options[best_letter]),
+            "confidence": round(conf, 4),
+        }
+
+    # Fallback when endpoint omits logprobs: 2-pass order-reversed agreement check.
+    def _run_enum_pass(pass_letters: list[str], pass_lines: list[str]) -> str | None:
+        pass_prompt = (
+            f"User task: {str(query or '').strip()}\n"
+            "Pick the single best option letter:\n"
+            + "\n".join(pass_lines)
+            + "\nReply with ONE letter only."
+        )
+        pass_payload: dict = {
+            "model": str(model.get("id") or ""),
+            "messages": [{"role": "user", "content": pass_prompt}],
+            "stream": False,
+            "think": False,
+            "keep_alive": "30m",
+            "format": {"type": "string", "enum": pass_letters},
+            "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 1},
+        }
+        res = sender(url, pass_payload, timeout)
+        if not isinstance(res, dict):
+            return None
+        txt = str(((res.get("message") or {}).get("content")) or "").strip().strip('"').strip().upper()
+        return txt if txt in set(pass_letters) else None
+
+    pass1 = str(((resp.get("message") or {}).get("content")) or "").strip().strip('"').strip().upper()
+    if pass1 not in legal_set:
+        pass1 = _run_enum_pass(letters, lines) or ""
+    if pass1 not in legal_set:
+        return None
+    rev_ranked = list(reversed(ranked))
+    rev_letters, rev_options, rev_lines = _build_picker_options(rev_ranked)
+    pass2 = _run_enum_pass(rev_letters, rev_lines)
+    if pass2 is None:
+        return None
+    act1 = options[pass1]
+    act2 = rev_options[pass2]
+    if _action_identity_key(act1) != _action_identity_key(act2):
+        return None
+    return {
+        "choice": pass1,
+        "action": dict(act1),
+        "confidence": 1.0,
+    }
 
 
 def _probe_all_models_url(
@@ -2238,6 +2620,8 @@ class NocaManager:
         on_change=None,
         on_overlay_event=None,
         vault=None,
+        native_ctrl: noca_native.NativeMacController | None = None,
+        ledger: noca_ledger.LatencyLedger | None = None,
     ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
@@ -2245,6 +2629,7 @@ class NocaManager:
         self._on_change = on_change
         self._on_overlay_event = on_overlay_event
         self._vault = vault
+        self._ledger = ledger if ledger is not None else noca_ledger.LatencyLedger(path=self.state_dir / "ledger.jsonl")
         self._undo_stack: list[dict] = []
         self._active_role_models: dict[str, dict] = {}
         self._last_scroll: tuple[str, float] | None = None
@@ -2256,7 +2641,24 @@ class NocaManager:
         self._codex_session: noca_codex.CodexSession | None = None
         self._direct_history = noca_direct.DirectVisionHistory()
         self._direct_runner: noca_direct.DirectVisionRunner | None = None
+        self._arbiter = noca_arbiter.TaskArbiter()
+        self._undo_journal = noca_arbiter.ActionUndoJournal()
+        self._last_guide_annotation: list[dict] = []
+        self._grounding_cache = grounding.GroundingCache(max_size=16)
+        self._env_context_cache: str | None = None
         self._on_hud_duck = None
+        self._hud_pid_fn = None
+        self._execution_mode_override: str | None = None
+        self._native_ctrl_injected = native_ctrl is not None
+        if native_ctrl is not None:
+            self._native_ctrl: noca_native.NativeMacController | None = native_ctrl
+        elif sys.platform == "darwin":
+            self._native_ctrl = noca_native.NativeMacController(
+                hud_pid_fn=lambda: self._hud_pid_fn() if callable(self._hud_pid_fn) else None,
+                mask_password_fn=lambda: self.privacy_shield,
+            )
+        else:
+            self._native_ctrl = None
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
             on_trigger=self._notify_watcher_triggered,
@@ -2377,6 +2779,26 @@ class NocaManager:
         return "auto" if bool(getattr(self.profile, "noca_auto_approve", False)) else "always"
 
     @property
+    def execution_mode(self) -> str:
+        if self._execution_mode_override in EXECUTION_MODES:
+            return self._execution_mode_override
+        raw = str(getattr(self.profile, "noca_execution_mode", "act") or "act").strip().lower()
+        return raw if raw in EXECUTION_MODES else "act"
+
+    def voice_soft_hold(self) -> None:
+        self._arbiter.hold_voice_soft()
+
+    def voice_soft_release(self, transcript: str | None = None) -> str:
+        return self._arbiter.release_voice_soft(
+            transcript,
+            is_stop_fn=lambda t: parse_voice_decision(t) == "stop",
+            is_pause_fn=lambda t: _normalize_voice_phrase(t) in ("pause", "hold on", "wait"),
+        )
+
+    def on_takeover(self, *, in_target_app: bool = False) -> float | None:
+        return self._arbiter.record_takeover(in_target_app)
+
+    @property
     def auto_approve(self) -> bool:
         return self.approval_mode == "auto"
 
@@ -2437,12 +2859,18 @@ class NocaManager:
         enabled: bool | None = None,
         auto_approve: bool | None = None,
         approval_mode: str | None = None,
+        execution_mode: str | None = None,
         talkback: bool | None = None,
         continuous: bool | None = None,
         debug_log: bool | None = None,
         endpoint: str | None = None,
         model: str | None = None,
     ) -> dict:
+        if execution_mode is not None:
+            emode = str(execution_mode).strip().lower()
+            if emode not in EXECUTION_MODES:
+                raise ValueError(f"execution_mode must be one of {EXECUTION_MODES}")
+            self._execution_mode_override = emode
         if self.profile is not None:
             if enabled is not None:
                 self.profile.noca_enabled = bool(enabled)
@@ -2455,6 +2883,8 @@ class NocaManager:
             elif auto_approve is not None:
                 self.profile.noca_auto_approve = bool(auto_approve)
                 self.profile.noca_approval_mode = "auto" if auto_approve else "always"
+            if execution_mode is not None:
+                self.profile.noca_execution_mode = self._execution_mode_override
             if talkback is not None:
                 self.profile.noca_talkback = bool(talkback)
             if continuous is not None:
@@ -3045,6 +3475,23 @@ class NocaManager:
     def set_hud_duck_callback(self, callback) -> None:
         self._on_hud_duck = callback
 
+    def set_hud_pid_callback(self, callback) -> None:
+        self._hud_pid_fn = callback
+
+    def _native_ctrl_available(self) -> bool:
+        ctrl = self._native_ctrl
+        if ctrl is None:
+            return False
+        try:
+            return bool(ctrl.available())
+        except Exception:
+            return False
+
+    def _computer_available(self) -> bool:
+        with self._lock:
+            nvidia_ready = bool(self._services.get("computer_ready"))
+        return nvidia_ready or self._native_ctrl_available()
+
     def _poll_task_progress(self, task_id: str, done_event: threading.Event, token: str) -> None:
         env = {
             **os.environ,
@@ -3461,6 +3908,13 @@ class NocaManager:
         host = endpoint_host(base_url)
         if host == "api.anthropic.com":
             return self._anthropic_chat_once(model, messages, timeout=timeout)
+        if _is_ollama_endpoint(base_url, str(model.get("source") or "")):
+            try:
+                content, _timings = _ollama_chat_once(model, messages, timeout=timeout)
+                return content
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
         url = f"{base_url.rstrip('/')}/chat/completions"
         remote = is_remote_endpoint(base_url)
         is_openrouter = host == "openrouter.ai"
@@ -3840,6 +4294,23 @@ class NocaManager:
         return f"Watching {app_name} for {condition}."
 
     def _execute_undo(self) -> str | None:
+        journal_entry = self._undo_journal.peek()
+        if journal_entry is not None:
+            if journal_entry.get("kind") == "app_switch":
+                step = self._undo_journal.build_undo_step()
+                if step and step.get("kind") == "app_restore" and step.get("app"):
+                    self._undo_journal.pop()
+                    app = str(step["app"])
+                    if sys.platform == "darwin":
+                        ok = self._open_app_macos(app)
+                        return f"Switched back to {app}." if ok else None
+                    return f"Switched back to {app}."
+            elif journal_entry.get("kind") == "field_edit":
+                step = self._undo_journal.build_undo_step(current_text=None)
+                if step is None:
+                    # Leave un-clobbered field edits untouched if we cannot verify current text.
+                    self._undo_journal.pop()
+                    return None
         entry = self._pop_undo()
         if entry is None:
             ok = self._send_focused_hotkey(["command", "z"])
@@ -4419,14 +4890,21 @@ class NocaManager:
         *,
         auto_approve: bool | None = None,
         include_context: bool = False,
+        execution_mode: str | None = None,
     ) -> dict:
         text = (query or "").strip()
         if not text:
             raise ValueError("Say or type a task first.")
+        norm_exec_mode: str | None = None
+        if execution_mode is not None:
+            cand = str(execution_mode).strip().lower()
+            if cand not in EXECUTION_MODES:
+                raise ValueError(f"execution_mode must be one of {EXECUTION_MODES}")
+            norm_exec_mode = cand
         with self._lock:
             if self._task and self._task.get("status") in ACTIVE_STATES:
                 raise RuntimeError("A computer task is already running.")
-        if not self.installed:
+        if not self.installed and not self._native_ctrl_available():
             raise RuntimeError(f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
         effective_auto = self.auto_approve if auto_approve is None else bool(auto_approve)
         cli_query = self._format_query_with_context(text) if include_context else text
@@ -4564,9 +5042,11 @@ class NocaManager:
                             point_target=point_target,
                         )
                         return
-                if sys.platform == "darwin" and effective_auto:
+                if sys.platform == "darwin":
                     instant_cmd = match_instant_command(active_text)
-                    if instant_cmd is not None:
+                    if instant_cmd is not None and (
+                        effective_auto or instant_cmd.get("kind") in _NON_MUTATING_INSTANT_KINDS
+                    ):
                         conclusion = self._execute_instant_command(task_id, active_text, instant_cmd)
                         if self._stop_event.is_set():
                             return
@@ -4581,7 +5061,14 @@ class NocaManager:
                                 instant_kind=instant_cmd["kind"],
                             )
                             return
-                available = discover_models(self.endpoint, timeout=0.6, api_key=self.get_api_key(self.endpoint))
+                with self._lock:
+                    warm_cache = (time.monotonic() - self._last_refresh) < CACHE_TTL_SEC
+                    cached_models = list(self._models) if (warm_cache and self._models) else []
+                    cached_services = dict(self._services) if (warm_cache and self._services) else {}
+                if cached_models:
+                    available = cached_models
+                else:
+                    available = discover_models(self.endpoint, timeout=0.6, api_key=self.get_api_key(self.endpoint))
                 model = _pick_model(available, endpoint=self.endpoint, model_id=self.selected_model)
                 if self._stop_event.is_set():
                     return
@@ -4616,10 +5103,26 @@ class NocaManager:
                     auto_approve=effective_auto,
                     include_context=include_context,
                 )
-                services = self._probe_services(timeout=0.45)
+                if cached_services and cached_services.get("computer_ready"):
+                    services = cached_services
+                else:
+                    services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return
-                if not (services["terminal_ready"] and services["browser_ready"]):
+                use_native = (
+                    (not bool(services.get("computer_ready")))
+                    and (self._native_ctrl_injected or not self.installed)
+                    and self._native_ctrl_available()
+                )
+                direct_eligible = (
+                    (bool(services.get("computer_ready")) or use_native)
+                    and model.get("vision", True) is not False
+                    and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
+                )
+                if not direct_eligible and not (services["terminal_ready"] and services["browser_ready"]):
+                    if not self.installed:
+                        self._fail_task(task_id, f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
+                        return
                     self._set_task_step(task_id, "Starting local services…")
                     self.start_services()
                     services = self._probe_services(timeout=0.6)
@@ -4628,9 +5131,10 @@ class NocaManager:
                 with self._lock:
                     self._services = services
                     self._last_refresh = time.monotonic()
-                if self.privacy_shield and sys.platform == "darwin" and services.get("computer_ready"):
+                if self.privacy_shield and sys.platform == "darwin" and (services.get("computer_ready") or use_native):
                     try:
-                        win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                        win_fn = self._native_ctrl.request if (use_native and self._native_ctrl is not None) else self._computer_request
+                        win_env = win_fn("GET", "/accessibility/windows?limit=5", timeout=1.5)
                         roots = ((win_env.get("data") or {}).get("roots")) or []
                         front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
                         if front is None:
@@ -4688,17 +5192,33 @@ class NocaManager:
                             log_kind="task_fast_ax",
                         )
                         return
+                elif sys.platform == "darwin" and services.get("computer_ready") and browser_bridge.asks_about_page(active_text):
+                    ro_conclusion = self._try_readonly_browser_query(task_id, active_text, model, services)
+                    if ro_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
+                        return
+                    if ro_conclusion:
+                        self._finish_fast_task(
+                            task_id,
+                            active_text,
+                            ro_conclusion,
+                            model_label=f"{_short_model_label(model['id'])} · Live DOM",
+                            used_requests=1,
+                            log_kind="task_live_dom_ro",
+                        )
+                        return
                 # Fast in-process direct vision loop (Opensky-style): 1 screenshot -> up to 8 batched actions.
-                if (
-                    services.get("computer_ready")
-                    and model.get("vision", True) is not False
-                    and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
-                ):
+                if norm_exec_mode is not None:
+                    effective_exec_mode = norm_exec_mode
+                else:
+                    effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
+                if direct_eligible:
                     direct_res = self._run_direct_vision_task(
                         task_id,
                         active_text,
                         model,
                         auto_approve=effective_auto,
+                        execution_mode=effective_exec_mode,
+                        use_native=use_native,
                     )
                     if self._stop_event.is_set():
                         return
@@ -4716,10 +5236,33 @@ class NocaManager:
                                 log_kind="task_direct_vision",
                             )
                             return
+                        if d_status == "paused":
+                            with self._lock:
+                                t = self._task
+                                if t and t.get("task_id") == task_id:
+                                    t["status"] = "paused"
+                                    t["step_label"] = "Paused"
+                                    t["action_label"] = d_conc or "Paused — you took over."
+                                    self._revision += 1
+                            self._bump()
+                            return
                         if d_status == "failed":
                             self._fail_task(task_id, d_conc or "Task failed.")
                             return
                         return
+                # Lazy service startup before falling back to noca-agent.
+                if not self.installed:
+                    self._fail_task(task_id, f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
+                    return
+                if not (services.get("terminal_ready") and services.get("browser_ready")):
+                    self._set_task_step(task_id, "Starting local services…")
+                    self.start_services()
+                    services = self._probe_services(timeout=0.6)
+                    if self._stop_event.is_set():
+                        return
+                    with self._lock:
+                        self._services = services
+                        self._last_refresh = time.monotonic()
                 ensure_creds(self.creds_dir)
                 cfg_model = model
                 cfg_roles = role_models
@@ -4765,6 +5308,48 @@ class NocaManager:
         threading.Thread(target=prepare_and_run, daemon=True, name=f"noca-prep-{task_id}").start()
         return self.snapshot()
 
+    def _try_readonly_browser_query(
+        self,
+        task_id: str,
+        text: str,
+        model: dict,
+        services: dict,
+    ) -> str | None:
+        if sys.platform != "darwin" or not services.get("computer_ready"):
+            return None
+        try:
+            win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+            if front is None:
+                front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+            if front is None:
+                return None
+            browser = browser_bridge.normalize_browser(str(front.get("app_name") or ""))
+            if not browser:
+                return None
+            page_text, why = browser_bridge.read_page_context(
+                browser,
+                privacy_shield_enabled=self.privacy_shield,
+                extra_apps=self.privacy_shield_apps,
+            )
+            if why.startswith("Privacy Shield blocked"):
+                self._fail_task(task_id, why)
+                return "__PRIVACY_SHIELD_BLOCKED__"
+            if not page_text:
+                return None
+            reply = self._llm_chat_once(
+                model,
+                [
+                    {"role": "system", "content": "Answer the user's question concisely using ONLY the browser page text provided. Do not invent facts."},
+                    {"role": "user", "content": f"Question: {text}\n\n{page_text}"},
+                ],
+                timeout=25.0,
+            )
+            return str(reply or "").strip() or None
+        except Exception:
+            return None
+
     def _run_direct_vision_task(
         self,
         task_id: str,
@@ -4772,15 +5357,39 @@ class NocaManager:
         model: dict,
         *,
         auto_approve: bool,
+        execution_mode: str | None = None,
+        use_native: bool = False,
     ) -> dict:
         mode = "auto" if auto_approve else self.approval_mode
+        eff_exec_mode = execution_mode if execution_mode in EXECUTION_MODES else self.execution_mode
         locked_root = str((self._locked_window or {}).get("root_id") or "")
+        latest_geometry: list[dict | None] = [None]
+        latest_ax_state_id: list[str] = [""]
+        last_shot_b64: list[str] = [""]
+        native_ctrl = self._native_ctrl if use_native else None
+
+        def _dispatch_computer(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
+            if native_ctrl is not None:
+                return native_ctrl.request(method, route, payload=payload, timeout=timeout)
+            return self._computer_request(method, route, payload=payload, timeout=timeout)
+
+        def _tracked_computer_request(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
+            resp = _dispatch_computer(method, route, payload=payload, timeout=timeout)
+            if method == "GET" and str(route).startswith("/screenshot") and isinstance(resp, dict):
+                state = ((resp.get("data") or {}).get("state")) or {}
+                geom = state.get("geometry")
+                if isinstance(geom, dict):
+                    latest_geometry[0] = geom
+                img_b64 = str((state.get("image") or {}).get("base64") or "")
+                if img_b64:
+                    last_shot_b64[0] = img_b64
+            return resp
 
         def _privacy_check() -> str | None:
             if not self.privacy_shield or sys.platform != "darwin":
                 return None
             try:
-                win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                win_env = _dispatch_computer("GET", "/accessibility/windows?limit=5", timeout=1.5)
                 roots = ((win_env.get("data") or {}).get("roots")) or []
                 front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
                 if front is None:
@@ -4800,6 +5409,136 @@ class NocaManager:
             except Exception:
                 pass
             return None
+
+        def _ax_snapshot() -> tuple[list[dict], dict | None]:
+            try:
+                win_env = _dispatch_computer("GET", "/accessibility/windows?limit=5", timeout=0.25)
+                roots = ((win_env.get("data") or {}).get("roots")) or []
+                front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+                if front is None:
+                    front = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+                if front is None or not front.get("root_id"):
+                    return [], front if isinstance(front, dict) else None
+                if self.privacy_shield:
+                    dec = privacy_shield.check_target(
+                        app=str(front.get("app_name") or ""),
+                        title=str(front.get("title") or ""),
+                        enabled=True,
+                        extra_apps=self.privacy_shield_apps,
+                    )
+                    if dec.blocked:
+                        return [], front
+                snap_env = _dispatch_computer(
+                    "POST",
+                    "/accessibility/snapshot",
+                    payload={
+                        "scope": {"type": "root", "root_id": str(front["root_id"])},
+                        "view": "actionable",
+                        "retain": True,
+                        "max_nodes": 80,
+                    },
+                    timeout=0.35 if native_ctrl is not None else 0.25,
+                )
+                data = snap_env.get("data") or {}
+                state = data.get("state") or {}
+                sid = str((state.get("header") or {}).get("state_id") or "")
+                if sid:
+                    latest_ax_state_id[0] = sid
+                outline = state.get("outline")
+                if not isinstance(outline, list):
+                    outline = data.get("outline") or []
+                if not isinstance(outline, list):
+                    outline = []
+                outline = list(outline)
+                if self.privacy_shield:
+                    outline, _ = privacy_shield.redact_ax_nodes(outline)
+                if native_ctrl is not None and last_shot_b64[0]:
+                    named_count = sum(
+                        1 for n in outline
+                        if isinstance(n, dict) and str(n.get("name") or n.get("label") or n.get("title") or "").strip()
+                    )
+                    if named_count < 4:
+                        for idx, item in enumerate(native_ctrl.ocr(last_shot_b64[0])[:30], 1):
+                            txt = str(item.get("text") or "").strip()
+                            if not txt:
+                                continue
+                            nx = float(item.get("x") or 0.0)
+                            ny = float(item.get("y") or 0.0)
+                            nw = float(item.get("w") or 0.0)
+                            nh = float(item.get("h") or 0.0)
+                            cx, cy = noca_direct.map_norm_to_desktop(
+                                nx + nw / 2.0, ny + nh / 2.0, latest_geometry[0]
+                            )
+                            outline.append({
+                                "ref": f"ocr{idx}",
+                                "role": "ocr_text",
+                                "name": txt,
+                                "x": cx,
+                                "y": cy,
+                            })
+                return outline, front
+            except Exception:
+                return [], None
+
+        def _ax_press(ref: str) -> bool:
+            if not ref:
+                return False
+            if native_ctrl is not None:
+                if ref.startswith("ocr"):
+                    return False
+                try:
+                    return bool(native_ctrl.ax_press(ref))
+                except Exception:
+                    return False
+            if not latest_ax_state_id[0]:
+                return False
+            try:
+                resp = _dispatch_computer(
+                    "POST",
+                    "/actions",
+                    payload={
+                        "state_id": latest_ax_state_id[0],
+                        "actions": [{"action": "press", "target": {"ref": ref}}],
+                        "deadline_ms": 4000,
+                    },
+                    timeout=4.0,
+                )
+                if not isinstance(resp, dict) or not resp.get("ok"):
+                    return False
+                results = ((resp.get("data") or {}).get("results")) or []
+                if results and isinstance(results[0], dict):
+                    return bool(results[0].get("dispatched", True))
+                return True
+            except Exception:
+                return False
+
+        def _env_context() -> str:
+            if self._env_context_cache is not None:
+                return self._env_context_cache
+            parts: list[str] = []
+            try:
+                apps = list_installed_macos_apps() if sys.platform == "darwin" else []
+                if apps:
+                    parts.append("Installed apps: " + ", ".join(apps[:36]))
+            except Exception:
+                pass
+            header = ("Environment: " + " | ".join(parts)) if parts else ""
+            self._env_context_cache = header
+            return header
+
+        def _fresh_capture() -> tuple[bytes, dict | None, dict | None]:
+            route = f"/screenshot/?root_id={locked_root}" if locked_root else "/screenshot/"
+            try:
+                shot_env = _tracked_computer_request("GET", route, timeout=2.5)
+                state = ((shot_env.get("data") or {}).get("state")) or {}
+                geom = state.get("geometry") if isinstance(state.get("geometry"), dict) else None
+                front_win = state.get("front_window") if isinstance(state.get("front_window"), dict) else None
+                img_b64 = str((state.get("image") or {}).get("base64") or "")
+                if not img_b64:
+                    return b"", geom, front_win
+                return base64.b64decode(img_b64), geom, front_win
+            except Exception:
+                return b"", None, None
 
         def _on_progress(step_label: str, action_label: str, used: int, steps: list[dict]) -> None:
             with self._lock:
@@ -4833,23 +5572,106 @@ class NocaManager:
                     self._revision += 1
             self._bump()
 
+        def _on_ledger_span(span: dict) -> None:
+            try:
+                self._ledger.record({"task_id": task_id, **span})
+            except Exception:
+                pass
+            try:
+                self.log_event("direct_vision_span", task_id=task_id, **span)
+            except Exception:
+                pass
+
         def _zoom_refine(label: str, raw_png: bytes, w: int, h: int, ax: float, ay: float):
-            if not raw_png or w <= 0 or h <= 0:
+            if not raw_png:
                 return None
-            return None
+            decoded = noca_verify.decode_image_rgb(raw_png)
+            if decoded is None:
+                return None
+            rgb_arr, iw, ih = decoded
+            if iw <= 0 or ih <= 0:
+                return None
+            geom = latest_geometry[0]
+            ix, iy = noca_direct._desktop_to_image_px(ax, ay, iw, ih, geom)
+            box = grounding.compute_crop_box(iw, ih, ix, iy, zoom=2.0, keep_full_row_right=True)
+            clean_lbl = grounding.clean_target(label) or "target"
+            frame_sha1 = hashlib.sha1(raw_png).hexdigest()
+            cached = self._grounding_cache.get(frame_sha1, box, clean_lbl)
+            if cached is not None:
+                return cached
+            try:
+                png_bytes, crop_w, crop_h = grounding.crop_rgb_and_encode_png(
+                    rgb_arr.tobytes(), iw, ih, box, scale=2
+                )
+                b64 = base64.b64encode(png_bytes).decode("ascii")
+                chosen = self.resolve_grounding_model() or model
+                prompt = (
+                    f'Locate the exact center of the UI control "{clean_lbl}" in this zoomed image. '
+                    'Reply ONLY with JSON {"x": <0-1000>, "y": <0-1000>} or {"not_found": true}.'
+                )
+                reply = self._llm_chat_once(
+                    chosen,
+                    [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                        ],
+                    }],
+                    timeout=15.0,
+                )
+                res = grounding.parse_grounding_result(reply)
+                if not res.get("found"):
+                    return None
+                img_x, img_y = grounding.map_crop_point_to_screen(box, crop_w, crop_h, res["x"], res["y"])
+                if isinstance(geom, dict):
+                    dx, dy = noca_direct.map_norm_to_desktop(
+                        (img_x / float(iw)) * 1000.0,
+                        (img_y / float(ih)) * 1000.0,
+                        geom,
+                    )
+                else:
+                    dx, dy = img_x, img_y
+                self._grounding_cache.put(frame_sha1, box, clean_lbl, (dx, dy))
+                return (dx, dy)
+            except Exception:
+                return None
+
+        def _on_overlay(cue: dict) -> None:
+            if isinstance(cue, dict) and cue.get("kind") == "annotate":
+                items = cue.get("items")
+                if isinstance(items, list):
+                    self._last_guide_annotation = list(items)
+            self._emit_overlay_cue(cue)
+
+        hud_pid_excluded = False
+        if native_ctrl is not None and callable(self._hud_pid_fn):
+            try:
+                pid_val = self._hud_pid_fn()
+                hud_pid_excluded = isinstance(pid_val, int) and pid_val > 0
+            except Exception:
+                hud_pid_excluded = False
 
         runner = noca_direct.DirectVisionRunner(
-            computer_fn=self._computer_request,
+            computer_fn=_tracked_computer_request,
             llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0),
             history=self._direct_history,
             approval_mode=mode,
+            execution_mode=eff_exec_mode,
             locked_root_id=locked_root,
             privacy_check_fn=_privacy_check,
             on_progress=_on_progress,
-            on_overlay=self._emit_overlay_cue,
+            on_overlay=_on_overlay,
             on_duck=_on_duck,
             on_approval_request=_on_approval,
+            copy_region_fn=native_ctrl.copy_region if native_ctrl is not None else None,
             zoom_refine_fn=_zoom_refine,
+            ax_snapshot_fn=_ax_snapshot,
+            env_context_fn=_env_context,
+            ax_press_fn=_ax_press,
+            fresh_capture_fn=_fresh_capture,
+            on_ledger_span=_on_ledger_span,
+            native_capture_excludes_hud=bool(native_ctrl is not None and hud_pid_excluded),
         )
         with self._lock:
             self._direct_runner = runner
@@ -4863,20 +5685,31 @@ class NocaManager:
                 if self._direct_runner is runner:
                     self._direct_runner = None
 
-    def approve(self, request_id: str, *, approve_all: bool = False) -> dict:
+    def approve(self, request_id: str, *, approve_all: bool = False, from_voice: bool = False) -> dict:
         with self._lock:
             runner = self._direct_runner
             task = self._task
             if not task or task.get("status") != "awaiting_input":
                 return self.snapshot()
-            task_id = task["task_id"]
-            if approve_all:
-                task["auto_approve_run"] = True
-            auto_run = bool(task.get("auto_approve_run"))
-            task["status"] = "running"
-            task["step_label"] = "Continuing…" if not approve_all else "Auto-approving rest of task…"
-            task["pending_request"] = None
-            self._revision += 1
+            pending = task.get("pending_request") or {}
+            if from_voice and isinstance(pending, dict) and pending.get("hand_only"):
+                task["step_label"] = "Click Allow on screen to confirm this action."
+                task["action_label"] = "Click Allow on screen to confirm this action."
+                self._revision += 1
+                refused = True
+            else:
+                refused = False
+                task_id = task["task_id"]
+                if approve_all:
+                    task["auto_approve_run"] = True
+                auto_run = bool(task.get("auto_approve_run"))
+                task["status"] = "running"
+                task["step_label"] = "Continuing…" if not approve_all else "Auto-approving rest of task…"
+                task["pending_request"] = None
+                self._revision += 1
+        if refused:
+            self._bump()
+            return self.snapshot()
         if runner is not None:
             runner.submit_decision("approve_all" if approve_all else "approve")
             self._bump()
@@ -5072,6 +5905,11 @@ class NocaManager:
                 self._revision += 1
         if runner is not None:
             runner.pause()
+        if self._native_ctrl is not None:
+            try:
+                self._native_ctrl.release_modifiers()
+            except Exception:
+                pass
         if task_id:
             self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -5141,6 +5979,11 @@ class NocaManager:
                 self._revision += 1
         if runner is not None:
             runner.stop()
+        if self._native_ctrl is not None:
+            try:
+                self._native_ctrl.release_modifiers()
+            except Exception:
+                pass
         if task_id:
             self.log_event("task_stop", task_id=task_id)
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -5224,6 +6067,12 @@ class NocaManager:
         except Exception:
             return None
 
+    def ledger_summary(self, limit: int = 200) -> dict:
+        return self._ledger.summarize(limit=limit)
+
+    def doctor(self) -> dict:
+        return noca_ledger.run_doctor(self)
+
     def snapshot(self) -> dict:
         with self._lock:
             model = dict(self._model) if self._model else None
@@ -5240,6 +6089,7 @@ class NocaManager:
                 "enabled": self.enabled,
                 "auto_approve": self.auto_approve,
                 "approval_mode": self.approval_mode,
+                "execution_mode": self.execution_mode,
                 "locked_window": dict(self._locked_window) if self._locked_window else None,
                 "talkback": self.talkback,
                 "continuous": self.continuous,
@@ -5284,6 +6134,12 @@ class NocaManager:
         bridge, self._codex_bridge = self._codex_bridge, None
         if bridge is not None:
             bridge.close()
+        native_ctrl, self._native_ctrl = self._native_ctrl, None
+        if native_ctrl is not None:
+            try:
+                native_ctrl.close()
+            except Exception:
+                pass
         if self._services_started_by_flow:
             try:
                 self.stop_services()

@@ -13,7 +13,9 @@ import Foundation
 
 // MARK: - Constants
 
-private let inputMark: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK
+private let flowEventMarker: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK & flow_noca_ctrl.swift
+private let inputMark: Int64 = flowEventMarker
+private let pointerJitterThresholdPt: CGFloat = 6.0
 private let escKeyCode: Int64 = 53
 private let guideWidth: CGFloat = 420
 private let barHeight: CGFloat = 44
@@ -103,11 +105,56 @@ private struct StepItem {
     let status: String // "completed" | "active" | "pending"
 }
 
+private func parseColor(_ value: Any?, fallback: NSColor = cyanBright) -> NSColor {
+    guard let raw = value as? String else { return fallback }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch trimmed {
+    case "cyan", "blue": return cyanBright
+    case "amber", "yellow", "orange": return amberPrimary
+    case "emerald", "green": return emeraldGood
+    case "red", "crimson": return crimsonStop
+    default: break
+    }
+    let hexStr = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+    guard hexStr.count == 6, let rgb = UInt32(hexStr, radix: 16) else { return fallback }
+    return hexColor(rgb)
+}
+
+private struct AnnotationItem {
+    let id: String
+    let kind: String // "ring" | "box" | "arrow" | "callout" | "spotlight"
+    let x: CGFloat
+    let y: CGFloat
+    let x2: CGFloat
+    let y2: CGFloat
+    let rect: CGRect?
+    let label: String
+    let stepNum: Int?
+    let color: NSColor
+    let expiresAt: TimeInterval?
+
+    func targetRectTopLeft() -> CGRect {
+        if let r = rect {
+            return r
+        }
+        if kind == "arrow" {
+            let minX = min(x, x2)
+            let minY = min(y, y2)
+            return CGRect(x: minX, y: minY, width: max(24, abs(x2 - x)), height: max(24, abs(y2 - y)))
+        }
+        return CGRect(x: x - 24, y: y - 18, width: 48, height: 36)
+    }
+}
+
 private struct PendingRequest {
     let id: String
     let kind: String // "approval" | "question"
     let title: String
     let detail: String
+    let targetX: CGFloat?
+    let targetY: CGFloat?
+    let targetRect: CGRect?
+    let handOnly: Bool
 }
 
 private struct ActionCue {
@@ -153,12 +200,26 @@ private struct ActiveHighlight {
 private final class NonActivatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 private final class CommandBarPanel: NSPanel {
     var allowKey = false
     override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 private final class CommandInputField: NSTextField {
@@ -195,6 +256,11 @@ private final class OverlayCanvasView: NSView {
     var badge: ActiveBadge?
     var numberBadges: [NumberBadge] = []
     var highlight: ActiveHighlight?
+    var annotations: [AnnotationItem] = []
+    var hoveredAnnotationID: String?
+    var previewTargetPoint: CGPoint?
+    var previewTargetRect: CGRect?
+    var previewTargetLabel: String = ""
 
     private let cursorMoveDuration: TimeInterval = 0.24
     private let cursorPressDuration: TimeInterval = 0.22
@@ -282,17 +348,52 @@ private final class OverlayCanvasView: NSView {
         if let h = highlight, now - h.createdAt > highlightDuration {
             highlight = nil
         }
+        annotations.removeAll { item in
+            if let exp = item.expiresAt {
+                return now >= exp
+            }
+            return false
+        }
+    }
+
+    func annotationHitTest(topLeftPoint: CGPoint) -> (item: AnnotationItem, isDismiss: Bool)? {
+        let band: CGFloat = 12.0
+        for item in annotations.reversed() {
+            let r = item.targetRectTopLeft()
+            let dismissRect = CGRect(x: r.maxX - 8, y: r.minY - 8, width: 18, height: 18)
+            if hoveredAnnotationID == item.id && dismissRect.contains(topLeftPoint) {
+                return (item: item, isDismiss: true)
+            }
+            let outer = r.insetBy(dx: -band, dy: -band)
+            if !outer.contains(topLeftPoint) {
+                continue
+            }
+            if item.kind == "box" || item.kind == "ring" {
+                let inner = r.insetBy(dx: band, dy: band)
+                if inner.width > 0 && inner.height > 0 && inner.contains(topLeftPoint) {
+                    continue
+                }
+                return (item: item, isDismiss: false)
+            }
+            if item.kind == "callout" || item.kind == "spotlight" || item.kind == "arrow" {
+                return (item: item, isDismiss: false)
+            }
+        }
+        return nil
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let hasStandalone = !numberBadges.isEmpty || highlight != nil
+        let hasPreview = (previewTargetPoint != nil || previewTargetRect != nil)
+        let hasStandalone = !numberBadges.isEmpty || highlight != nil || !annotations.isEmpty || hasPreview
         guard (active || hasStandalone), let ctx = NSGraphicsContext.current?.cgContext else { return }
         let now = ProcessInfo.processInfo.systemUptime
 
         if active && showGlow {
             drawEdgeGlow(ctx: ctx, now: now)
         }
+        drawAnnotations(ctx: ctx, now: now)
+        drawPreviewTarget(ctx: ctx, now: now)
         drawNumberBadges(ctx: ctx)
         drawHighlight(ctx: ctx, now: now)
         if active {
@@ -760,6 +861,278 @@ private final class OverlayCanvasView: NSView {
             )
         }
     }
+
+    private func drawAnnotations(ctx: CGContext, now: TimeInterval) {
+        guard !annotations.isEmpty else { return }
+        let pulse = CGFloat(0.80 + 0.20 * (0.5 + 0.5 * sin(now * 4.0)))
+        for item in annotations {
+            switch item.kind {
+            case "spotlight":
+                drawAnnotationSpotlight(ctx: ctx, item: item)
+            case "arrow":
+                drawAnnotationArrow(ctx: ctx, item: item, pulse: pulse)
+            case "callout":
+                drawAnnotationCallout(ctx: ctx, item: item)
+            default:
+                drawAnnotationBoxOrRing(ctx: ctx, item: item, pulse: pulse)
+            }
+        }
+    }
+
+    private func drawAnnotationSpotlight(ctx: CGContext, item: AnnotationItem) {
+        let cutout = convertTopLeftRect(item.targetRectTopLeft()).insetBy(dx: -6, dy: -6)
+        let path = CGMutablePath()
+        path.addRect(bounds)
+        let radius = min(12, min(cutout.width, cutout.height) / 3)
+        path.addRoundedRect(in: cutout, cornerWidth: radius, cornerHeight: radius)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.32).cgColor)
+        ctx.fillPath(using: .evenOdd)
+
+        let ringPath = CGPath(roundedRect: cutout, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        ctx.addPath(ringPath)
+        ctx.setStrokeColor(item.color.withAlphaComponent(0.92).cgColor)
+        ctx.setLineWidth(2.2)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if let num = item.stepNum {
+            drawAnnotationStepBadge(ctx: ctx, num: num, origin: CGPoint(x: cutout.minX - 6, y: cutout.maxY - 12), color: item.color)
+        }
+        if !item.label.isEmpty {
+            drawObstacleAvoidingCallout(ctx: ctx, target: cutout, label: item.label, stepNum: nil, color: item.color)
+        }
+    }
+
+    private func drawAnnotationBoxOrRing(ctx: CGContext, item: AnnotationItem, pulse: CGFloat) {
+        let viewRect: CGRect
+        let corner: CGFloat
+        if let r = item.rect {
+            viewRect = convertTopLeftRect(r).insetBy(dx: -4, dy: -4)
+            corner = item.kind == "ring" ? min(viewRect.width, viewRect.height) / 2.0 : min(10, min(viewRect.width, viewRect.height) / 3.0)
+        } else if item.kind == "ring" {
+            let center = convertTopLeftPoint(CGPoint(x: item.x, y: item.y))
+            viewRect = CGRect(x: center.x - 24, y: center.y - 24, width: 48, height: 48)
+            corner = 24
+        } else {
+            let center = convertTopLeftPoint(CGPoint(x: item.x, y: item.y))
+            viewRect = CGRect(x: center.x - 28, y: center.y - 18, width: 56, height: 36)
+            corner = 8
+        }
+        let path = CGPath(roundedRect: viewRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: 8, color: item.color.withAlphaComponent(0.45 * pulse).cgColor)
+        ctx.addPath(path)
+        ctx.setStrokeColor(item.color.withAlphaComponent(0.95).cgColor)
+        ctx.setLineWidth(2.6)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        if let num = item.stepNum {
+            drawAnnotationStepBadge(ctx: ctx, num: num, origin: CGPoint(x: viewRect.minX - 6, y: viewRect.maxY - 12), color: item.color)
+        }
+        if hoveredAnnotationID == item.id {
+            drawDismissBadge(ctx: ctx, origin: CGPoint(x: viewRect.maxX - 9, y: viewRect.maxY - 9))
+        }
+        if !item.label.isEmpty {
+            drawObstacleAvoidingCallout(ctx: ctx, target: viewRect, label: item.label, stepNum: nil, color: item.color)
+        }
+    }
+
+    private func drawAnnotationArrow(ctx: CGContext, item: AnnotationItem, pulse: CGFloat) {
+        let start = convertTopLeftPoint(CGPoint(x: item.x, y: item.y))
+        let end = convertTopLeftPoint(CGPoint(x: item.x2, y: item.y2))
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = max(1.0, hypot(dx, dy))
+        let mid = CGPoint(x: (start.x + end.x) / 2.0, y: (start.y + end.y) / 2.0)
+        let curveOffset = min(48.0, len * 0.22)
+        let nx = -dy / len
+        let ny = dx / len
+        let ctrl = CGPoint(x: mid.x + nx * curveOffset, y: mid.y + ny * curveOffset)
+
+        ctx.saveGState()
+        ctx.setShadow(offset: .zero, blur: 6, color: item.color.withAlphaComponent(0.45 * pulse).cgColor)
+        ctx.beginPath()
+        ctx.move(to: start)
+        ctx.addQuadCurve(to: end, control: ctrl)
+        ctx.setStrokeColor(item.color.withAlphaComponent(0.95).cgColor)
+        ctx.setLineWidth(3.0)
+        ctx.setLineCap(.round)
+        ctx.strokePath()
+
+        let tx = end.x - ctrl.x
+        let ty = end.y - ctrl.y
+        let angle = atan2(ty, tx)
+        let headLen: CGFloat = 12.0
+        let spread: CGFloat = 0.48
+        let p1 = CGPoint(x: end.x - headLen * cos(angle - spread), y: end.y - headLen * sin(angle - spread))
+        let p2 = CGPoint(x: end.x - headLen * cos(angle + spread), y: end.y - headLen * sin(angle + spread))
+        ctx.beginPath()
+        ctx.move(to: end)
+        ctx.addLine(to: p1)
+        ctx.addLine(to: p2)
+        ctx.closePath()
+        ctx.setFillColor(item.color.withAlphaComponent(0.98).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        if let num = item.stepNum {
+            drawAnnotationStepBadge(ctx: ctx, num: num, origin: CGPoint(x: start.x - 10, y: start.y - 10), color: item.color)
+        }
+        if !item.label.isEmpty {
+            let anchorRect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: max(12, abs(dx)), height: max(12, abs(dy)))
+            drawObstacleAvoidingCallout(ctx: ctx, target: anchorRect, label: item.label, stepNum: nil, color: item.color)
+        }
+    }
+
+    private func drawAnnotationCallout(ctx: CGContext, item: AnnotationItem) {
+        let target: CGRect
+        if let r = item.rect {
+            target = convertTopLeftRect(r)
+        } else {
+            let pt = convertTopLeftPoint(CGPoint(x: item.x, y: item.y))
+            target = CGRect(x: pt.x - 4, y: pt.y - 4, width: 8, height: 8)
+        }
+        let text = item.label.isEmpty ? "Look here" : item.label
+        drawObstacleAvoidingCallout(ctx: ctx, target: target, label: text, stepNum: item.stepNum, color: item.color)
+    }
+
+    private func drawObstacleAvoidingCallout(ctx: CGContext, target: CGRect, label: String, stepNum: Int?, color: NSColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.0, weight: .semibold),
+            .foregroundColor: textPrimary,
+        ]
+        let display = stepNum != nil ? "\(stepNum!). \(label)" : label
+        let nsText = display as NSString
+        let tSize = nsText.size(withAttributes: attrs)
+        let padX: CGFloat = 10
+        let padY: CGFloat = 5
+        let w = min(260, tSize.width + padX * 2)
+        let h = tSize.height + padY * 2
+        let gap: CGFloat = 10.0
+        let margin: CGFloat = 10.0
+
+        let candidates: [CGPoint] = [
+            CGPoint(x: target.midX - w / 2.0, y: target.minY - h - gap), // below target (AppKit y down)
+            CGPoint(x: target.midX - w / 2.0, y: target.maxY + gap),     // above target
+            CGPoint(x: target.maxX + gap, y: target.midY - h / 2.0),     // right
+            CGPoint(x: target.minX - w - gap, y: target.midY - h / 2.0), // left
+        ]
+
+        let safeBounds = bounds.insetBy(dx: margin, dy: margin)
+        var chosen = candidates[0]
+        var found = false
+        for origin in candidates {
+            let rect = CGRect(x: origin.x, y: origin.y, width: w, height: h)
+            if safeBounds.contains(rect) && !rect.intersects(target) {
+                chosen = origin
+                found = true
+                break
+            }
+        }
+        if !found {
+            chosen = CGPoint(
+                x: max(safeBounds.minX, min(candidates[0].x, safeBounds.maxX - w)),
+                y: max(safeBounds.minY, min(candidates[0].y, safeBounds.maxY - h))
+            )
+        }
+
+        let pill = CGRect(x: chosen.x, y: chosen.y, width: w, height: h)
+        let path = CGPath(roundedRect: pill, cornerWidth: h / 2.0, cornerHeight: h / 2.0, transform: nil)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 10, color: NSColor.black.withAlphaComponent(0.45).cgColor)
+        ctx.addPath(path)
+        ctx.setFillColor(hexColor(0x0F172A, alpha: 0.94).cgColor)
+        ctx.fillPath()
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        ctx.addPath(path)
+        ctx.setStrokeColor(color.withAlphaComponent(0.88).cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        nsText.draw(
+            with: CGRect(x: pill.minX + padX, y: pill.minY + padY, width: w - padX * 2, height: tSize.height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: attrs
+        )
+    }
+
+    private func drawAnnotationStepBadge(ctx: CGContext, num: Int, origin: CGPoint, color: NSColor) {
+        let size: CGFloat = 20.0
+        let rect = CGRect(x: origin.x, y: origin.y, width: size, height: size)
+        ctx.saveGState()
+        ctx.addEllipse(in: rect)
+        ctx.setFillColor(color.cgColor)
+        ctx.fillPath()
+        ctx.addEllipse(in: rect)
+        ctx.setStrokeColor(hexColor(0x0F172A).cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        let text = "\(num)" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.0, weight: .bold),
+            .foregroundColor: hexColor(0x0B1020),
+        ]
+        let tSize = text.size(withAttributes: attrs)
+        text.draw(
+            at: NSPoint(x: rect.midX - tSize.width / 2.0, y: rect.midY - tSize.height / 2.0),
+            withAttributes: attrs
+        )
+    }
+
+    private func drawDismissBadge(ctx: CGContext, origin: CGPoint) {
+        let size: CGFloat = 18.0
+        let rect = CGRect(x: origin.x, y: origin.y, width: size, height: size)
+        ctx.saveGState()
+        ctx.addEllipse(in: rect)
+        ctx.setFillColor(crimsonStop.withAlphaComponent(0.92).cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        let text = "×" as NSString
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12.0, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let tSize = text.size(withAttributes: attrs)
+        text.draw(
+            at: NSPoint(x: rect.midX - tSize.width / 2.0, y: rect.midY - tSize.height / 2.0),
+            withAttributes: attrs
+        )
+    }
+
+    private func drawPreviewTarget(ctx: CGContext, now: TimeInterval) {
+        let viewRect: CGRect
+        if let r = previewTargetRect {
+            viewRect = convertTopLeftRect(r).insetBy(dx: -5, dy: -5)
+        } else if let pt = previewTargetPoint {
+            let center = convertTopLeftPoint(pt)
+            viewRect = CGRect(x: center.x - 22, y: center.y - 22, width: 44, height: 44)
+        } else {
+            return
+        }
+        let pulse = CGFloat(0.65 + 0.35 * (0.5 + 0.5 * sin(now * 5.0)))
+        let radius = previewTargetRect != nil ? min(10, min(viewRect.width, viewRect.height) / 3) : 22
+        let path = CGPath(roundedRect: viewRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.setFillColor(amberPrimary.withAlphaComponent(0.14 * pulse).cgColor)
+        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.setStrokeColor(amberPrimary.withAlphaComponent(0.95).cgColor)
+        ctx.setLineWidth(2.4)
+        ctx.setLineDash(phase: 0, lengths: [6, 4])
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        let lbl = previewTargetLabel.isEmpty ? "Click here" : previewTargetLabel
+        drawObstacleAvoidingCallout(ctx: ctx, target: viewRect, label: lbl, stepNum: nil, color: amberPrimary)
+    }
 }
 
 // MARK: - Compact Pill Button (does not steal focus)
@@ -876,6 +1249,7 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
     private let replyLabel = NSTextField(wrappingLabelWithString: "")
     private let approvalTitleLabel = NSTextField(labelWithString: "")
     private let approvalDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let handOnlyHintLabel = NSTextField(labelWithString: "Click Allow to confirm")
     private let allowButton = HUDButton(
         title: "Allow",
         fill: hexColor(0x10B981, alpha: 0.30),
@@ -920,6 +1294,9 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
     private var isEditing = false
     private var lastElapsedText = ""
     private var lastRenderedSignature = ""
+    private var currentPendingId = ""
+    private var approvalShownAt: TimeInterval = 0
+    private let armedClickGuardSec: TimeInterval = 0.35
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1024,6 +1401,11 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
         approvalDetailLabel.lineBreakMode = .byWordWrapping
         addSubview(approvalDetailLabel)
 
+        handOnlyHintLabel.font = NSFont.systemFont(ofSize: 10.0, weight: .medium)
+        handOnlyHintLabel.textColor = hexColor(0xFCD34D)
+        handOnlyHintLabel.isHidden = true
+        addSubview(handOnlyHintLabel)
+
         allowButton.target = self
         allowButton.action = #selector(allowTapped)
         addSubview(allowButton)
@@ -1062,8 +1444,20 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
     @objc private func resumeTapped() { onResume?() }
     @objc private func endTapped() { onEndVoice?() }
     @objc private func micTapped() { onMicToggle?() }
-    @objc private func allowTapped() { onApprove?() }
-    @objc private func allowAllTapped() { onApproveAll?() }
+    @objc private func allowTapped() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if approvalShownAt > 0 && (now - approvalShownAt) < armedClickGuardSec {
+            return
+        }
+        onApprove?()
+    }
+    @objc private func allowAllTapped() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if approvalShownAt > 0 && (now - approvalShownAt) < armedClickGuardSec {
+            return
+        }
+        onApproveAll?()
+    }
     @objc private func denyTapped() { onDeny?() }
 
     func beginEditing() {
@@ -1217,6 +1611,7 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
         replyLabel.isHidden = true
         approvalTitleLabel.isHidden = true
         approvalDetailLabel.isHidden = true
+        handOnlyHintLabel.isHidden = true
         allowButton.isHidden = true
         allowAllButton.isHidden = true
         denyButton.isHidden = true
@@ -1249,20 +1644,29 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
         let rowH: CGFloat = 20
 
         if showApproval, let req = pendingRequest {
+            if req.id != currentPendingId {
+                currentPendingId = req.id
+                approvalShownAt = ProcessInfo.processInfo.systemUptime
+            }
             let isQuestion = req.kind == "question"
+            let showHandHint = (!isQuestion && req.handOnly)
             dividerTop.isHidden = false
             approvalTitleLabel.isHidden = false
             approvalDetailLabel.isHidden = false
+            handOnlyHintLabel.isHidden = !showHandHint
             approvalTitleLabel.stringValue = req.title.isEmpty ? (isQuestion ? "NOCA needs your reply" : "Approval needed") : req.title
             approvalDetailLabel.stringValue = req.detail.isEmpty ? "Confirm to proceed." : req.detail
             apTitleH = 17
             apDetailH = measureWrappedHeight(approvalDetailLabel.stringValue, font: approvalDetailLabel.font ?? NSFont.systemFont(ofSize: 11.5), width: contentW, maxLines: 3)
             let btnRowH: CGFloat = isQuestion ? 0 : 26
+            let hintH: CGFloat = showHandHint ? 16 : 0
             allowButton.isHidden = isQuestion
             allowAllButton.isHidden = isQuestion
             denyButton.isHidden = isQuestion
-            sheetH = 1 + 9 + apTitleH + 3 + apDetailH + (isQuestion ? 0 : 10 + btnRowH) + 12
+            sheetH = 1 + 9 + apTitleH + 3 + apDetailH + hintH + (isQuestion ? 0 : 10 + btnRowH) + 12
         } else if showReply {
+            currentPendingId = ""
+            approvalShownAt = 0
             dividerTop.isHidden = false
             replyLabel.isHidden = false
             let prefix = isFailed || summaryIsError ? "✕ " : (isPaused ? "⏸ " : "")
@@ -1272,6 +1676,8 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
             replyH = measureWrappedHeight(replyLabel.stringValue, font: replyLabel.font ?? NSFont.systemFont(ofSize: 12.0), width: contentW, maxLines: 4)
             sheetH = 1 + 9 + replyH + 11
         } else if showChecklist {
+            currentPendingId = ""
+            approvalShownAt = 0
             dividerTop.isHidden = false
             stepsContainer.isHidden = false
             dividerBottom.isHidden = false
@@ -1288,6 +1694,9 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
             let fallbackAct = status == "planning" ? "Planning steps…" : "Working…"
             actionLabel.stringValue = (actionText.isEmpty ? fallbackAct : actionText) + modelSuffix
             sheetH = 1 + 8 + stepsH + 8 + 1 + 7 + 18 + 10
+        } else {
+            currentPendingId = ""
+            approvalShownAt = 0
         }
 
         let totalH = barHeight + sheetH
@@ -1342,6 +1751,10 @@ private final class GuideCardView: NSView, NSTextFieldDelegate {
                 approvalTitleLabel.frame = NSRect(x: padX, y: y, width: contentW, height: apTitleH)
                 y -= (3 + apDetailH)
                 approvalDetailLabel.frame = NSRect(x: padX, y: y, width: contentW, height: apDetailH)
+                if req.kind != "question" && req.handOnly {
+                    y -= 16
+                    handOnlyHintLabel.frame = NSRect(x: padX, y: y, width: contentW, height: 14)
+                }
                 if req.kind != "question" {
                     y -= (10 + 24)
                     let aw: CGFloat = 60
@@ -1461,6 +1874,7 @@ private final class TakeoverMonitor {
     private var enabled = false
 
     var ignorePids: Set<Int64> = []
+    var guideWatchOnly = false
     var statusProvider: () -> String = { "running" }
     var takeoverModeProvider: () -> String = { "full" }
     var isTypingProvider: () -> Bool = { false }
@@ -1469,8 +1883,10 @@ private final class TakeoverMonitor {
     var pillFrameProvider: () -> CGRect = { .zero }
     var guidePanelFrame: () -> CGRect = { .zero }
     var lastActionInfo: () -> (time: TimeInterval, point: CGPoint)? = { nil }
-    var onTakeover: ((String, String, Int) -> Void)?
-    var onPause: ((String, String, Int) -> Void)?
+    var activeAnnotationsProvider: () -> [AnnotationItem] = { [] }
+    var onAnnotationClicked: ((String) -> Void)?
+    var onTakeover: ((String, String, Int, Int, Bool) -> Void)?
+    var onPause: ((String, String, Int, Int, Bool) -> Void)?
 
     func setEnabled(_ want: Bool) {
         if want == enabled { return }
@@ -1539,19 +1955,24 @@ private final class TakeoverMonitor {
 
     private func handle(type: CGEventType, event: CGEvent) {
         guard enabled else { return }
-        // Ignore Flow's own synthetic input
-        if event.getIntegerValueField(.eventSourceUserData) == inputMark { return }
+        // Ignore Flow's own synthetic input (matches flow_keys.swift & flow_noca_ctrl.swift)
+        if event.getIntegerValueField(.eventSourceUserData) == flowEventMarker { return }
         let srcPid = event.getIntegerValueField(.eventSourceUnixProcessID)
         let now = ProcessInfo.processInfo.systemUptime
         let activatedAt = activatedAtProvider()
         let elapsedMs = max(0, Int((now - activatedAt) * 1000.0))
+        let frontPid = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+        let loc = event.location
+        let activeTargetRect = targetWindowRectProvider()
+        let inTargetWindow = activeTargetRect.isEmpty || activeTargetRect.insetBy(dx: -4, dy: -4).contains(loc)
 
         // Escape ALWAYS triggers immediate takeover regardless of source PID, mode, or grace window
         let isBackgroundAx = takeoverModeProvider() == "background_ax"
         if type == .keyDown {
+            if guideWatchOnly { return }
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             if keyCode == escKeyCode {
-                trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs)
+                trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
                 return
             }
             if isBackgroundAx { return }
@@ -1560,17 +1981,31 @@ private final class TakeoverMonitor {
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             if modifierKeyCodes.contains(keyCode) { return }
-            triggerPause("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs)
+            triggerPause("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
             return
         }
 
         // Ignore all process-injected pointer events (e.g. NOCA computer_controller)
         if srcPid != 0 || ignorePids.contains(srcPid) { return }
 
+        if type == .leftMouseDown {
+            let activeAnns = activeAnnotationsProvider()
+            if !activeAnns.isEmpty {
+                for ann in activeAnns.reversed() {
+                    let hitRect = ann.targetRectTopLeft().insetBy(dx: -12.0, dy: -12.0)
+                    if hitRect.contains(loc) {
+                        onAnnotationClicked?(ann.id)
+                        break
+                    }
+                }
+            }
+            if guideWatchOnly { return }
+        } else if guideWatchOnly {
+            return
+        }
+
         // Ignore non-Escape pointer input during the initial grace period after launch/pill-click
         if now - activatedAt < takeoverGraceSec { return }
-
-        let loc = event.location
 
         // Ignore events near the last NOCA synthetic visual action
         if let last = lastActionInfo(), (now - last.time) <= syntheticClickGuardSec {
@@ -1595,12 +2030,11 @@ private final class TakeoverMonitor {
                 return
             }
             if isBackgroundAx {
-                let targetRect = targetWindowRectProvider()
-                guard !targetRect.isEmpty && targetRect.insetBy(dx: -4, dy: -4).contains(loc) else {
+                guard !activeTargetRect.isEmpty && activeTargetRect.insetBy(dx: -4, dy: -4).contains(loc) else {
                     return
                 }
             }
-            triggerPause("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
+            triggerPause("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
             return
         }
 
@@ -1613,6 +2047,9 @@ private final class TakeoverMonitor {
                 moveSamples.removeAll()
                 return
             }
+            if let last = moveSamples.last, hypot(loc.x - last.x, loc.y - last.y) < pointerJitterThresholdPt {
+                return
+            }
             moveSamples.append((time: now, x: loc.x, y: loc.y))
             let cutoff = now - mouseTakeoverWindow
             moveSamples.removeAll { $0.time < cutoff }
@@ -1623,24 +2060,24 @@ private final class TakeoverMonitor {
                     let curr = moveSamples[i]
                     totalDist += hypot(curr.x - prev.x, curr.y - prev.y)
                 }
-                if totalDist >= mouseDragTakeoverDistance {
-                    triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
+                if totalDist >= max(pointerJitterThresholdPt, mouseDragTakeoverDistance) {
+                    triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
                 }
             }
         }
     }
 
-    private func trigger(_ reason: String, detail: String, elapsedMs: Int) {
+    private func trigger(_ reason: String, detail: String, elapsedMs: Int, frontPid: Int, inTargetWindow: Bool) {
         stop()
-        onTakeover?(reason, detail, elapsedMs)
+        onTakeover?(reason, detail, elapsedMs, frontPid, inTargetWindow)
     }
 
-    private func triggerPause(_ reason: String, detail: String, elapsedMs: Int) {
+    private func triggerPause(_ reason: String, detail: String, elapsedMs: Int, frontPid: Int, inTargetWindow: Bool) {
         stop()
         if let onPause = onPause {
-            onPause(reason, detail, elapsedMs)
+            onPause(reason, detail, elapsedMs, frontPid, inTargetWindow)
         } else {
-            onTakeover?(reason, detail, elapsedMs)
+            onTakeover?(reason, detail, elapsedMs, frontPid, inTargetWindow)
         }
     }
 }
@@ -1790,11 +2227,24 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMonitor.lastActionInfo = { [weak self] in
             self?.lastActionPoint
         }
-        takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs in
-            self?.hideAll()
-            emitJSON(["event": "takeover", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
+        takeoverMonitor.activeAnnotationsProvider = { [weak self] in
+            self?.overlayView.annotations ?? []
         }
-        takeoverMonitor.onPause = { [weak self] reason, detail, elapsedMs in
+        takeoverMonitor.onAnnotationClicked = { annID in
+            emitJSON(["event": "annotation_clicked", "id": annID])
+        }
+        takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs, frontPid, inTargetWindow in
+            self?.hideAll()
+            emitJSON([
+                "event": "takeover",
+                "reason": reason,
+                "detail": detail,
+                "elapsed_ms": elapsedMs,
+                "front_pid": frontPid,
+                "in_target_window": inTargetWindow,
+            ])
+        }
+        takeoverMonitor.onPause = { [weak self] reason, detail, elapsedMs, frontPid, inTargetWindow in
             guard let self = self else { return }
             self.status = "paused"
             self.takeoverEnabled = false
@@ -1806,7 +2256,14 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self.doneHideAt = ProcessInfo.processInfo.systemUptime + pausedAutoHideSec
             self.layoutGuidePanel()
             self.guidePanel.orderFrontRegardless()
-            emitJSON(["event": "paused", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
+            emitJSON([
+                "event": "paused",
+                "reason": reason,
+                "detail": detail,
+                "elapsed_ms": elapsedMs,
+                "front_pid": frontPid,
+                "in_target_window": inTargetWindow,
+            ])
         }
 
         startStdinReader()
@@ -1846,6 +2303,10 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             handleNumbers(obj)
         case "highlight":
             handleHighlight(obj)
+        case "annotate":
+            handleAnnotate(obj)
+        case "clear_annotations":
+            handleClearAnnotations()
         case "duck":
             let hide = (obj["hidden"] as? Bool) ?? false
             isDucked = hide
@@ -1885,14 +2346,35 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         summaryIsError = (obj["summary_is_error"] as? Bool) ?? false
         micActive = (obj["mic_active"] as? Bool) ?? (status == "listening")
         if let pr = obj["pending_request"] as? [String: Any] {
+            let tx = doubleVal(pr["target_x"]).map { CGFloat($0) }
+            let ty = doubleVal(pr["target_y"]).map { CGFloat($0) }
+            let tRect = rectFromArray(pr["target_rect"])
+            let handOnly = (pr["hand_only"] as? Bool) ?? false
             pendingRequest = PendingRequest(
                 id: (pr["id"] as? String) ?? "",
                 kind: (pr["kind"] as? String) ?? "approval",
                 title: (pr["title"] as? String) ?? "Approval needed",
-                detail: (pr["detail"] as? String) ?? ""
+                detail: (pr["detail"] as? String) ?? "",
+                targetX: tx,
+                targetY: ty,
+                targetRect: tRect,
+                handOnly: handOnly
             )
         } else {
             pendingRequest = nil
+        }
+        if status == "awaiting_input", let pr = pendingRequest, (pr.targetX != nil && pr.targetY != nil) || pr.targetRect != nil {
+            if let tx = pr.targetX, let ty = pr.targetY {
+                overlayView.previewTargetPoint = CGPoint(x: tx, y: ty)
+            } else {
+                overlayView.previewTargetPoint = nil
+            }
+            overlayView.previewTargetRect = pr.targetRect
+            overlayView.previewTargetLabel = "Click here"
+        } else {
+            overlayView.previewTargetPoint = nil
+            overlayView.previewTargetRect = nil
+            overlayView.previewTargetLabel = ""
         }
         if let pf = rectFromArray(obj["pill_frame"]) {
             pillFrame = pf
@@ -1971,8 +2453,10 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             }
         }
 
+        let hasPreview = (overlayView.previewTargetPoint != nil || overlayView.previewTargetRect != nil)
+        let hasStandalone = !overlayView.numberBadges.isEmpty || overlayView.highlight != nil || !overlayView.annotations.isEmpty || hasPreview
         layoutGuidePanel()
-        if wantGlow {
+        if wantGlow || hasStandalone {
             overlayPanel.orderFrontRegardless()
         } else {
             overlayPanel.orderOut(nil)
@@ -1981,8 +2465,21 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             guidePanel.orderFrontRegardless()
         }
         ensureTimer()
-        takeoverMonitor.setEnabled(takeoverEnabled)
+        syncTakeoverMonitor()
         overlayView.needsDisplay = true
+    }
+
+    private func syncTakeoverMonitor() {
+        if takeoverEnabled {
+            takeoverMonitor.guideWatchOnly = false
+            takeoverMonitor.setEnabled(true)
+        } else if !overlayView.annotations.isEmpty {
+            takeoverMonitor.guideWatchOnly = true
+            takeoverMonitor.setEnabled(true)
+        } else {
+            takeoverMonitor.guideWatchOnly = false
+            takeoverMonitor.setEnabled(false)
+        }
     }
 
     private func handleAction(_ obj: [String: Any]) {
@@ -2042,8 +2539,34 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         )
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let originX = visible.midX - guideWidth / 2.0
-        let originY = visible.maxY - height - guideMarginTop
+        let primaryH = NSScreen.screens.first?.frame.height ?? visible.height
+        var originX = visible.midX - guideWidth / 2.0
+        var originY = visible.maxY - height - guideMarginTop
+
+        if status == "awaiting_input", let pr = pendingRequest {
+            var targetAppKitRect: CGRect?
+            if let r = pr.targetRect {
+                let ly = primaryH - r.origin.y - r.size.height
+                targetAppKitRect = CGRect(x: r.origin.x, y: ly, width: r.size.width, height: r.size.height)
+            } else if let tx = pr.targetX, let ty = pr.targetY {
+                let ly = primaryH - ty
+                targetAppKitRect = CGRect(x: tx - 16, y: ly - 16, width: 32, height: 32)
+            }
+            if let tr = targetAppKitRect {
+                let anchorGap: CGFloat = 16.0
+                originX = tr.midX - guideWidth / 2.0
+                let belowY = tr.minY - height - anchorGap
+                let aboveY = tr.maxY + anchorGap
+                if belowY >= visible.minY + 8 {
+                    originY = belowY
+                } else if aboveY + height <= visible.maxY - 8 {
+                    originY = aboveY
+                } else {
+                    originY = max(visible.minY + 8, min(belowY, visible.maxY - height - 8))
+                }
+                originX = max(visible.minX + 8, min(originX, visible.maxX - guideWidth - 8))
+            }
+        }
         guidePanel.setFrame(NSRect(x: originX, y: originY, width: guideWidth, height: height), display: true)
     }
 
@@ -2112,14 +2635,74 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayView.needsDisplay = true
     }
 
+    private func handleAnnotate(_ obj: [String: Any]) {
+        let shouldClear = (obj["clear"] as? Bool) ?? false
+        if shouldClear {
+            overlayView.annotations.removeAll()
+            overlayView.hoveredAnnotationID = nil
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let rawItems = obj["items"] as? [[String: Any]] {
+            for item in rawItems {
+                let id = (item["id"] as? String) ?? UUID().uuidString
+                let kind = ((item["kind"] as? String) ?? "ring").lowercased()
+                let x = CGFloat(doubleVal(item["x"]) ?? 0.0)
+                let y = CGFloat(doubleVal(item["y"]) ?? 0.0)
+                let x2 = CGFloat(doubleVal(item["x2"]) ?? Double(x))
+                let y2 = CGFloat(doubleVal(item["y2"]) ?? Double(y))
+                let rect = rectFromArray(item["rect"])
+                let label = (item["label"] as? String) ?? ""
+                let stepNum = intVal(item["step_num"])
+                let color = parseColor(item["color"], fallback: cyanBright)
+                let expiresAt = doubleVal(item["ttl_sec"]).map { now + max(0.2, $0) }
+                let ann = AnnotationItem(
+                    id: id,
+                    kind: kind,
+                    x: x,
+                    y: y,
+                    x2: x2,
+                    y2: y2,
+                    rect: rect,
+                    label: label,
+                    stepNum: stepNum,
+                    color: color,
+                    expiresAt: expiresAt
+                )
+                overlayView.annotations.removeAll { $0.id == id }
+                overlayView.annotations.append(ann)
+            }
+        }
+        ensureOverlayFrame()
+        if !overlayView.annotations.isEmpty {
+            overlayPanel.orderFrontRegardless()
+            ensureTimer()
+        } else if !active && overlayView.numberBadges.isEmpty && overlayView.highlight == nil {
+            overlayPanel.orderOut(nil)
+        }
+        syncTakeoverMonitor()
+        overlayView.needsDisplay = true
+    }
+
+    private func handleClearAnnotations() {
+        overlayView.annotations.removeAll()
+        overlayView.hoveredAnnotationID = nil
+        syncTakeoverMonitor()
+        overlayView.needsDisplay = true
+        if !active && overlayView.numberBadges.isEmpty && overlayView.highlight == nil && overlayView.previewTargetPoint == nil && overlayView.previewTargetRect == nil {
+            overlayPanel.orderOut(nil)
+        }
+    }
+
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         if !active {
             overlayView.advance(now: now)
             overlayView.needsDisplay = true
-            if overlayView.highlight == nil {
+            let hasPreview = (overlayView.previewTargetPoint != nil || overlayView.previewTargetRect != nil)
+            let hasExpiringAnn = overlayView.annotations.contains { $0.expiresAt != nil }
+            if overlayView.highlight == nil && !hasExpiringAnn && !hasPreview {
                 stopTimer()
-                if overlayView.numberBadges.isEmpty {
+                if overlayView.numberBadges.isEmpty && overlayView.annotations.isEmpty {
                     overlayPanel.orderOut(nil)
                 }
             }
@@ -2155,11 +2738,15 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMode = "full"
         targetWindowRect = .zero
         pendingSequence.removeAll()
-        takeoverMonitor.setEnabled(false)
+        takeoverEnabled = false
         overlayView.active = false
         overlayView.clearEffects()
         overlayView.highlight = nil
-        if overlayView.numberBadges.isEmpty {
+        overlayView.previewTargetPoint = nil
+        overlayView.previewTargetRect = nil
+        overlayView.previewTargetLabel = ""
+        syncTakeoverMonitor()
+        if overlayView.numberBadges.isEmpty && overlayView.annotations.isEmpty {
             stopTimer()
             overlayPanel.orderOut(nil)
         } else {
