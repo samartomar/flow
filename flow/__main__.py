@@ -1174,6 +1174,9 @@ def _run_app(args, desktop_launch=None) -> int:
         if profile is not None and sys.platform in ("darwin", "win32"):
             from . import sync
             sync.start(home)
+        if profile is not None:
+            from . import auto_train
+            auto_train.start_scheduler(home)
 
         first_run = profile is not None and not profile.welcomed
 

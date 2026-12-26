@@ -16,7 +16,7 @@ class DictateService:
     METHODS = ('dictate_cleanup', 'dictate_cleanup_preview',
                'dictate_page', 'dictate_snippet', 'dictate_routine', 'dictate_correction', 'chain_test', '_lexicon_path',
                '_writable_lexicon', '_routines_path', 'voice_page',
-               'add_correction', 'remove_correction', 'learned', 'tune', 'check')
+               'add_correction', 'remove_correction', 'learned', 'tune', 'check', 'auto_train')
 
     def __init__(self, api) -> None:
         self.api = api
@@ -75,6 +75,7 @@ class DictateService:
             "commands": commands, "send": page["send"],
             "shortcuts": self.api._shortcut_names(),
             "voice": {"tune": page["tune"], "check": page["check"],
+                      "auto_train": page["auto_train"],
                       "history": accuracy_measurements(self.api.home),
                       "accuracy": accuracy_summary(self.api.home),
                       "language": self.api._speech_card()["label"]},
@@ -225,6 +226,17 @@ class DictateService:
         check["offers"] = [w for w in check["offers"] if w.lower() not in known]
         for score in check["scores"]:
             score["offer"] = [w for w in score["offer"] if w.lower() not in known]
+        from ...history import AUDIO_RETENTION_DAYS
+
+        hist = getattr(s, "history", None)
+        auto_train_state = {
+            "enabled": bool(getattr(profile, "auto_train", True)) if profile is not None else False,
+            "playback_enabled": hist.playback_epoch is not None if hist is not None else False,
+            "keeping": bool(getattr(hist, "keeping", False)) if hist is not None else False,
+            "retention_days": AUDIO_RETENTION_DAYS,
+            "clips": len(hist.playable_ids()) if hist is not None else 0,
+            "last": dict(getattr(profile, "auto_train_last", {}) or {}) if profile is not None else {},
+        }
         return {
             "dictionary": {
                 "enabled": path is not None,
@@ -237,6 +249,7 @@ class DictateService:
             "tune": {**self.api.home.voice.tune.public(), "last": live["last"],
                      "profile": profile is not None},
             "check": check,
+            "auto_train": auto_train_state,
             "commands": [{"say": say, "does": does} for say, does, _route in COMMANDS],
             "send": {"word": s.send_words[0], "enter_word": s.send_words[1],
                      "pastes": bool(getattr(s, "pastes", True))},
@@ -341,3 +354,39 @@ class DictateService:
             return self.api.dictate_page({})
         legacy = self.api.voice_page({})
         return {**legacy, **self._dictate_page(legacy)}
+
+    def auto_train(self, body: dict) -> dict:
+        from ... import auto_train as trainer
+
+        action = body.get("action")
+        profile = self.api._need_profile()
+        if action == "toggle":
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ApiError("Choose whether to enable 7-day auto-training.")
+
+            def save_toggle() -> bool:
+                profile.auto_train = enabled
+                return profile.save()
+
+            if not call_mutating(self.api, save_toggle):
+                raise ApiError("Could not save auto-training setting.")
+            return self.api.dictate_page({}) if body.get("page") == "dictate" else {"enabled": enabled}
+        if action == "run":
+            hist = getattr(self.api.session, "history", None)
+            if hist is None or not hist.keeping:
+                raise ApiError("Turn on History and resume it first.")
+            analysis = trainer.analyze(hist, profile, lexicon_path=self.api._lexicon_path())
+
+            def commit() -> dict:
+                mic = getattr(self.api.session, "mic", None)
+                dev = getattr(mic, "device_name", "") or None
+                gate = getattr(self.api.session, "gate", None)
+                receipt = trainer.apply_result(analysis, profile, gate=gate, device=dev)
+                profile.save()
+                return receipt
+
+            receipt = call_mutating(self.api, commit)
+            page = self.api.dictate_page({}) if body.get("page") == "dictate" else self.api.voice_page({})
+            return {**page, "receipt": receipt}
+        raise ApiError("the action is toggle or run")

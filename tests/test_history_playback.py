@@ -223,7 +223,15 @@ class Playback(unittest.TestCase):
         self.assertEqual(h.audio(older["id"]), b"\xff\x3f")
         self.assertEqual(h.audio(newer["id"]), b"\x01\xc0")
         self.assertNotIn("playback", str(lines(h)))
-        self.assertEqual(History(h.path, h.profile).playable_ids(), set())
+        h.flush()
+        reopened = History(h.path, h.profile)
+        self.addCleanup(reopened.flush)
+        self.assertEqual(reopened.playable_ids(), {older["id"], newer["id"]})
+        self.assertEqual(reopened.audio(older["id"]), b"\xff\x3f")
+        self.assertEqual(reopened.audio(newer["id"]), b"\x01\xc0")
+        if os.name == "posix":
+            wav_path = h.audio_dir / f"{newer['id']}.wav"
+            self.assertEqual(wav_path.stat().st_mode & 0o777, 0o600)
 
     def test_delayed_opt_in_edits_and_unrelated_handovers_get_no_audio(self):
         s, h = session(self)
@@ -365,3 +373,67 @@ class Playback(unittest.TestCase):
         finally:
             gate.set()
             h.flush()
+
+    def test_refined_entries_persist_audio_and_support_playback(self):
+        from flow.history import REFINED
+
+        app = Pumped(self, KEEP)
+        h = app.session.history
+        app.call("/api/history/playback", {"enabled": True})
+        pcm = b"\x00\x01\x00\x02\x00\x03\x00\x04"
+        entry = h.add(
+            REFINED,
+            "Polished text.",
+            heard="raw text",
+            cli="local",
+            secs=0.5,
+            playback=(h.playback_epoch, pcm),
+        )
+        h.flush()
+        reopened = History(h.path, h.profile)
+        self.addCleanup(reopened.flush)
+        self.assertIn(entry["id"], reopened.playable_ids())
+        self.assertEqual(reopened.audio(entry["id"]), pcm)
+        status, audio_res = app.call("/api/history/audio", {"id": entry["id"]})
+        self.assertEqual(status, 200)
+        wave_bytes = base64.b64decode(audio_res["wav"])
+        with wave.open(io.BytesIO(wave_bytes)) as wav:
+            self.assertEqual(wav.readframes(4), pcm)
+        status, heard = app.call("/api/history/heard", {"id": entry["id"]})
+        self.assertEqual(status, 200)
+        self.assertTrue(heard["playable"])
+
+    def test_audio_prunes_after_seven_days_and_deletes_on_off_sweep(self):
+        h = kept(self)
+        h.set_playback(True)
+        old = h.add(
+            DICTATED,
+            "old phrase",
+            at=time.time() - 8 * 86400,
+            playback=(h.playback_epoch, b"\x01\x02\x03\x04"),
+        )
+        fresh = h.add(
+            DICTATED,
+            "fresh phrase",
+            at=time.time() - 2 * 86400,
+            playback=(h.playback_epoch, b"\x05\x06\x07\x08"),
+        )
+        h.flush()
+        self.assertFalse((h.audio_dir / f"{old['id']}.wav").exists())
+        self.assertTrue((h.audio_dir / f"{fresh['id']}.wav").exists())
+
+        # Simulate stale 8-day-old WAV file on disk at startup scan.
+        old_wav = h.audio_dir / "deadbeef0001.wav"
+        old_wav.write_bytes((h.audio_dir / f"{fresh['id']}.wav").read_bytes())
+        stale_ts = time.time() - 8 * 86400
+        os.utime(old_wav, (stale_ts, stale_ts))
+        reopened = History(h.path, h.profile)
+        self.addCleanup(reopened.flush)
+        self.assertFalse(old_wav.exists())
+        self.assertIn(fresh["id"], reopened.playable_ids())
+
+        # Choosing OFF sweeps remaining WAV files on launch.
+        h.profile.history = "off"
+        swept = History(h.path, h.profile)
+        self.addCleanup(swept.flush)
+        self.assertFalse((h.audio_dir / f"{fresh['id']}.wav").exists())

@@ -97,6 +97,34 @@ def _flag(value, default: bool) -> bool:
     return value if isinstance(value, bool) else default
 
 
+def _auto_train_last(value, default=None) -> dict:
+    """Bounded summary of the last 7-day local auto-training run, or `{}`."""
+    if not isinstance(value, dict):
+        return {} if default is None else dict(default)
+    out: dict = {}
+    for num_key in ("at", "mined_until", "speech_sec"):
+        raw_num = value.get(num_key)
+        if not isinstance(raw_num, bool) and isinstance(raw_num, (int, float)) and math.isfinite(raw_num) and raw_num >= 0:
+            out[num_key] = float(raw_num)
+    for int_key in ("clips", "pairs_learned"):
+        raw_int = value.get(int_key)
+        if not isinstance(raw_int, bool) and isinstance(raw_int, int) and raw_int >= 0:
+            out[int_key] = raw_int
+    cal = value.get("calibration_updated")
+    if isinstance(cal, bool):
+        out["calibration_updated"] = cal
+    low = value.get("low_confidence")
+    if isinstance(low, list):
+        out["low_confidence"] = [
+            item.strip()[:40] for item in low[:8]
+            if isinstance(item, str) and item.strip()
+        ]
+    summary = value.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        out["summary"] = summary.strip()[:240]
+    return out
+
+
 def _count(value, default=0) -> int:
     """A running total: a whole number, never negative, or `default`.
 
@@ -762,8 +790,10 @@ class Profile:
         #: asked" and "said no" are different facts, and the History page asks only
         #: the first.
         self.history: str | None = None
-        # Only the preference persists. Recordings expire when Flow quits.
+        # Only the preference persists. Recordings expire after 7 days on disk.
         self.keep_audio_session = True
+        self.auto_train: bool = True
+        self.auto_train_last: dict = {}
         self.display_name = ""
         #: How long a kept entry lasts, in days: 7, 30 or 90.
         self.history_days: int = HISTORY_DAYS_DEFAULT
@@ -1036,6 +1066,8 @@ class Profile:
             else:
                 self.keep_audio_session = False
                 self.faults.append("playback")
+            self.auto_train = take("auto_train", _flag, True)
+            self.auto_train_last = take("auto_train_last", _auto_train_last, {}, stored={})
             self.dev_vocab = take("dev_vocab", _flag, True)
             self.privacy_shield = take("privacy_shield", _flag, True)
             raw_shield_apps = take("privacy_shield_apps", lambda v, _d: v if isinstance(v, list) else [], [], stored=[])
@@ -1206,6 +1238,8 @@ class Profile:
             "cli_timeout": self.cli_timeout,
             "warm": self.warm,
             "playback": self.keep_audio_session,
+            "auto_train": self.auto_train,
+            "auto_train_last": _auto_train_last(self.auto_train_last),
             "display_name": self.display_name,
             "history": self.history if self.history in HISTORY_CHOICES else None,
             "history_days": (self.history_days if self.history_days in HISTORY_DAYS

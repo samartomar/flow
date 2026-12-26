@@ -33,10 +33,12 @@ import json
 import math
 import os
 import queue
+import re
 import secrets
 import threading
 import time
 import traceback
+import wave
 from collections import OrderedDict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -44,8 +46,12 @@ from tempfile import NamedTemporaryFile
 from . import SAMPLE_RATE
 
 # Mono, signed 16-bit PCM. Never include these bytes in an entry or writer queue.
-PLAYBACK_BYTES = 600 * SAMPLE_RATE * 2
-PLAYBACK_COUNT = 128
+# Persisted as individual 0o600 WAV files beside history.jsonl for up to 7 days.
+PLAYBACK_BYTES = 250 * 1024 * 1024
+PLAYBACK_COUNT = 2000
+PLAYBACK_RAM_BYTES = 32 * 1024 * 1024
+AUDIO_RETENTION_DAYS = 7
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 #: Beside the profile, in the folder that already holds everything Flow knows about
 #: somebody — the Settings page's "Settings folder" button opens it.
@@ -295,6 +301,7 @@ class History:
 
     def __init__(self, path: Path | str | None = None, profile=None) -> None:
         self.path = Path(path) if path is not None else DEFAULT_PATH
+        self.audio_dir = self.path.with_name("audio")
         #: Where the choice and the retention live. None — `--no-profile` — has nowhere
         #: to have made a choice, so it keeps nothing, which is what the flag promises.
         self.profile = profile
@@ -305,6 +312,8 @@ class History:
         self._run_parts: dict[str, int] = {}
         self._audio_lock = threading.Lock()
         self._audio: OrderedDict[str, bytes] = OrderedDict()
+        self._audio_sizes: OrderedDict[str, int] = OrderedDict()
+        self._pending_audio: set[str] = set()
         self._audio_epoch = object()
         self._ops: queue.SimpleQueue = queue.SimpleQueue()
         self._thread: threading.Thread | None = None
@@ -324,6 +333,8 @@ class History:
         #: the writer thread and read on the UI thread; one assignment, never mutated.
         self.newest: dict | None = None
         if self.choice == KEEP:
+            if getattr(self.profile, "keep_audio_session", False) is True:
+                self._scan_audio_dir()
             # Read at launch, on the writer, so the first Send never waits on it.
             self._start()
         elif self.choice == OFF:
@@ -380,26 +391,209 @@ class History:
         with self._audio_lock:
             self._clear_audio()
 
+    def _audio_path(self, entry_id: str) -> Path | None:
+        if not isinstance(entry_id, str) or not _SAFE_ID.fullmatch(entry_id):
+            return None
+        return self.audio_dir / f"{entry_id}.wav"
+
+    def _audio_retention_seconds(self) -> float:
+        return min(self.days, AUDIO_RETENTION_DAYS) * 86400.0
+
+    def _write_wav(self, entry_id: str, pcm: bytes) -> None:
+        target = self._audio_path(entry_id)
+        if target is None or not pcm:
+            return
+        tmp = None
+        try:
+            if self.audio_dir.is_symlink():
+                return
+            self.audio_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with NamedTemporaryFile(
+                mode="wb", dir=self.audio_dir,
+                prefix=f".{entry_id}.", suffix=".tmp", delete=False,
+            ) as fh:
+                tmp = Path(fh.name)
+                if os.name == "posix":
+                    os.fchmod(fh.fileno(), 0o600)
+                with wave.open(fh, "wb") as out:
+                    out.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
+                    out.writeframes(pcm)
+            retry_sharing(lambda: tmp.replace(target))
+        except OSError as exc:
+            if tmp is not None:
+                try:
+                    retry_sharing(lambda: tmp.unlink(missing_ok=True))
+                except OSError:
+                    pass
+            self.error = f"could not save audio for {entry_id}: {exc}"
+        except BaseException:
+            if tmp is not None:
+                try:
+                    retry_sharing(lambda: tmp.unlink(missing_ok=True))
+                except OSError:
+                    pass
+            raise
+
+    def _read_wav(self, path: Path) -> bytes | None:
+        if path.is_symlink():
+            return None
+        try:
+            with open(path, "rb", opener=_read_opener) as fh:
+                with wave.open(fh, "rb") as wav:
+                    if (wav.getnchannels() != 1
+                            or wav.getsampwidth() != 2
+                            or wav.getframerate() != SAMPLE_RATE):
+                        return None
+                    frames = wav.readframes(wav.getnframes())
+                    return frames if frames else None
+        except (OSError, wave.Error, EOFError):
+            return None
+
+    def _unlink_audio_files(self, entry_ids) -> None:
+        for entry_id in entry_ids:
+            path = self._audio_path(entry_id)
+            if path is None or path.is_symlink():
+                continue
+            try:
+                retry_sharing(lambda p=path: p.unlink(missing_ok=True))
+            except OSError:
+                pass
+
+    def _wipe_audio_dir(self) -> None:
+        if not self.audio_dir.is_dir() or self.audio_dir.is_symlink():
+            return
+        try:
+            entries = list(self.audio_dir.iterdir())
+        except OSError:
+            return
+        for item in entries:
+            if item.is_symlink():
+                continue
+            if item.suffix in (".wav", ".tmp"):
+                try:
+                    retry_sharing(lambda p=item: p.unlink(missing_ok=True))
+                except OSError:
+                    pass
+
+    def _trim_ram_audio(self) -> None:
+        ram = sum(map(len, self._audio.values()))
+        while self._audio and ram > PLAYBACK_RAM_BYTES:
+            _, old = self._audio.popitem(last=False)
+            ram -= len(old)
+
+    def _scan_audio_dir(self) -> None:
+        if not self.audio_dir.is_dir() or self.audio_dir.is_symlink():
+            return
+        cutoff = time.time() - self._audio_retention_seconds()
+        found: list[tuple[float, str, int]] = []
+        expired: list[str] = []
+        try:
+            items = list(self.audio_dir.iterdir())
+        except OSError:
+            return
+        for item in items:
+            if item.is_symlink():
+                continue
+            if item.suffix == ".tmp":
+                try:
+                    retry_sharing(lambda p=item: p.unlink(missing_ok=True))
+                except OSError:
+                    pass
+                continue
+            if item.suffix != ".wav":
+                continue
+            entry_id = item.stem
+            if not _SAFE_ID.fullmatch(entry_id):
+                continue
+            try:
+                st = item.stat()
+            except OSError:
+                continue
+            if st.st_mtime < cutoff:
+                expired.append(entry_id)
+                continue
+            found.append((st.st_mtime, entry_id, max(0, st.st_size - 44)))
+        if expired:
+            self._unlink_audio_files(expired)
+        found.sort(key=lambda row: (row[0], row[1]))
+        evicted: list[str] = []
+        with self._audio_lock:
+            self._audio_sizes.clear()
+            total = 0
+            for _mtime, entry_id, size in found:
+                if size <= 0 or size > PLAYBACK_BYTES:
+                    evicted.append(entry_id)
+                    continue
+                self._audio_sizes[entry_id] = size
+                total += size
+                while len(self._audio_sizes) > PLAYBACK_COUNT or total > PLAYBACK_BYTES:
+                    old_id, old_size = self._audio_sizes.popitem(last=False)
+                    total -= old_size
+                    self._audio.pop(old_id, None)
+                    evicted.append(old_id)
+        if evicted:
+            self._unlink_audio_files(evicted)
+
     def _clear_audio(self) -> None:
         self._audio_epoch = object()
         self._audio.clear()
+        self._audio_sizes.clear()
+        self._pending_audio.clear()
+        self._wipe_audio_dir()
 
     def playable_ids(self) -> set[str]:
         with self._audio_lock:
-            return set(self._audio) if self.playback_epoch is not None else set()
+            return set(self._audio_sizes) if self.playback_epoch is not None else set()
 
     def audio(self, entry_id: str) -> bytes | None:
         with self._audio_lock:
-            if self.playback_epoch is not None:
-                return self._audio.get(entry_id)
-        return None
+            if self.playback_epoch is None or entry_id not in self._audio_sizes:
+                return None
+            cached = self._audio.get(entry_id)
+            if cached is not None:
+                self._audio.move_to_end(entry_id)
+                return cached
+            epoch = self._audio_epoch
+        path = self._audio_path(entry_id)
+        pcm = self._read_wav(path) if path is not None else None
+        with self._audio_lock:
+            if self._audio_epoch is not epoch or entry_id not in self._audio_sizes:
+                return None
+            if pcm is None:
+                self._audio_sizes.pop(entry_id, None)
+                return None
+            self._audio[entry_id] = pcm
+            self._audio.move_to_end(entry_id)
+            self._audio_sizes[entry_id] = len(pcm)
+            self._trim_ram_audio()
+            return pcm
+
+    def audio_clips(self, days: int = AUDIO_RETENTION_DAYS) -> list[tuple[dict, Path]]:
+        """Return (entry, wav_path) pairs for kept HANDED entries within `days`."""
+        if not self.keeping or getattr(self.profile, "keep_audio_session", False) is not True:
+            return []
+        cutoff = time.time() - max(1, days) * 86400.0
+        entries = self.entries(kinds=HANDED)
+        playable = self.playable_ids()
+        out: list[tuple[dict, Path]] = []
+        for entry in entries:
+            if entry["at"] < cutoff or entry["id"] not in playable:
+                continue
+            path = self._audio_path(entry["id"])
+            if path is not None and not path.is_symlink() and path.is_file():
+                out.append((entry, path))
+        return out
 
     def _discard_audio(self, entries):
+        ids = [entry["id"] for entry in entries]
+        if not ids:
+            return
         with self._audio_lock:
-            if not self._audio:
-                return
-            for entry in entries:
-                self._audio.pop(entry["id"], None)
+            for entry_id in ids:
+                self._audio.pop(entry_id, None)
+                self._audio_sizes.pop(entry_id, None)
+                self._pending_audio.discard(entry_id)
+        self._unlink_audio_files(ids)
 
     # -- the session's side: enqueue, never wait -----------------------------------
 
@@ -418,15 +612,24 @@ class History:
         entry = make_entry(kind, text, **fields)
         if not entry["text"] and kind != ANSWERED:
             return None
-        if kind == DICTATED and playback:
+        evicted: list[str] = []
+        if kind in HANDED and playback:
             epoch, pcm = playback
             with self._audio_lock:
                 if epoch is not None and epoch is self.playback_epoch and 0 < len(pcm) <= PLAYBACK_BYTES:
                     self._audio[entry["id"]] = pcm
-                    size = sum(map(len, self._audio.values()))
-                    while len(self._audio) > PLAYBACK_COUNT or size > PLAYBACK_BYTES:
-                        _, old = self._audio.popitem(last=False)
-                        size -= len(old)
+                    self._audio_sizes[entry["id"]] = len(pcm)
+                    self._pending_audio.add(entry["id"])
+                    total = sum(self._audio_sizes.values())
+                    while len(self._audio_sizes) > PLAYBACK_COUNT or total > PLAYBACK_BYTES:
+                        old_id, old_size = self._audio_sizes.popitem(last=False)
+                        total -= old_size
+                        self._audio.pop(old_id, None)
+                        self._pending_audio.discard(old_id)
+                        evicted.append(old_id)
+                    self._trim_ram_audio()
+        if evicted:
+            self._unlink_audio_files(evicted)
         if not self.keep(entry, handsfree_run=handsfree_run):
             self._discard_audio([entry])
         return entry
@@ -606,6 +809,7 @@ class History:
                 # Said on the page rather than raised: a launch must not fail over this,
                 # and the next one tries again.
                 self.error = f"could not delete {doomed}: {exc}"
+        self._wipe_audio_dir()
 
     def flush(self, wait: float = 1.0) -> bool:
         """Wait for everything queued to reach the file. For the quit path and tests."""
@@ -705,6 +909,7 @@ class History:
         self._items = items
         self.unreadable = bad
         self._prune()
+        self._prune_audio_files()
         self.newest = next((e for e in reversed(self._items) if e["kind"] in HANDED), None)
 
     def _run_row(self):
@@ -801,12 +1006,36 @@ class History:
         previous["text"] = joined
         previous["words"] = len(joined.split())
         self._run_parts[entry["id"]] = len(entry["text"])
+        start = self.audio(first)
+        tail = self.audio(entry["id"])
+        combined: bytes | None = None
+        evicted: list[str] = []
         with self._audio_lock:
-            start = self._audio.pop(first, None)
-            tail = self._audio.pop(entry["id"], None)
+            self._audio.pop(first, None)
+            self._audio_sizes.pop(first, None)
+            self._pending_audio.discard(first)
+            self._audio.pop(entry["id"], None)
+            self._audio_sizes.pop(entry["id"], None)
+            self._pending_audio.discard(entry["id"])
             # A partial recording would misrepresent the combined transcript.
             if start and tail and self.playback_epoch is not None:
-                self._audio[first] = start + tail
+                merged = start + tail
+                if 0 < len(merged) <= PLAYBACK_BYTES:
+                    combined = merged
+                    self._audio[first] = combined
+                    self._audio_sizes[first] = len(combined)
+                    total = sum(self._audio_sizes.values())
+                    while len(self._audio_sizes) > PLAYBACK_COUNT or total > PLAYBACK_BYTES:
+                        old_id, old_size = self._audio_sizes.popitem(last=False)
+                        total -= old_size
+                        self._audio.pop(old_id, None)
+                        evicted.append(old_id)
+                    self._trim_ram_audio()
+        self._unlink_audio_files([entry["id"], *evicted])
+        if combined is not None:
+            self._write_wav(first, combined)
+        else:
+            self._unlink_audio_files([first])
         self.newest = previous
         self._mark_dirty()
         return True
@@ -844,6 +1073,13 @@ class History:
                 self.error = ""
             except OSError as exc:
                 self.error = f"could not write {self.path}: {exc}"
+        if entry["kind"] in HANDED and self.playback_epoch is not None:
+            with self._audio_lock:
+                self._pending_audio.discard(entry["id"])
+                has_audio = entry["id"] in self._audio_sizes
+                pcm = self._audio.get(entry["id"]) if has_audio else None
+            if has_audio and pcm:
+                self._write_wav(entry["id"], pcm)
         self._prune()
 
     def _repeat(self, entry: dict) -> bool:
@@ -855,12 +1091,37 @@ class History:
                 return e["text"].casefold() == entry["text"].casefold()
         return False
 
+    def _prune_audio_files(self) -> None:
+        cutoff = time.time() - self._audio_retention_seconds()
+        valid_ids = {
+            e["id"] for e in self._items
+            if e["kind"] in HANDED and e["at"] >= cutoff
+        }
+        with self._audio_lock:
+            protected = valid_ids | self._pending_audio
+            stale = [eid for eid in self._audio_sizes if eid not in protected]
+            for eid in stale:
+                self._audio.pop(eid, None)
+                self._audio_sizes.pop(eid, None)
+        if self.audio_dir.is_dir() and not self.audio_dir.is_symlink():
+            try:
+                for item in self.audio_dir.iterdir():
+                    if item.is_symlink() or item.suffix != ".wav":
+                        continue
+                    if item.stem not in protected:
+                        stale.append(item.stem)
+            except OSError:
+                pass
+        if stale:
+            self._unlink_audio_files(set(stale))
+
     def _prune(self) -> bool:
         """Drop what is older than the retention or past the ceiling. True if it did."""
         if not self._items:
             return False
         cutoff = time.time() - self.days * 86400
         if self._items[0]["at"] >= cutoff and len(self._items) <= MAX_ENTRIES:
+            self._prune_audio_files()
             return False
         kept = [e for e in self._items if e["at"] >= cutoff][-MAX_ENTRIES:]
         retained = {e["id"] for e in kept}
@@ -869,6 +1130,7 @@ class History:
         if self.newest is not None and self.newest["id"] not in retained:
             self.newest = None
         self._rewrite()
+        self._prune_audio_files()
         return True
 
     def _drop(self, doomed) -> int:
@@ -943,6 +1205,9 @@ class NullHistory:
 
     def audio(self, entry_id):
         return None
+
+    def audio_clips(self, days: int = AUDIO_RETENTION_DAYS) -> list:
+        return []
 
     path = None
     profile = None
