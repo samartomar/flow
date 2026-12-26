@@ -588,6 +588,8 @@ APP_SETTINGS = "app-settings"
 NOCA_TASK = "noca-task"
 NOCA_QUIET_BLOCKS = 14
 NOCA_PARTIAL_STABLE_SEC = 1.25
+NOCA_INSTANT_QUIET_BLOCKS = 4
+NOCA_INSTANT_STABLE_SEC = 0.26
 NOCA_SPECULATIVE_STOP_QUIET_BLOCKS = 3
 NOCA_CONTINUOUS_IDLE_SEC = 60.0
 NOCA_SPEAK_TAIL_SEC = 0.85
@@ -1846,10 +1848,14 @@ class CompactPill(tk.Tk):
         if self.armed:
             if getattr(self, "_noca_capture", "") and getattr(self, "_noca_continuous_capture", False):
                 from . import turn_policy
-                hang = turn_policy.recommended_hang_blocks(
-                    getattr(self, "_hold_words", "") or "",
-                    base_blocks=NOCA_QUIET_BLOCKS,
-                )
+                live_now = getattr(self, "_hold_words", "") or ""
+                if turn_policy.is_fast_instant_utterance(live_now):
+                    hang = NOCA_INSTANT_QUIET_BLOCKS
+                else:
+                    hang = turn_policy.recommended_hang_blocks(
+                        live_now,
+                        base_blocks=NOCA_QUIET_BLOCKS,
+                    )
                 self.session.tick(hang_blocks=hang)
             elif self._handsfree and not self._press_talking:
                 self.session.tick(hang_blocks=HANDSFREE_QUIET_BLOCKS)
@@ -5983,6 +5989,21 @@ class CompactPill(tk.Tk):
             partial_since = getattr(self, "_noca_partial_since", None)
             if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
                 self._finish_noca_continuous_capture(send=True, speculative_text=live)
+                return
+            # Dual-speed speculative commit: complete zero-LLM instant commands fire in ~260ms.
+            if (
+                getattr(self, "_noca_capture", "") == "task"
+                and norm_live
+                and partial_since is not None
+                and isinstance(qb, int)
+                and qb >= NOCA_INSTANT_QUIET_BLOCKS
+                and (now - partial_since) >= NOCA_INSTANT_STABLE_SEC
+                and turn_policy.is_fast_instant_utterance(live)
+            ):
+                if piece:
+                    self._finish_noca_continuous_capture(send=True)
+                else:
+                    self._finish_noca_continuous_capture(send=True, speculative_text=live)
                 return
             live_settle = turn_policy.fused_settle_sec(live, turn_prob=turn_prob, base_sec=NOCA_PARTIAL_STABLE_SEC)
             if (norm_live and partial_since is not None

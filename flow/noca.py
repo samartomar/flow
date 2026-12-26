@@ -412,9 +412,67 @@ _INSTANT_SCROLL: dict[str, tuple[str, int]] = {
     "scroll up a little": ("up", 2),
     "scroll down a bit": ("down", 2),
     "scroll down a little": ("down", 2),
+    "scroll down a full page": ("down", 12),
+    "scroll up a full page": ("up", 12),
+    "scroll down a page": ("down", 12),
+    "scroll up a page": ("up", 12),
     "page up": ("up", 12),
     "page down": ("down", 12),
 }
+_SCROLL_MORE_PHRASES = frozenset({
+    "a little more",
+    "a bit more",
+    "another page",
+    "another page please",
+    "one more page",
+})
+_SEQ_KEY_ALIASES: dict[str, str] = {
+    "left": "left",
+    "right": "right",
+    "up": "up",
+    "down": "down",
+    "enter": "return",
+    "return": "return",
+    "tab": "tab",
+    "escape": "escape",
+    "esc": "escape",
+    "space": "space",
+    "backspace": "backspace",
+}
+_SEQ_CONNECTORS = frozenset({"and", "then", "please", "go", "press", "arrow", "key", "keys"})
+_SEQ_REPEATS: dict[str, int] = {"twice": 2, "2x": 2, "2": 2, "3x": 3, "3": 3}
+
+
+def parse_key_sequence(query: str) -> list[str] | None:
+    """Parse 2–12 spoken navigation keys (e.g. 'left, down, left, up, and then right')."""
+    raw = str(query or "").strip().lower()
+    if not raw or len(raw) > 120:
+        return None
+    cleaned = re.sub(r"[,;.!?]+", " ", raw)
+    cleaned = re.sub(r"\bthree\s+times\b", "3x", cleaned)
+    cleaned = re.sub(r"\btwo\s+times\b", "2x", cleaned)
+    tokens = cleaned.split()
+    if not tokens:
+        return None
+    keys: list[str] = []
+    for tok in tokens:
+        if tok in _SEQ_CONNECTORS:
+            continue
+        if tok in _SEQ_REPEATS:
+            if not keys:
+                return None
+            count = _SEQ_REPEATS[tok]
+            keys.extend([keys[-1]] * (count - 1))
+            if len(keys) > 12:
+                return None
+            continue
+        mapped = _SEQ_KEY_ALIASES.get(tok)
+        if mapped is None:
+            return None
+        keys.append(mapped)
+        if len(keys) > 12:
+            return None
+    return keys if len(keys) >= 2 else None
 _INSTANT_SCROLL_NUM_RE = re.compile(
     r"^(?:please\s+)?scroll\s+(?P<dir>up|down)\s+(?P<amt>\d{1,3})[.!?]*$",
     re.I,
@@ -461,7 +519,12 @@ def match_fast_app_launch(
 def match_instant_command(query: str) -> dict | None:
     """Match DeskDive-style zero-LLM instant desktop/browser commands."""
     raw = " ".join(str(query or "").strip().split())
-    if not raw or len(raw) > 100:
+    if not raw or len(raw) > 120:
+        return None
+    seq_keys = parse_key_sequence(raw)
+    if seq_keys is not None:
+        return {"kind": "key_sequence", "keys": seq_keys}
+    if len(raw) > 100:
         return None
     low = raw.lower()
     if any(sep in low for sep in (" and ", " then ", ";", ",")):
@@ -499,8 +562,8 @@ def match_instant_command(query: str) -> dict | None:
     if fm:
         key = fm.group("folder").lower()
         return {"kind": "open_folder", "folder": key}
-    if phrase in ("a little more", "a bit more"):
-        return {"kind": "scroll_more"}
+    if phrase in _SCROLL_MORE_PHRASES:
+        return {"kind": "scroll_more", "amount": 12} if "page" in phrase else {"kind": "scroll_more"}
     return None
 
 
@@ -3811,9 +3874,42 @@ class NocaManager:
             return self._execute_instant_command(
                 task_id,
                 text,
-                {"kind": "scroll", "direction": last[0], "amount": 2},
+                {"kind": "scroll", "direction": last[0], "amount": int(cmd.get("amount") or 2)},
                 record_undo=record_undo,
             )
+        if kind == "key_sequence":
+            keys = [str(k) for k in (cmd.get("keys") or []) if str(k).strip()]
+            if not keys or not (self.token_path.is_file() and self.ca_path.is_file()):
+                return None
+            try:
+                win_env = self._computer_request("GET", "/accessibility/windows?limit=15", timeout=3.0)
+                roots = ((win_env.get("data") or {}).get("roots")) or []
+                chosen = next(
+                    (r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and (r.get("focused") or r.get("active"))),
+                    None,
+                )
+                if chosen is None:
+                    return None
+                root_id = str(chosen.get("root_id") or "")
+                if not root_id:
+                    return None
+                shot = self._computer_request("GET", f"/screenshot/?root_id={root_id}", timeout=5.0)
+                state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
+                if not state_id:
+                    return None
+                actions = [{"action": "key_press", "target": {"focused": True}, "key": k} for k in keys]
+                res = self._computer_request(
+                    "POST",
+                    "/actions",
+                    payload={"state_id": state_id, "actions": actions, "deadline_ms": 10000},
+                    timeout=12.0,
+                )
+                results = (res.get("data") or {}).get("results") or []
+                if res.get("ok") and results and all(r.get("dispatched") for r in results):
+                    return f"Pressed {', '.join(keys)}."
+            except Exception:
+                return None
+            return None
         if kind == "undo_last":
             return self._execute_undo()
         if kind == "open_folder":

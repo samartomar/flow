@@ -195,6 +195,28 @@ def recommended_hang_blocks(
     return base_blocks
 
 
+def is_fast_instant_utterance(text: str) -> bool:
+    """True ONLY for complete, non-compoundable zero-LLM instant commands.
+
+    Allows dual-speed speculative voice commit (~260ms) for terminal commands like
+    "scroll down", "new tab", "click 3", or "left, down, right", while explicitly
+    returning False for "open <App>" / "go to <url>" so multi-clause requests like
+    "Open Chrome, let's go to JB Hi-Fi" are never cut off early.
+    """
+    raw = " ".join(str(text or "").strip().split())
+    if not raw or len(raw) > 100:
+        return False
+    from . import noca, noca_numbers
+
+    low = raw.lower().rstrip(".!?")
+    if noca_numbers.parse_number_command(low, active=True) is not None:
+        return True
+    cmd = noca.match_instant_command(raw)
+    if cmd is None:
+        return False
+    return cmd.get("kind") in {"scroll", "scroll_more", "hotkey", "volume", "key_sequence", "undo_last"}
+
+
 def match_prelaunch_app(
     partial_text: str,
     *,
