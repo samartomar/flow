@@ -345,6 +345,15 @@ class FlowMcpServer:
                     "executed": False,
                     "reason": blocked_reason,
                 }
+            elif self.ceiling_mode == "review":
+                resp = {
+                    "ok": False,
+                    "blocked": True,
+                    "dry_run": True,
+                    "executed": False,
+                    "actions": actions,
+                    "reason": "review mode requires human approval — use flow_run_task(mode='review') or set ceiling to 'act'",
+                }
             else:
                 with self._lock:
                     self._owns_active_task = True
@@ -491,6 +500,9 @@ class FlowMcpServer:
 
         if method == "notifications/initialized":
             return None
+        if method == "notifications/cancelled":
+            self.cancel_active()
+            return None
         if req_id is None and method.startswith("notifications/"):
             return None
 
@@ -635,12 +647,14 @@ class LocalNocaBackend:
 
     def run_task(self, goal: str, *, mode: str = "review", wait: bool = True) -> dict[str, Any]:
         del wait
-        if hasattr(self.mgr, "configure"):
-            try:
+        try:
+            snap = self.mgr.start_task(goal, execution_mode=mode)
+        except TypeError as exc:
+            if "execution_mode" not in str(exc):
+                raise
+            if hasattr(self.mgr, "configure"):
                 self.mgr.configure(execution_mode=mode)
-            except Exception:
-                pass
-        snap = self.mgr.start_task(goal)
+            snap = self.mgr.start_task(goal)
         task = (snap.get("task") or {}) if isinstance(snap, dict) else {}
         return {"task_id": str(task.get("task_id") or ""), "status": str(task.get("status") or "")}
 

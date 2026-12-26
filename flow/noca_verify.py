@@ -8,8 +8,12 @@ Grayscale, RGB, Grayscale+Alpha, and RGBA with filter types 0-4).
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+from pathlib import Path
 import re
 import struct
+import subprocess
+import sys
+import tempfile
 import zlib
 
 import numpy as np
@@ -20,6 +24,7 @@ except Exception:  # pragma: no cover - optional dependency
     _PILImage = None
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_JPEG_SIGNATURE = b"\xff\xd8\xff"
 _GENERIC_LABELS = frozenset({"", "button", "link", "item", "target", "this", "that", "it", "click"})
 _DEICTIC_CMD_RE = re.compile(
     r"^\s*(?:please\s+|can you\s+|could you\s+)?"
@@ -148,12 +153,36 @@ def _decode_png_stdlib(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
     return np.ascontiguousarray(rgb, dtype=np.uint8), int(width), int(height)
 
 
-def decode_png_rgb(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
-    """Decode PNG bytes into `(rgb_uint8_hwc, width, height)`, or `None` on invalid input."""
-    if not isinstance(raw_png, (bytes, bytearray, memoryview)):
+def _decode_jpeg_sips(data: bytes) -> tuple[np.ndarray, int, int] | None:
+    """Decode JPEG bytes on macOS via `/usr/bin/sips` -> temp PNG -> stdlib PNG decoder."""
+    if sys.platform != "darwin":
         return None
-    data = bytes(raw_png)
-    if not data.startswith(_PNG_SIGNATURE):
+    try:
+        with tempfile.TemporaryDirectory(prefix="flow-noca-jpg-") as tmpdir:
+            src = Path(tmpdir) / "in.jpg"
+            dst = Path(tmpdir) / "out.png"
+            src.write_bytes(data)
+            proc = subprocess.run(
+                ["/usr/bin/sips", "-s", "format", "png", str(src), "--out", str(dst)],
+                capture_output=True,
+                timeout=4.0,
+                check=False,
+            )
+            if proc.returncode != 0 or not dst.is_file():
+                return None
+            return _decode_png_stdlib(dst.read_bytes())
+    except Exception:
+        return None
+
+
+def decode_image_rgb(raw_bytes: bytes) -> tuple[np.ndarray, int, int] | None:
+    """Decode PNG or JPEG bytes into `(rgb_uint8_hwc, width, height)`, or `None` on invalid input."""
+    if not isinstance(raw_bytes, (bytes, bytearray, memoryview)):
+        return None
+    data = bytes(raw_bytes)
+    is_png = data.startswith(_PNG_SIGNATURE)
+    is_jpeg = data.startswith(_JPEG_SIGNATURE)
+    if not (is_png or is_jpeg):
         return None
     if _PILImage is not None:
         try:
@@ -166,10 +195,22 @@ def decode_png_rgb(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
                 return np.ascontiguousarray(arr), int(w), int(h)
         except Exception:
             pass
-    try:
-        return _decode_png_stdlib(data)
-    except Exception:
+    if is_png:
+        try:
+            return _decode_png_stdlib(data)
+        except Exception:
+            return None
+    return _decode_jpeg_sips(data)
+
+
+def decode_png_rgb(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
+    """Decode PNG bytes into `(rgb_uint8_hwc, width, height)`, or `None` on invalid input."""
+    if not isinstance(raw_png, (bytes, bytearray, memoryview)):
         return None
+    data = bytes(raw_png)
+    if not data.startswith(_PNG_SIGNATURE):
+        return None
+    return decode_image_rgb(data)
 
 
 def compute_luma_grid(rgb: np.ndarray, *, gw: int = 64, gh: int = 36) -> np.ndarray:

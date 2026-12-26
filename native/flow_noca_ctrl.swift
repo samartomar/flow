@@ -285,10 +285,13 @@ private func listOnScreenWindows() -> (roots: [[String: Any]], frontWindow: [Str
 }
 
 private func frontmostAppPid() -> pid_t {
+    if let wsPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, wsPid > 0 {
+        return wsPid
+    }
     if let front = listOnScreenWindows().frontWindow, let pid = intVal(front["pid"]), pid > 0 {
         return pid_t(pid)
     }
-    return NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+    return 0
 }
 
 // MARK: - Accessibility Helpers
@@ -981,6 +984,16 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 }
             }
             if let p = primary, let mapped = keyCodeForName(p) {
+                let isPaste = flags.contains(.maskCommand) && p.lowercased() == "v"
+                if isPaste && isFocusedFieldSecure() {
+                    var out: [String: Any] = [
+                        "ok": false,
+                        "blocked_secure_field": true,
+                        "error": "Blocked pasting into secure field",
+                    ]
+                    if let reqId = reqId { out["id"] = reqId }
+                    return out
+                }
                 for m in mods {
                     if let d = CGEvent(keyboardEventSource: nil, virtualKey: m.code, keyDown: true) {
                         d.flags = flags

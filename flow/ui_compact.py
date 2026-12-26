@@ -2875,10 +2875,10 @@ class CompactPill(tk.Tk):
                         decision = noca_mod.parse_voice_decision(text)
                         if decision == "approve":
                             self._noca_approval_retries = 0
-                            mgr.approve(req_id, approve_all=False)
+                            mgr.approve(req_id, approve_all=False, from_voice=True)
                         elif decision == "approve_all":
                             self._noca_approval_retries = 0
-                            mgr.approve(req_id, approve_all=True)
+                            mgr.approve(req_id, approve_all=True, from_voice=True)
                         elif decision == "deny":
                             self._noca_approval_retries = 0
                             mgr.deny(req_id)
@@ -5184,6 +5184,9 @@ class CompactPill(tk.Tk):
             def on_deny() -> None:
                 self._schedule_ui(self._handle_noca_overlay_deny)
 
+            def on_annotation_clicked(ann_id: str) -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_annotation_clicked(ann_id))
+
             def on_event(ev: dict) -> None:
                 ev_kind = ev.get("event")
                 if ev_kind in ("takeover", "paused"):
@@ -5206,6 +5209,7 @@ class CompactPill(tk.Tk):
                 on_approve=on_approve,
                 on_approve_all=on_approve_all,
                 on_deny=on_deny,
+                on_annotation_clicked=on_annotation_clicked,
                 on_event=on_event,
             )
             self._noca_overlay = overlay
@@ -5215,6 +5219,8 @@ class CompactPill(tk.Tk):
                 mgr.set_overlay_callback(overlay.emit_action)
             if callable(getattr(mgr, "set_hud_duck_callback", None)):
                 mgr.set_hud_duck_callback(overlay.duck)
+            if callable(getattr(mgr, "set_hud_pid_callback", None)):
+                mgr.set_hud_pid_callback(lambda: overlay.pid)
             self._noca_overlay_bound_mgr = mgr
         return overlay
 
@@ -5427,11 +5433,25 @@ class CompactPill(tk.Tk):
         self._stop_noca_continuous()
         mgr = self._noca_manager()
         if mgr is not None:
+            if callable(getattr(mgr, "on_takeover", None)):
+                try:
+                    mgr.on_takeover(in_target_app=(reason != "escape"))
+                except Exception:
+                    pass
             mgr.stop_task()
         self._hide_noca_overlay()
         label = "Took over (Esc) — NOCA stopped" if reason == "escape" else "Took over — NOCA stopped"
         self._say(label)
         self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_annotation_clicked(self, ann_id: str) -> None:
+        self._log_noca("hud_annotation_clicked", annotation_id=ann_id)
+        mgr = self._noca_manager()
+        if mgr is not None and callable(getattr(mgr, "handle_annotation_clicked", None)):
+            try:
+                mgr.handle_annotation_clicked(ann_id)
+            except Exception:
+                pass
 
     def _handle_noca_overlay_submit(self, text: str) -> None:
         clean = str(text or "").strip()

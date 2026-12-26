@@ -2648,12 +2648,14 @@ class NocaManager:
         self._env_context_cache: str | None = None
         self._on_hud_duck = None
         self._hud_pid_fn = None
+        self._execution_mode_override: str | None = None
         self._native_ctrl_injected = native_ctrl is not None
         if native_ctrl is not None:
             self._native_ctrl: noca_native.NativeMacController | None = native_ctrl
         elif sys.platform == "darwin":
             self._native_ctrl = noca_native.NativeMacController(
-                hud_pid_fn=lambda: self._hud_pid_fn() if callable(self._hud_pid_fn) else None
+                hud_pid_fn=lambda: self._hud_pid_fn() if callable(self._hud_pid_fn) else None,
+                mask_password_fn=lambda: self.privacy_shield,
             )
         else:
             self._native_ctrl = None
@@ -2778,6 +2780,8 @@ class NocaManager:
 
     @property
     def execution_mode(self) -> str:
+        if self._execution_mode_override in EXECUTION_MODES:
+            return self._execution_mode_override
         raw = str(getattr(self.profile, "noca_execution_mode", "act") or "act").strip().lower()
         return raw if raw in EXECUTION_MODES else "act"
 
@@ -2862,6 +2866,11 @@ class NocaManager:
         endpoint: str | None = None,
         model: str | None = None,
     ) -> dict:
+        if execution_mode is not None:
+            emode = str(execution_mode).strip().lower()
+            if emode not in EXECUTION_MODES:
+                raise ValueError(f"execution_mode must be one of {EXECUTION_MODES}")
+            self._execution_mode_override = emode
         if self.profile is not None:
             if enabled is not None:
                 self.profile.noca_enabled = bool(enabled)
@@ -2875,10 +2884,7 @@ class NocaManager:
                 self.profile.noca_auto_approve = bool(auto_approve)
                 self.profile.noca_approval_mode = "auto" if auto_approve else "always"
             if execution_mode is not None:
-                emode = str(execution_mode).strip().lower()
-                if emode not in EXECUTION_MODES:
-                    raise ValueError(f"execution_mode must be one of {EXECUTION_MODES}")
-                self.profile.noca_execution_mode = emode
+                self.profile.noca_execution_mode = self._execution_mode_override
             if talkback is not None:
                 self.profile.noca_talkback = bool(talkback)
             if continuous is not None:
@@ -4884,10 +4890,17 @@ class NocaManager:
         *,
         auto_approve: bool | None = None,
         include_context: bool = False,
+        execution_mode: str | None = None,
     ) -> dict:
         text = (query or "").strip()
         if not text:
             raise ValueError("Say or type a task first.")
+        norm_exec_mode: str | None = None
+        if execution_mode is not None:
+            cand = str(execution_mode).strip().lower()
+            if cand not in EXECUTION_MODES:
+                raise ValueError(f"execution_mode must be one of {EXECUTION_MODES}")
+            norm_exec_mode = cand
         with self._lock:
             if self._task and self._task.get("status") in ACTIVE_STATES:
                 raise RuntimeError("A computer task is already running.")
@@ -5194,7 +5207,10 @@ class NocaManager:
                         )
                         return
                 # Fast in-process direct vision loop (Opensky-style): 1 screenshot -> up to 8 batched actions.
-                effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
+                if norm_exec_mode is not None:
+                    effective_exec_mode = norm_exec_mode
+                else:
+                    effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
                 if direct_eligible:
                     direct_res = self._run_direct_vision_task(
                         task_id,
@@ -5516,10 +5532,11 @@ class NocaManager:
                 shot_env = _tracked_computer_request("GET", route, timeout=2.5)
                 state = ((shot_env.get("data") or {}).get("state")) or {}
                 geom = state.get("geometry") if isinstance(state.get("geometry"), dict) else None
+                front_win = state.get("front_window") if isinstance(state.get("front_window"), dict) else None
                 img_b64 = str((state.get("image") or {}).get("base64") or "")
                 if not img_b64:
-                    return b"", geom, None
-                return base64.b64decode(img_b64), geom, None
+                    return b"", geom, front_win
+                return base64.b64decode(img_b64), geom, front_win
             except Exception:
                 return b"", None, None
 
@@ -5568,7 +5585,7 @@ class NocaManager:
         def _zoom_refine(label: str, raw_png: bytes, w: int, h: int, ax: float, ay: float):
             if not raw_png:
                 return None
-            decoded = noca_verify.decode_png_rgb(raw_png)
+            decoded = noca_verify.decode_image_rgb(raw_png)
             if decoded is None:
                 return None
             rgb_arr, iw, ih = decoded
@@ -5627,6 +5644,14 @@ class NocaManager:
                     self._last_guide_annotation = list(items)
             self._emit_overlay_cue(cue)
 
+        hud_pid_excluded = False
+        if native_ctrl is not None and callable(self._hud_pid_fn):
+            try:
+                pid_val = self._hud_pid_fn()
+                hud_pid_excluded = isinstance(pid_val, int) and pid_val > 0
+            except Exception:
+                hud_pid_excluded = False
+
         runner = noca_direct.DirectVisionRunner(
             computer_fn=_tracked_computer_request,
             llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0),
@@ -5646,7 +5671,7 @@ class NocaManager:
             ax_press_fn=_ax_press,
             fresh_capture_fn=_fresh_capture,
             on_ledger_span=_on_ledger_span,
-            native_capture_excludes_hud=native_ctrl is not None,
+            native_capture_excludes_hud=bool(native_ctrl is not None and hud_pid_excluded),
         )
         with self._lock:
             self._direct_runner = runner

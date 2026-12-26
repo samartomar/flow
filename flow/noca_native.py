@@ -151,12 +151,14 @@ class NativeMacController:
         binary: Path | None = None,
         hud_pid_fn: Callable[[], int | None] | None = None,
         mask_password_fields: bool = False,
+        mask_password_fn: Callable[[], bool] | None = None,
         command: Sequence[str] | None = None,
     ) -> None:
         self._binary_override = binary
         self._command_override = list(command) if command is not None else None
         self._hud_pid_fn = hud_pid_fn
         self._mask_password_fields = bool(mask_password_fields)
+        self._mask_password_fn = mask_password_fn
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -181,6 +183,14 @@ class NativeMacController:
             return False
         binary = self._binary_override if self._binary_override is not None else ensure_ctrl_binary()
         return binary is not None and Path(binary).is_file()
+
+    def _should_mask_password_fields(self) -> bool:
+        if callable(self._mask_password_fn):
+            try:
+                return bool(self._mask_password_fn())
+            except Exception:
+                return True
+        return self._mask_password_fields
 
     def _exclude_pids(self) -> list[int]:
         pids = [os.getpid()]
@@ -355,9 +365,9 @@ class NativeMacController:
                 "cmd": "capture",
                 "exclude_pids": self._exclude_pids(),
                 "max_edge": int(body.get("max_edge") or 1280),
-                "format": str(body.get("format") or "jpeg"),
+                "format": str(params.get("format") or body.get("format") or "jpeg"),
                 "quality": float(body.get("quality") or 0.78),
-                "mask_password_fields": bool(body.get("mask_password_fields", self._mask_password_fields)),
+                "mask_password_fields": bool(body.get("mask_password_fields", self._should_mask_password_fields())),
             }
             if params.get("root_id"):
                 cmd["root_id"] = params["root_id"]

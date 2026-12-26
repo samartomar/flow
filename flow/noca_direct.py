@@ -947,11 +947,12 @@ def _build_guide_annotations(
                     "step_num": idx,
                 })
             else:
+                cx, cy = map_norm_to_desktop(500.0, 500.0, geometry)
                 items.append({
                     "id": f"guide-{idx}",
                     "kind": "callout",
-                    "x": 500.0,
-                    "y": 500.0,
+                    "x": cx,
+                    "y": cy,
                     "rect": None,
                     "label": label or f"Click {act.get('ref')}",
                     "step_num": idx,
@@ -973,18 +974,21 @@ def _build_guide_annotations(
             items.append({
                 "id": f"guide-{idx}",
                 "kind": "arrow",
-                "x": ex,
-                "y": ey,
+                "x": sx,
+                "y": sy,
+                "x2": ex,
+                "y2": ey,
                 "rect": [min(sx, ex), min(sy, ey), max(12.0, abs(ex - sx)), max(12.0, abs(ey - sy))],
                 "label": label or "Drag here",
                 "step_num": idx,
             })
         elif name == "type_text":
+            cx, cy = map_norm_to_desktop(500.0, 500.0, geometry)
             items.append({
                 "id": f"guide-{idx}",
                 "kind": "callout",
-                "x": 500.0,
-                "y": 500.0,
+                "x": cx,
+                "y": cy,
                 "rect": None,
                 "label": label or "Type text",
                 "step_num": idx,
@@ -1209,6 +1213,7 @@ class DirectVisionRunner:
         used_rounds = 0
         last_batch_sig = ""
         repeat_count = 0
+        last_verdict = ""
         self._no_change_guard.reset()
 
         for round_idx in range(self._max_rounds):
@@ -1454,7 +1459,7 @@ class DirectVisionRunner:
                 return {"status": "succeeded", "conclusion": guide_reply, "used_requests": used_rounds, "guide": True}
 
             batch_sig = json.dumps(actions, sort_keys=True, separators=(",", ":"))
-            if self._fresh_capture_fn is None:
+            if self._fresh_capture_fn is None or last_verdict == "uncertain":
                 if batch_sig == last_batch_sig:
                     repeat_count += 1
                 else:
@@ -1465,6 +1470,9 @@ class DirectVisionRunner:
                     self._emit_span(_span("repeat_guard"))
                     self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
                     return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
+            else:
+                last_batch_sig = batch_sig
+                repeat_count = 1
 
             front_win_info = before_win if isinstance(before_win, dict) else (state.get("front_window") if isinstance(state.get("front_window"), dict) else {})
             front_app_name = str(front_win_info.get("app_name") or "")
@@ -1533,7 +1541,7 @@ class DirectVisionRunner:
                 nonlocal before_rgb_cache, before_rgb_loaded, img_w, img_h
                 if not before_rgb_loaded:
                     before_rgb_loaded = True
-                    decoded = noca_verify.decode_png_rgb(_get_raw_png())
+                    decoded = noca_verify.decode_image_rgb(_get_raw_png())
                     if decoded is not None:
                         before_rgb_cache, dw, dh = decoded
                         if img_w <= 0:
@@ -1573,7 +1581,7 @@ class DirectVisionRunner:
                     stale = True
                 elif fresh_png:
                     b_rgb = _get_before_rgb()
-                    f_dec = noca_verify.decode_png_rgb(fresh_png)
+                    f_dec = noca_verify.decode_image_rgb(fresh_png)
                     if b_rgb is not None and f_dec is not None:
                         f_rgb, fw, fh = f_dec
                         if primary_norm_pt is not None:
@@ -1602,7 +1610,7 @@ class DirectVisionRunner:
                             poll_png, _pg, _pw = self._fresh_capture_fn()
                         except Exception:
                             break
-                        p_dec = noca_verify.decode_png_rgb(poll_png) if poll_png else None
+                        p_dec = noca_verify.decode_image_rgb(poll_png) if poll_png else None
                         if p_dec is None:
                             break
                         p_grid = noca_verify.compute_luma_grid(p_dec[0])
@@ -1815,7 +1823,7 @@ class DirectVisionRunner:
                     except Exception:
                         break
                     after_png, after_geom, after_win = poll_png, poll_geom, poll_win
-                    p_dec = noca_verify.decode_png_rgb(poll_png) if poll_png else None
+                    p_dec = noca_verify.decode_image_rgb(poll_png) if poll_png else None
                     if p_dec is None:
                         break
                     after_rgb = p_dec[0]
@@ -1877,6 +1885,7 @@ class DirectVisionRunner:
                     ledger.append("WARNING: no visible change detected — do not repeat blindly")
 
                 self._emit_span(_span(verdict))
+                last_verdict = verdict
                 hit_guard = self._no_change_guard.record(batch_sig, primary_desktop_pt, verdict)
                 if hit_guard:
                     stop_reply = "Stopped repeating an action with no visible screen change — tell me how you'd like to continue."
