@@ -40,7 +40,7 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_fast, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
 
 _NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
@@ -975,15 +975,30 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
         len(heard_words) == 1
         and heard_words[0] not in _SINGLE_WORD_COMMANDS
         and len(spoken_words) >= 2
-        and heard_stems[0] == spoken_stems[0]
-        and elapsed_since_tts <= 4.0
     ):
-        return True
+        if heard_stems[0] in set(spoken_stems) and elapsed_since_tts <= 5.0:
+            return True
+        if elapsed_since_tts <= 5.0 and any(
+            len(sw) >= 3 and difflib.SequenceMatcher(None, norm_heard, sw).ratio() >= 0.72
+            for sw in spoken_words
+        ):
+            return True
+        return False
     if len(heard_words) >= 3 and norm_heard in norm_spoken:
         return True
-    if len(heard_words) > len(spoken_words) + 2:
+    if len(heard_words) > len(spoken_words) + 3:
         return False
     spoken_stem_set = set(spoken_stems)
+    if len(heard_words) >= 3:
+        fuzzy_hits = 0
+        for hw, hs in zip(heard_words, heard_stems):
+            if hs in spoken_stem_set or any(
+                difflib.SequenceMatcher(None, hw, sw).ratio() >= 0.78
+                for sw in spoken_words
+            ):
+                fuzzy_hits += 1
+        if fuzzy_hits / len(heard_words) >= 0.55:
+            return True
     overlap = sum(1 for w in heard_stems if w in spoken_stem_set) / len(heard_stems)
     if len(heard_words) >= 2 and overlap >= 0.7:
         return True
@@ -3899,7 +3914,14 @@ class NocaManager:
                 out_parts.append(str(blk.get("text") or ""))
         return "".join(out_parts)
 
-    def _llm_chat_once(self, model: dict, messages: list[dict], *, timeout: float = 30.0) -> str:
+    def _llm_chat_once(
+        self,
+        model: dict,
+        messages: list[dict],
+        *,
+        timeout: float = 30.0,
+        disable_thinking: bool = False,
+    ) -> str:
         base_url = str(model.get("base_url") or "")
         if base_url == noca_codex.CODEX_ENDPOINT:
             return self._ensure_codex_session().chat(
@@ -3924,12 +3946,12 @@ class NocaManager:
             "model": model["id"],
             "messages": messages,
             "temperature": 0.0,
-            "max_tokens": 1536 if remote else (2048 if effort else 768),
+            "max_tokens": 1536 if remote else (2048 if (effort and not disable_thinking) else 768),
         }
         if is_openrouter:
-            body["reasoning"] = {"effort": effort or "minimal"}
+            body["reasoning"] = {"effort": "none" if disable_thinking else (effort or "minimal")}
         elif effort and not is_gemini:
-            body["reasoning_effort"] = effort
+            body["reasoning_effort"] = "none" if disable_thinking else effort
         token = self.get_api_key(base_url) if remote else "local"
         headers = {"Content-Type": "application/json"}
         if token:
@@ -3947,7 +3969,19 @@ class NocaManager:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
 
-        parsed = _post(body)
+        try:
+            parsed = _post(body)
+        except urllib.error.HTTPError as exc:
+            if disable_thinking and effort and not is_gemini and exc.code == 400:
+                fb_body = dict(body)
+                if is_openrouter:
+                    fb_body["reasoning"] = {"effort": effort}
+                else:
+                    fb_body["reasoning_effort"] = effort
+                    fb_body["max_tokens"] = 1536 if remote else 2048
+                parsed = _post(fb_body)
+            else:
+                raise
         choices = parsed.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             return ""
@@ -5171,7 +5205,41 @@ class NocaManager:
                                 return
                     except Exception:
                         pass
-                if effective_auto:
+                if norm_exec_mode is not None:
+                    effective_exec_mode = norm_exec_mode
+                else:
+                    effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
+                if (
+                    sys.platform == "darwin"
+                    and effective_auto
+                    and effective_exec_mode == "act"
+                ):
+                    fast_cmd = noca_fast.match_fast_compound_command(active_text)
+                    if fast_cmd is not None:
+                        fast_res = self._execute_fast_compound(
+                            task_id,
+                            fast_cmd,
+                            use_native=use_native,
+                            services=services,
+                        )
+                        if self._stop_event.is_set():
+                            return
+                        if fast_res is not None:
+                            f_conc, f_label = fast_res
+                            self._finish_fast_task(
+                                task_id,
+                                active_text,
+                                f_conc,
+                                model_label=f_label,
+                                used_requests=0,
+                                log_kind="task_instant_fast",
+                                fast_kind=fast_cmd.get("kind"),
+                            )
+                            return
+                _browser_hint = browser_bridge.asks_about_page(active_text) or bool(
+                    re.search(r"\b(?:chrome|safari|arc|brave|edge|tab|current page|website|browser)\b", active_text, re.I)
+                )
+                if effective_auto and _browser_hint:
                     dom_conclusion = self._try_live_browser_task(
                         task_id,
                         active_text,
@@ -5191,6 +5259,7 @@ class NocaManager:
                             log_kind="task_live_dom",
                         )
                         return
+                if effective_auto and not direct_eligible:
                     fast_conclusion = self._try_fast_ax_task(
                         task_id,
                         text,
@@ -5210,7 +5279,7 @@ class NocaManager:
                             log_kind="task_fast_ax",
                         )
                         return
-                elif sys.platform == "darwin" and services.get("computer_ready") and browser_bridge.asks_about_page(active_text):
+                elif not effective_auto and sys.platform == "darwin" and services.get("computer_ready") and browser_bridge.asks_about_page(active_text):
                     ro_conclusion = self._try_readonly_browser_query(task_id, active_text, model, services)
                     if ro_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
                         return
@@ -5225,10 +5294,6 @@ class NocaManager:
                         )
                         return
                 # Fast in-process direct vision loop (Opensky-style): 1 screenshot -> up to 8 batched actions.
-                if norm_exec_mode is not None:
-                    effective_exec_mode = norm_exec_mode
-                else:
-                    effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
                 if direct_eligible:
                     direct_res = self._run_direct_vision_task(
                         task_id,
@@ -5381,6 +5446,132 @@ class NocaManager:
             return str(reply or "").strip() or None
         except Exception:
             return None
+
+    def _execute_fast_compound(
+        self,
+        task_id: str,
+        cmd: dict,
+        *,
+        use_native: bool = False,
+        services: dict | None = None,
+    ) -> tuple[str, str] | None:
+        """Execute a zero-LLM compound human command. Returns `(conclusion, label)` or `None`."""
+        t0 = time.monotonic()
+        kind = str(cmd.get("kind") or "")
+        if kind == "open_url":
+            url = str(cmd.get("url") or "")
+            browser = str(cmd.get("browser") or "Google Chrome")
+            if self.privacy_shield and privacy_shield.check_target(
+                app=browser, title=url, enabled=True, extra_apps=self.privacy_shield_apps
+            ).blocked:
+                return None
+            proc = subprocess.run(["/usr/bin/open", "-a", browser, url], capture_output=True, timeout=8, check=False)
+            if proc.returncode != 0:
+                return None
+            elapsed = (time.monotonic() - t0) * 1000.0
+            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
+            q = str(cmd.get("query") or "").strip()
+            msg = f"Searching {browser} for {q}." if q else f"Opened {url} in {browser}."
+            return msg, "Instant"
+
+        if kind in ("app_type", "app_hotkey"):
+            app = str(cmd.get("app") or "")
+            if not app:
+                return None
+            if self.privacy_shield and privacy_shield.check_target(
+                app=app, title="", enabled=True, extra_apps=self.privacy_shield_apps
+            ).blocked:
+                return None
+            dispatch = None
+            if use_native and self._native_ctrl is not None and self._native_ctrl.available():
+                dispatch = self._native_ctrl.request
+            elif isinstance(services, dict) and services.get("computer_ready"):
+                dispatch = self._computer_request
+            if dispatch is None:
+                return None
+            subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, timeout=6, check=False)
+            deadline = time.monotonic() + 0.40
+            while time.monotonic() < deadline:
+                try:
+                    w_env = dispatch("GET", "/accessibility/windows?limit=3", timeout=0.4)
+                    roots = ((w_env.get("data") or {}).get("roots")) or []
+                    front = next((r for r in roots if isinstance(r, dict) and (r.get("focused") or r.get("active"))), None)
+                    if isinstance(front, dict) and app.lower() in str(front.get("app_name") or "").lower():
+                        break
+                except Exception:
+                    break
+                time.sleep(0.05)
+            state_id = "native"
+            if not (use_native and self._native_ctrl is not None):
+                shot = dispatch("GET", "/screenshot/", timeout=3.0)
+                state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
+                if not state_id:
+                    return None
+            if kind == "app_type":
+                txt = str(cmd.get("text") or "")
+                if not txt:
+                    return None
+                act = {"action": "type_text", "target": {"focused": True}, "text": txt}
+                res = dispatch("POST", "/actions", payload={"state_id": state_id, "actions": [act], "deadline_ms": 5000}, timeout=6.0)
+                if not isinstance(res, dict) or not res.get("ok"):
+                    if isinstance(res, dict) and res.get("blocked_secure_field"):
+                        return "Blocked typing into a password/secure field.", "Privacy Shield"
+                    return None
+                elapsed = (time.monotonic() - t0) * 1000.0
+                self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
+                return f"Opened {app} and entered {txt if app.lower() == 'calculator' else 'your text'}.", "Instant"
+            keys = list(cmd.get("keys") or [])
+            if not keys:
+                return None
+            act = {"action": "hotkey", "target": {"focused": True}, "keys": keys}
+            res = dispatch("POST", "/actions", payload={"state_id": state_id, "actions": [act], "deadline_ms": 5000}, timeout=6.0)
+            if not isinstance(res, dict) or not res.get("ok"):
+                return None
+            elapsed = (time.monotonic() - t0) * 1000.0
+            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
+            return f"Pressed {'+'.join(keys)} in {app}.", "Instant"
+
+        if kind == "exact_ax_click":
+            target = str(cmd.get("target") or "").strip()
+            if not target or not (use_native and self._native_ctrl is not None and self._native_ctrl.available()):
+                return None
+            if noca_direct.classify_action_risk([{"action": "click", "label": target}]).get("sensitive"):
+                return None
+            t_ax = time.monotonic()
+            win_env = self._native_ctrl.request("GET", "/accessibility/windows?limit=5", timeout=0.35)
+            roots = ((win_env.get("data") or {}).get("roots")) or []
+            front = next((r for r in roots if isinstance(r, dict) and (r.get("focused") or r.get("active"))), None)
+            if not isinstance(front, dict) or not front.get("root_id"):
+                return None
+            if self.privacy_shield and privacy_shield.check_target(
+                app=str(front.get("app_name") or ""),
+                title=str(front.get("title") or ""),
+                enabled=True,
+                extra_apps=self.privacy_shield_apps,
+            ).blocked:
+                return None
+            snap_env = self._native_ctrl.request(
+                "POST",
+                "/accessibility/snapshot",
+                payload={"scope": {"type": "root", "root_id": str(front["root_id"])}, "view": "actionable", "retain": True, "max_nodes": 120},
+                timeout=0.35,
+            )
+            outline = (((snap_env.get("data") or {}).get("state") or {}).get("outline")) or []
+            match = noca_numbers.match_ax_control_by_name(outline, target)
+            if not isinstance(match, dict) or not match.get("ref"):
+                return None
+            ref = str(match["ref"])
+            label = str(match.get("label") or target)
+            if noca_direct.classify_action_risk([{"action": "click", "label": label}], front_app=str(front.get("app_name") or "")).get("sensitive"):
+                return None
+            ax_ms = (time.monotonic() - t_ax) * 1000.0
+            if not self._native_ctrl.ax_press(ref):
+                return None
+            total_ms = (time.monotonic() - t0) * 1000.0
+            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": round(ax_ms, 2), "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(max(0.0, total_ms - ax_ms), 2), "settle_ms": 0.0, "verdict": "confirmed"})
+            return f"Clicked {label}.", "Instant · AX"
+
+        return None
 
     def _run_direct_vision_task(
         self,
@@ -5684,9 +5875,27 @@ class NocaManager:
             except Exception:
                 hud_pid_excluded = False
 
+        def _luma_poll():
+            if native_ctrl is None:
+                return None
+            route = f"/screenshot/?luma_only=1&root_id={locked_root}" if locked_root else "/screenshot/?luma_only=1"
+            try:
+                shot_env = native_ctrl.request("GET", route, timeout=1.5)
+                state = ((shot_env.get("data") or {}).get("state")) or {}
+                luma = state.get("luma")
+                if not isinstance(luma, dict) or not luma.get("base64"):
+                    return None
+                raw_luma = base64.b64decode(str(luma["base64"]))
+                lw = int(luma.get("width") or 64)
+                lh = int(luma.get("height") or 36)
+                fw = state.get("front_window") if isinstance(state.get("front_window"), dict) else None
+                return raw_luma, lw, lh, fw
+            except Exception:
+                return None
+
         runner = noca_direct.DirectVisionRunner(
             computer_fn=_tracked_computer_request,
-            llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0),
+            llm_fn=lambda msgs: self._llm_chat_once(model, msgs, timeout=45.0, disable_thinking=True),
             history=self._direct_history,
             approval_mode=mode,
             execution_mode=eff_exec_mode,
@@ -5702,6 +5911,7 @@ class NocaManager:
             env_context_fn=_env_context,
             ax_press_fn=_ax_press,
             fresh_capture_fn=_fresh_capture,
+            luma_poll_fn=_luma_poll if native_ctrl is not None else None,
             on_ledger_span=_on_ledger_span,
             native_capture_excludes_hud=bool(native_ctrl is not None and hud_pid_excluded),
         )

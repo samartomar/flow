@@ -537,6 +537,34 @@ private func parseRectArrays(_ raw: Any?) -> [CGRect] {
 
 // MARK: - Command Handlers
 
+private let defaultLumaW = 64
+private let defaultLumaH = 36
+
+private func computeLumaGrid(_ image: CGImage, width: Int = defaultLumaW, height: Int = defaultLumaH) -> Data? {
+    let w = max(1, width)
+    let h = max(1, height)
+    var buf = [UInt8](repeating: 0, count: w * h)
+    let colorSpace = CGColorSpaceCreateDeviceGray()
+    let ok = buf.withUnsafeMutableBytes { ptr -> Bool in
+        guard let base = ptr.baseAddress,
+              let ctx = CGContext(
+                  data: base,
+                  width: w,
+                  height: h,
+                  bitsPerComponent: 8,
+                  bytesPerRow: w,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.none.rawValue
+              ) else {
+            return false
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return true
+    }
+    return ok ? Data(buf) : nil
+}
+
 private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [String: Any] {
     let reqId = cmd["id"]
     guard #available(macOS 14.0, *) else {
@@ -549,6 +577,7 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
     let maxEdge = max(320, min(4096, intVal(cmd["max_edge"]) ?? defaultMaxEdge))
     let format = stringVal(cmd["format"]) ?? "jpeg"
     let quality = doubleVal(cmd["quality"]) ?? defaultJpegQuality
+    let lumaOnly = boolVal(cmd["luma_only"]) ?? false
     let maskPasswordFields = boolVal(cmd["mask_password_fields"]) ?? false
     let maskSpace = (stringVal(cmd["mask_rects_space"]) ?? "desktop_px").lowercased()
     let rawMaskRects = parseRectArrays(cmd["mask_rects"])
@@ -647,8 +676,15 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
         imagePxRects: imageMasks,
         captureBounds: captureBounds
     )
-    guard let encoded = encodeCGImage(masked.image, format: format, quality: quality) else {
-        return errorResponse(id: reqId, code: "encode_failed", message: "Failed to encode screenshot")
+    let lumaData = computeLumaGrid(masked.image, width: defaultLumaW, height: defaultLumaH)
+    var imgB64 = ""
+    var mediaType = "image/\(format == "png" ? "png" : "jpeg")"
+    if !lumaOnly {
+        guard let encoded = encodeCGImage(masked.image, format: format, quality: quality) else {
+            return errorResponse(id: reqId, code: "encode_failed", message: "Failed to encode screenshot")
+        }
+        imgB64 = encoded.data.base64EncodedString()
+        mediaType = encoded.mediaType
     }
 
     let cursor = currentCursorLocation()
@@ -660,8 +696,11 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
     var resp: [String: Any] = [
         "ok": true,
         "state_id": state.nextStateId(),
-        "base64": encoded.data.base64EncodedString(),
-        "media_type": encoded.mediaType,
+        "base64": imgB64,
+        "media_type": mediaType,
+        "luma_b64": lumaData?.base64EncodedString() ?? "",
+        "luma_w": defaultLumaW,
+        "luma_h": defaultLumaH,
         "geometry": [
             "capture_bounds_desktop_px": [
                 "x": captureBounds.origin.x,

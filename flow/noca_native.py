@@ -369,6 +369,8 @@ class NativeMacController:
                 "quality": float(body.get("quality") or 0.78),
                 "mask_password_fields": bool(body.get("mask_password_fields", self._should_mask_password_fields())),
             }
+            if params.get("luma_only") in ("1", "true", "yes") or body.get("luma_only"):
+                cmd["luma_only"] = True
             if params.get("root_id"):
                 cmd["root_id"] = params["root_id"]
             elif body.get("root_id"):
@@ -380,22 +382,25 @@ class NativeMacController:
             resp = self._send_command(cmd, timeout=timeout)
             if not resp.get("ok"):
                 return resp
-            return {
-                "ok": True,
-                "data": {
-                    "state": {
-                        "header": {"state_id": str(resp.get("state_id") or "")},
-                        "geometry": resp.get("geometry") or {},
-                        "image": {
-                            "base64": str(resp.get("base64") or ""),
-                            "media_type": str(resp.get("media_type") or "image/jpeg"),
-                        },
-                        "cursor": resp.get("cursor") or {},
-                        "front_window": resp.get("front_window") or {},
-                        "masked_count": int(resp.get("masked_count") or 0),
-                    }
+            state_out: dict[str, Any] = {
+                "header": {"state_id": str(resp.get("state_id") or "")},
+                "geometry": resp.get("geometry") or {},
+                "image": {
+                    "base64": str(resp.get("base64") or ""),
+                    "media_type": str(resp.get("media_type") or "image/jpeg"),
                 },
+                "cursor": resp.get("cursor") or {},
+                "front_window": resp.get("front_window") or {},
+                "masked_count": int(resp.get("masked_count") or 0),
             }
+            luma_b64 = str(resp.get("luma_b64") or "")
+            if luma_b64:
+                state_out["luma"] = {
+                    "base64": luma_b64,
+                    "width": int(resp.get("luma_w") or 64),
+                    "height": int(resp.get("luma_h") or 36),
+                }
+            return {"ok": True, "data": {"state": state_out}}
 
         if verb == "POST" and norm_path == "/actions":
             cmd = {

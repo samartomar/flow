@@ -36,7 +36,18 @@ _TRAILING_CONTINUATION = frozenset({
     "whether", "without", "between", "including", "include", "includes", "called",
     "named", "titled", "to", "for", "with", "into", "from", "about", "like", "of",
     "in", "on", "at", "by", "as", "if", "when", "where", "which", "who", "whose",
-    "the", "a", "an", "my", "your", "this", "these", "those",
+    "the", "a", "an", "my", "your", "this", "these", "those", "through",
+})
+_BARE_GUIDE_OPENERS = frozenset({
+    "walk me through",
+    "guide me",
+    "guide me through",
+    "guide me to",
+    "show me how",
+    "show me how to",
+    "teach me",
+    "teach me how",
+    "teach me how to",
 })
 _CARRIER_WORDS = frozenset({
     "say", "tell", "write", "type", "reply", "respond", "send", "dictate", "post", "ask", "search",
@@ -149,6 +160,8 @@ def is_unfinished_sentence(text: str) -> bool:
     joined = " ".join(ws)
     if joined in _COMPLETE_PHRASAL_COMMANDS or joined in _EXIT_STOP_PHRASES:
         return False
+    if joined in _BARE_GUIDE_OPENERS:
+        return True
     if len(ws) >= 2 and " ".join(ws[-2:]) in _COMPLETE_PHRASAL_COMMANDS:
         return False
     if ws[-1] in _TRAILING_CONTINUATION or ws[-1] in _INCOMPLETE_LEAD_VERBS:

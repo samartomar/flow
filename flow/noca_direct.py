@@ -136,8 +136,32 @@ Rules:
 1. Batch safe sequential actions in one turn (for example: click a search input, type_text, key_press "return"; or multiple arrow keys in a row).
 2. Never guess coordinates after a page load, navigation, or menu open — wait for the next screenshot.
 3. Set "needs_confirm": true and explain in "confirm_reason" before irreversible/sensitive actions (sending messages/emails, paying/checkout, deleting files, publishing, changing system wallpaper/settings, logging out).
-4. Set "done": true with a concise, factual 1-2 sentence "reply" as soon as the user's request is finished (e.g., prices, review counts, cart contents, or what was done). Include exact values visible on screen.
+4. Set "done": true with a concise, factual 1-sentence "reply" in the SAME turn whenever your action batch finishes the user's request (do NOT take an extra turn just to say done). Include exact values visible on screen.
 5. Set "fallback_to_noca": true (with empty actions) ONLY if the task strictly requires terminal commands, local scripting, or deep multi-page headless research.
+"""
+
+GUIDE_SYSTEM_PROMPT = """You are Flow's visual desktop coach. You NEVER click, drag, or type — every action you return is drawn on the user's screen as a click-through ring, arrow, or callout to guide the user.
+
+Return STRICT JSON ONLY (no markdown prose outside JSON):
+{
+  "thought": "brief reasoning",
+  "actions": [ ... 1 to 3 visual pointer cues ... ],
+  "done": true,
+  "reply": "crisp 1-sentence coaching instruction (<=20 words)",
+  "needs_confirm": false,
+  "confirm_reason": "",
+  "fallback_to_noca": false
+}
+
+Allowed visual cues (coordinates 0..1000, top-left 0,0):
+- {"action": "click", "x": 500, "y": 500, "label": "System Settings"}  (draws ring + label)
+- {"action": "click_control", "ref": "c3", "label": "Appearance"}     (draws ring on AX control)
+- {"action": "drag", "x1": 200, "y1": 300, "x2": 500, "y2": 300, "label": "Move here"} (draws arrow)
+
+Rules:
+1. If the user has NOT named a concrete goal yet (e.g. bare "walk me through"), return "actions": [], "done": true, and "reply": "What would you like me to guide you through?"
+2. Keep "reply" concise and direct (<=20 words). Never list multiple hypothetical examples.
+3. Prefer listed AX control refs ("click_control") when available for exact placement.
 """
 
 
@@ -1057,6 +1081,7 @@ class DirectVisionRunner:
         env_context_fn: Callable[[], str] | None = None,
         ax_press_fn: Callable[[str], bool] | None = None,
         fresh_capture_fn: Callable[[], tuple[bytes, dict | None, dict | None]] | None = None,
+        luma_poll_fn: Callable[[], tuple[bytes, int, int, dict | None] | None] | None = None,
         on_ledger_span: Callable[[dict], None] | None = None,
         native_capture_excludes_hud: bool = False,
     ) -> None:
@@ -1082,6 +1107,7 @@ class DirectVisionRunner:
         self._env_context_fn = env_context_fn
         self._ax_press_fn = ax_press_fn
         self._fresh_capture_fn = fresh_capture_fn
+        self._luma_poll_fn = luma_poll_fn
         self._on_ledger_span = on_ledger_span
         self._native_capture_excludes_hud = bool(native_capture_excludes_hud)
         self._no_change_guard = noca_verify.RollingNoChangeGuard()
@@ -1321,6 +1347,12 @@ class DirectVisionRunner:
             if env_header:
                 user_lines.append(env_header)
                 user_lines.append("")
+            fw_dict = before_win if isinstance(before_win, dict) else (state.get("front_window") if isinstance(state.get("front_window"), dict) else {})
+            if fw_dict:
+                fw_app = str(fw_dict.get("app_name") or "").strip()
+                fw_title = str(fw_dict.get("title") or "").strip()
+                if fw_app or fw_title:
+                    user_lines.append(f"Active window: {fw_app}" + (f" — {fw_title}" if fw_title else ""))
             user_lines.append(f"Task: {active_query}")
             if history_text:
                 user_lines.append("")
@@ -1334,10 +1366,15 @@ class DirectVisionRunner:
                 for entry in ledger[-8:]:
                     user_lines.append(f"- {entry}")
             user_lines.append("")
-            user_lines.append("Decide the next action batch (or finish with done=true) from the current screenshot.")
+            user_lines.append(
+                "Identify 1-3 visual target cues to guide the user."
+                if self.execution_mode == "guide"
+                else "Decide the next action batch (or finish with done=true) from the current screenshot."
+            )
 
+            sys_prompt = GUIDE_SYSTEM_PROMPT if self.execution_mode == "guide" else DIRECT_SYSTEM_PROMPT
             messages = [
-                {"role": "system", "content": DIRECT_SYSTEM_PROMPT},
+                {"role": "system", "content": sys_prompt},
                 {
                     "role": "user",
                     "content": [
@@ -1807,7 +1844,84 @@ class DirectVisionRunner:
             ledger.append(batch_summary)
 
             verdict = "unverified"
-            if self._fresh_capture_fn is not None:
+            initial_luma_obj = state.get("luma") if isinstance(state.get("luma"), dict) else None
+            initial_luma_grid = None
+            if initial_luma_obj and initial_luma_obj.get("base64"):
+                try:
+                    import numpy as _np
+                    _lb = base64.b64decode(str(initial_luma_obj["base64"]))
+                    _lw = int(initial_luma_obj.get("width") or 64)
+                    _lh = int(initial_luma_obj.get("height") or 36)
+                    if len(_lb) == _lw * _lh:
+                        initial_luma_grid = _np.frombuffer(_lb, dtype=_np.uint8).reshape((_lh, _lw))
+                except Exception:
+                    initial_luma_grid = None
+
+            if self._luma_poll_fn is not None and initial_luma_grid is not None:
+                import numpy as _np
+                t_settle = time.monotonic()
+                self._sleep(0.12)
+                waited = 0.12
+                prev_grid = initial_luma_grid
+                last_grid = initial_luma_grid
+                after_win: dict | None = None
+                saw_change = False
+                while waited <= 0.85:
+                    try:
+                        lp = self._luma_poll_fn()
+                    except Exception:
+                        break
+                    if lp is None:
+                        break
+                    lb, lw, lh, poll_win = lp
+                    after_win = poll_win if isinstance(poll_win, dict) else after_win
+                    if not lb or len(lb) != lw * lh:
+                        break
+                    cur_grid = _np.frombuffer(lb, dtype=_np.uint8).reshape((lh, lw))
+                    step_diff = float(_np.abs(cur_grid.astype(_np.int16) - prev_grid.astype(_np.int16)).mean())
+                    total_diff = float(_np.abs(cur_grid.astype(_np.int16) - initial_luma_grid.astype(_np.int16)).mean())
+                    if total_diff >= 0.45:
+                        saw_change = True
+                    last_grid = cur_grid
+                    if saw_change and step_diff < 0.8:
+                        break
+                    prev_grid = cur_grid
+                    if waited >= 0.85:
+                        break
+                    self._sleep(0.08)
+                    waited += 0.08
+                settle_ms = (time.monotonic() - t_settle) * 1000.0
+                win_changed = bool(
+                    isinstance(before_win, dict)
+                    and isinstance(after_win, dict)
+                    and (
+                        before_win.get("window_id") != after_win.get("window_id")
+                        or before_win.get("title") != after_win.get("title")
+                        or before_win.get("bundle_id") != after_win.get("bundle_id")
+                    )
+                )
+                luma_diff = float(_np.abs(last_grid.astype(_np.int16) - initial_luma_grid.astype(_np.int16)).mean())
+                if win_changed:
+                    verdict = "confirmed"
+                    ledger.append("VERIFIED: window changed")
+                elif luma_diff >= 0.35 or saw_change:
+                    verdict = "confirmed"
+                    ledger.append("VERIFIED: visible change detected")
+                else:
+                    verdict = "unchanged"
+                    ledger.append("WARNING: no visible change detected — do not repeat blindly")
+                guard_sig = json.dumps(
+                    [{"action": a.get("action"), "label": a.get("label"), "key": a.get("key"), "direction": a.get("direction")} for a in actions],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                self._emit_span(_span(verdict))
+                last_verdict = verdict
+                if self._no_change_guard.record(guard_sig, primary_norm_pt, verdict):
+                    stop_reply = "Stopped because the screen did not change after repeating that action."
+                    self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
+                    return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
+            elif self._fresh_capture_fn is not None:
                 t_settle = time.monotonic()
                 self._sleep(0.15)
                 waited = 0.15
