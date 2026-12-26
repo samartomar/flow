@@ -274,6 +274,12 @@ class SettingsService:
             "profile": profile is not None,
             "display_name": getattr(profile, "display_name", ""),
             "playback": getattr(profile, "keep_audio_session", True),
+            "auto_train": {
+                "enabled": bool(getattr(profile, "auto_train", True)) if profile is not None else False,
+                "retention_days": 7,
+                "clips": len(getattr(s, "history", None).playable_ids()) if getattr(s, "history", None) is not None else 0,
+                "last": dict(getattr(profile, "auto_train_last", {}) or {}) if profile is not None else {},
+            },
             "dev_vocab": (
                 bool(getattr(profile, "dev_vocab", True))
                 if profile is not None

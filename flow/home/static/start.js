@@ -147,7 +147,7 @@
 
   function history() {
     const choice = (value, title, copy) => `<button type="button" class="c ${state.history === value ? "on" : ""}" data-act="fr-history" data-value="${value}" aria-pressed="${state.history === value}"><b>${title}</b><p>${copy}</p></button>`;
-    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, "Find and paste text again. Playback keeps up to 10 minutes of audio in memory until you quit. Change it in Settings.")}${choice("off", "Don’t keep", "Dictations stay out of History. Paste last still works until you quit.")}</div>
+    return `${heading("Keep what you say?")}<div class="choice">${choice("keep", `Keep ${state.data.history.days || 30} days`, `Find and paste text again. Playback keeps audio on ${state.context.HERE} for 7 days for replay and local auto-training. Change it in Settings.`)}${choice("off", "Don’t keep", "Dictations stay out of History. Paste last still works until you quit.")}</div>
       <div class="hint">${icon("shield")}<span>Either way, your voice never leaves ${state.context.HERE}.</span></div>`;
   }
 

@@ -468,6 +468,7 @@ class Api:
             ("POST", "/api/voice/learned"): self.learned,
             ("POST", "/api/voice/tune"): self.tune,
             ("POST", "/api/voice/check"): self.check,
+            ("POST", "/api/voice/auto-train"): self.auto_train,
             ("GET", "/api/history"): self.history_page,
             ("POST", "/api/history/list"): self.history_page,
             ("POST", "/api/history/audio"): self.history_audio,

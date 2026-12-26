@@ -1183,6 +1183,8 @@ class Session:
         #: result is kept as refined rather than as dictation somebody else wrote.
         self._refined: dict | None = None
         self._refine_failed = False
+        self._refine_playback: tuple[object, bytes] | None = None
+        self._failed_refine_playback: tuple[object, bytes] | None = None
         self._last_decode: dict | None = None
         self._rejected_decode: dict | None = None
         self.egress: deque[dict] = deque(maxlen=500)
@@ -3425,6 +3427,7 @@ class Session:
                         reason=_landing_reason(problem) if problem else None,
                         words=fields["words"], pinned=bool(pinned))
         refined, self._refined = self._refined, None
+        failed_refine_pb, self._failed_refine_playback = self._failed_refine_playback, None
         # Handed over: whatever was on the panel has been sent.
         self._refine_open = False
         shield_block = privacy_shield.check_target(
@@ -3438,6 +3441,8 @@ class Session:
             corrected = corrected or refined["heard"]
             fields.update(heard=refined["heard"], corrected=corrected,
                           outcome="refined", style=refined.get("style", self.refine_kind))
+            if refined.get("playback"):
+                fields["playback"] = refined["playback"]
             entry = None if shield_block.blocked else self.history.add(
                 REFINED, text, cli=refined["cli"], secs=refined["secs"], **fields
             )
@@ -3450,6 +3455,8 @@ class Session:
                 fields["style"] = self.refine_kind
             if handoff and handoff[0] == raw and handoff[1] == self.draft.revision:
                 fields["playback"] = self._dictation_audio(handoff[2])
+            elif self._refine_failed and failed_refine_pb:
+                fields["playback"] = failed_refine_pb
             if handsfree_run is not None and how in ("pasted", "inserted", "kept", "not pasted") and fields["outcome"] == "dictated":
                 fields["handsfree_run"] = handsfree_run
                 if recovery != text:
@@ -5633,8 +5640,10 @@ class Session:
             return
         done = (f"refined via {note}" if not skipped
                 else f"refined via {note}, after {'; then '.join(skipped)}")
+        refine_playback, self._refine_playback = self._refine_playback, None
         if revised is not None:
             self._refine_failed = False
+            self._failed_refine_playback = None
             # What the CLI made and what it was made from, so the Send that hands this
             # text over is kept as refined, with both halves (`delivered`). The raw
             # words a failed refine leaves behind are kept as said on delivery.
@@ -5642,9 +5651,11 @@ class Session:
                 "text": revised, "heard": self._refine_before, "cli": note,
                 "style": self.refine_kind,
                 "secs": round(time.perf_counter() - self._refine_started, 1),
+                "playback": refine_playback,
             }
         if revised is None:
             self._refine_failed = True
+            self._failed_refine_playback = refine_playback
             self._emit("error", f"refine failed ({note}) — draft unchanged")
         elif reply:
             # Refine-as-mode's delivery: the shaped text is the *result*, to be
@@ -6250,6 +6261,8 @@ class Session:
             self._emit("note", "still rewriting - one moment")
             return ""
         self._playback_handoff = None
+        self._refine_playback = None
+        self._failed_refine_playback = None
         self._post_hoc = None
         self._pending_rescue = None
         self._refine_failed = False
@@ -6257,6 +6270,7 @@ class Session:
         raw_text = text
         from_speech = self._is_speech_origin()
         styled = (self.mode == DICTATE and kinds.valid(writing_style))
+        playback_ids = self._playback_ids if self._playback_revision == self.draft.revision else ()
         if not styled and (dictate or self.mode == DICTATE):
             # Expand only on dictation handoff, after command routing. The saved
             # text cannot trigger a second command, Ask request or Refine prompt.
@@ -6271,8 +6285,8 @@ class Session:
                 r_hit = routines.match(routines.DEFAULT_PATH, text, kinds=("dictate",))
                 if r_hit is not None and r_hit["expanded_text"]:
                     text = r_hit["expanded_text"]
-            if self._playback_revision == self.draft.revision:
-                self._playback_handoff = (text, self.draft.revision + 1, self._playback_ids)
+            if playback_ids:
+                self._playback_handoff = (text, self.draft.revision + 1, playback_ids)
         self.draft.clear()
         # Cleared here rather than in `_after_draft_change`, which send() does not call:
         # a stale timestamp would leave the countdown armed against an empty draft.
@@ -6302,6 +6316,7 @@ class Session:
             self._utter = []
         self._emit("draft", "")
         if styled:
+            self._refine_playback = self._dictation_audio(playback_ids) if playback_ids else None
             self._start_refine("", text=text, polish=True, reply=True, kind=writing_style)
             return ""
         if dictate:
@@ -6320,6 +6335,7 @@ class Session:
             # as a `reply`, not a rewrite: the raw words are already in the thread,
             # and the draft the rewrite would have been checked against is gone.
             source, kind = self._refine_source(text, extending, restyle)
+            self._refine_playback = self._dictation_audio(playback_ids) if playback_ids else None
             self._start_refine("", text=source, polish=True, reply=True, kind=kind)
             return ""
         self._set_state(State.IDLE)

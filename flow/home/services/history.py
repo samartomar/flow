@@ -175,7 +175,7 @@ class HistoryService:
         h = self.api._history()
         pcm = h.audio(entry_id) if isinstance(entry_id, str) else None
         entry = h.get(entry_id) if pcm else None
-        if not entry or entry["kind"] != DICTATED:
+        if not entry or entry["kind"] not in HANDED:
             raise ApiError("Recording unavailable.", 404)
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as out:
@@ -210,6 +210,7 @@ class HistoryService:
             words.append({**item, "unsure": item["score"] < gate})
         return {"id": entry["id"], "heard": heard, "corrected": corrected,
                 "landed": entry["text"], "words": words,
+                "playable": entry["id"] in self.api._history().playable_ids(),
                 "lexicon": self.api._lexicon_path() is not None}
 
     def history_choice(self, body: dict) -> dict:

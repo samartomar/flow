@@ -78,8 +78,11 @@
       actionRow({name: "History", value: history.keeping ? `Kept ${history.days} days` : "Not kept",
         action: "data-history", label: "Change", actionValue: `${history.choice || "off"}:${history.days || 30}`}) +
       toggle({name: "Playback", disabled: !history.keeping, on: !!history.keeping && data.playback !== false, action: "data-playback",
-        value: history.keeping ? "Keep up to 10 minutes of new dictations in memory until you quit. Turning this off clears recordings." :
+        value: history.keeping ? `Keep recordings on ${context.HERE} for 7 days for playback and auto-training. Turning this off clears recordings.` :
           history.paused ? "Resume History to use playback." : "Turn on History to use playback."}) +
+      toggle({name: "Auto-training (7 days)", disabled: !history.keeping || data.playback === false,
+        on: !!history.keeping && data.playback !== false && data.auto_train?.enabled !== false, action: "data-auto-train",
+        value: data.auto_train?.last?.summary || "Tunes room/mic thresholds and learns repeated fixes locally every 7 days."}) +
       actionRow({name: `What leaves ${context.HERE}`, value: `Text for agent writing styles and Ask goes to ${agent}. Your voice stays here.`,
         action: "data-egress", label: "View details"}) +
       actionRow({name: "Setup report", value: "What Flow saw, to share when asking for help",
@@ -443,12 +446,19 @@
         return context.fetchPage(context.current());
       }, enabled ? "Playback on for new dictations" : "Recordings cleared");
     },
+    "data-auto-train": (element, context) => {
+      const enabled = switchingOn(element);
+      return context.run(async () => {
+        await context.api("voice/auto-train", {action: "toggle", enabled});
+        return context.fetchPage(context.current());
+      }, enabled ? "7-day auto-training on" : "7-day auto-training off");
+    },
     "data-history": (element, context) => {
       const [choice, days] = (element.dataset.value || "off:30").split(":");
       dialogDraft["data-history-choice"] = choice === "keep" ? days : "off";
       window.FlowSettings.modal({
         title: "History",
-        body: `<p>Keep what you dictate and ask on ${context.HERE}, or keep nothing. Playback keeps up to 10 minutes of audio in memory until you quit unless disabled. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
+        body: `<p>Keep what you dictate and ask on ${context.HERE}, or keep nothing. Playback keeps audio on ${context.HERE} for 7 days for replay and local auto-training unless disabled. Turning History off deletes what was kept.</p><select id="data-history-choice" class="input" aria-label="History retention">${[
           ["off", "Don’t keep History"], ["7", "Keep 7 days"], ["30", "Keep 30 days"], ["90", "Keep 90 days"],
         ].map(([value, label]) => `<option value="${value}" ${(choice === "keep" ? days : "off") === value ? "selected" : ""}>${label}</option>`).join("")}</select>`,
         confirmLabel: "Save",

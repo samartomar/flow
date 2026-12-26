@@ -218,7 +218,7 @@
   }
 
   function voice(data, context) {
-    const v = data.voice, a = v.accuracy || {}, tune = v.tune || {}, last = tune.last;
+    const v = data.voice, a = v.accuracy || {}, tune = v.tune || {}, last = tune.last, at = v.auto_train || {};
     const previousAt = v.history?.length > 1 ? v.history[v.history.length - 2].at : null;
     const trend = a.previous_percent == null ? "No earlier measurement to compare" :
       `${a.trend === "down" ? "Down" : a.trend === "steady" ? "Unchanged" : "Up"} from ${a.previous_percent}%${previousAt ? ` on ${date(previousAt)}` : ""}`;
@@ -236,7 +236,26 @@
     const cancelCheck = ["ready", "recording", "decoding"].includes(v.check.state)
       ? '<button type="button" class="btn btn-secondary sm" data-act="check-cancel">Cancel</button>' : "";
     const checkDetail = v.check.state === "ready" ? [v.check.note, v.check.sentence].filter(Boolean).join(" · ") : v.check.state === "recording" ? `Recording sentence ${v.check.index + 1} of ${v.check.total}` : v.check.note || v.check.error || trend;
-    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Microphone setup</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><span class="check-actions">${cancelTune}<button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></span></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(v.language)}</span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>${checkWizard(v.check || {}, context)}${tuneWizard(tune, context)}`;
+    const atLast = at.last || {};
+    const atClips = Number(at.clips || 0);
+    const atStatus = at.enabled
+      ? (at.keeping && at.playback_enabled
+        ? `${atClips} recording${atClips === 1 ? "" : "s"} kept locally (${at.retention_days || 7} days)`
+        : "Turn on History and Playback to collect 7-day recordings")
+      : "Off";
+    const atDetail = atLast.at
+      ? `Last run ${date(atLast.at)} · ${atLast.summary || "Checked recent recordings."}`
+      : "Tunes room/mic thresholds and learns repeated fixes locally every 7 days";
+    const atOffers = (atLast.low_confidence || []).map((w) =>
+      `<button type="button" class="badge red" data-act="offer-correction" data-term="${context.esc(w)}" title="Add a correction for ${context.esc(w)}">+ ${context.esc(w)}</button>`
+    ).join("");
+    const atRunBtn = at.keeping
+      ? `<button type="button" class="btn btn-secondary sm" data-act="auto-train-run">Train now</button>` : "";
+    const atToggleBtn = `<button type="button" class="btn btn-secondary sm" data-act="auto-train-toggle" data-enabled="${at.enabled ? "false" : "true"}">${at.enabled ? "Turn off" : "Turn on"}</button>`;
+    const atOfferRow = atOffers
+      ? `<section class="card dictate-wizard"><div class="row wrap"><span class="note">Frequently unsure</span>${atOffers}<span class="fine">Click a word to add a correction to your Dictionary.</span></div></section>`
+      : "";
+    return `<div class="rows dictate-voice"><div class="row"><span class="name">Accuracy</span><span class="value">${a.percent == null ? "Not measured yet" : `${a.percent}% of your words right the first time`}<span class="sub" title="${context.esc(history)}">${context.esc(checkDetail)}</span></span><span class="check-actions">${cancelCheck}<button type="button" class="btn btn-secondary sm" data-act="${checkAction}" ${measuring ? "disabled" : ""}>${checkLabel}</button></span></div><div class="row"><span class="name">Microphone setup</span><span class="value">${tuned}<span class="sub">${last ? `${tune.seconds || 45} s of your voice${tunedDate ? `, on ${context.esc(tunedDate)}` : ""}` : "Read a short passage so Flow can hear this room"}</span></span><span class="check-actions">${cancelTune}<button type="button" class="btn btn-secondary sm" data-act="${tuneAction}" ${tuning && tuneAction === "tune-start" ? "disabled" : ""}>${tuneLabel}</button></span></div><div class="row"><span class="name">Auto-training (7 days)</span><span class="value">${context.esc(atStatus)}<span class="sub">${context.esc(atDetail)}</span></span><span class="check-actions">${atRunBtn}${atToggleBtn}</span></div><div class="row"><span class="name">Languages</span><span class="value">${context.esc(v.language)}</span><button type="button" class="btn btn-secondary sm" data-act="languages-change">Change</button></div></div>${atOfferRow}${checkWizard(v.check || {}, context)}${tuneWizard(tune, context)}`;
   }
 
   function modal(context) {
@@ -338,6 +357,20 @@
     },
     "tune-cancel": (_element, context) => {
       return context.run(() => context.api("voice/tune", {action: "cancel", page: "dictate"}), "Cancelled — nothing was saved");
+    },
+    "auto-train-run": (_element, context) => {
+      return context.run(async () => {
+        const result = await context.api("voice/auto-train", {action: "run", page: "dictate"});
+        if (result?.receipt?.summary) context.toast(result.receipt.summary);
+        return result;
+      });
+    },
+    "auto-train-toggle": (element, context) => {
+      const enabled = element.dataset?.enabled === "true";
+      return context.run(
+        () => context.api("voice/auto-train", {action: "toggle", enabled, page: "dictate"}),
+        enabled ? "7-day auto-training on" : "7-day auto-training off"
+      );
     },
     "offer-correction": (element, context) => {
       const term = element.dataset?.term || "";
