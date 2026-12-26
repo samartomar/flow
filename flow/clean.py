@@ -396,7 +396,7 @@ _MULTIPLIERS = {"double": 2, "triple": 3, "quadruple": 4}
 _MULT_DIGITS = {**_DIGITS, "oh": "0", "o": "0"}
 _MULT_DIGIT_ATOM = r"(?:zero|oh|o(?![a-z'’])|one|two|three|four|five|six|seven|eight|nine|[0-9])"
 _MULT_PAIR = rf"(?:double|triple|quadruple)\s+{_MULT_DIGIT_ATOM}"
-_SINGLE_CODE_DIGIT = rf"{_MULT_DIGIT_ATOM}(?!\s+(?:{_SCALE}|dot|point|o['’]clock)\b)"
+_SINGLE_CODE_DIGIT = rf"{_MULT_DIGIT_ATOM}(?!\s+(?:{_SCALE}|dot|period|point|o['’]clock)\b)"
 _MULTIPLIED = re.compile(
     rf"\b(?P<mult>double|triple|quadruple)\s+(?P<dig>{_MULT_DIGIT_ATOM})\b",
     re.I,
@@ -410,8 +410,24 @@ _MULTIPLIED_RUN = re.compile(
     re.I,
 )
 _PREV_COMPOUND_RE = re.compile(rf"(?:{_TENS}|{_SCALE})[-\s]+$", re.I)
-_DIGIT = r"\b(?:" + "|".join(_DIGITS) + r"|(?<!\d\.)[0-9]+(?!\.\d))\b"
-_NEXT_DIGIT = rf"\s+(?:(?:dot|point)\s+)?{_DIGIT}"
+_ONE_DIG_OR_WORD = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|[0-9])"
+_INLINE_OH_STEP = re.compile(
+    rf"\b(?P<a>{_ONE_DIG_OR_WORD})\s+oh(?=\s+(?:{_ONE_DIG_OR_WORD}|oh)\b)",
+    re.I,
+)
+_INLINE_OH_SPAN_RE = re.compile(
+    rf"\b{_ONE_DIG_OR_WORD}(?:\s+oh)+\s+{_ONE_DIG_OR_WORD}\b",
+    re.I,
+)
+_LIST_DOT_EXTS = frozenset({
+    "com", "org", "net", "io", "ai", "gov", "edu", "co", "dev", "app",
+    "py", "js", "ts", "md", "json", "txt", "html", "css", "swift", "sh",
+    "xml", "yml", "yaml",
+})
+_NOT_LIST_DOT = rf"(?!\s+(?:dot|period)\s+(?!{_MULT_DIGIT_ATOM}\b)\S)"
+_DIGIT = rf"\b(?:{'|'.join(_DIGITS)}|(?<!\d\.)[0-9]+(?!\.\d))\b{_NOT_LIST_DOT}"
+_SINGLE_WORD_OR_DIGIT = rf"\b(?:{'|'.join(_DIGITS)}|(?<!\d\.)[0-9](?!\d|\.\d))\b{_NOT_LIST_DOT}"
+_NEXT_DIGIT = rf"(?:\s+(?:dot|point)\s+{_DIGIT}|\s+{_SINGLE_WORD_OR_DIGIT})"
 _RUN = rf"{_DIGIT}(?:{_NEXT_DIGIT})*"
 _SCALED = rf"{_RUN}[-\s]+{_SCALE}\b"
 _LIST_ITEM = rf",\s+(?!one\s+of\b|{_SCALED}){_DIGIT}"
@@ -419,6 +435,37 @@ _NUMBERS = re.compile(
     # A compound ends at a comma, even if a new list starts immediately after.
     rf"(?P<compound>\b(?:{_TENS}|{_SCALE})[-\s]+{_RUN}|(?:\bnumber\s+)?{_SCALED})|"
     rf"(?P<label>\bnumber\s+)?(?P<body>{_DIGIT}(?P<more>(?:{_NEXT_DIGIT}|{_LIST_ITEM})*))", re.I)
+
+_UNIT_VALS: dict[str, int] = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+_TEEN_VALS: dict[str, int] = {
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS_VALS: dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_BIG_SCALES: dict[str, int] = {
+    "thousand": 1_000,
+    "million": 1_000_000,
+    "billion": 1_000_000_000,
+    "trillion": 1_000_000_000_000,
+}
+_COMP_WORD = "|".join([*_UNIT_VALS, *_TEEN_VALS, *_TENS_VALS, "hundred", *_BIG_SCALES])
+_COMP_CAND_RE = re.compile(
+    rf"\b(?:{_COMP_WORD})(?:(?:\s+and)?[\s-]+(?:{_COMP_WORD}))*\b",
+    re.I,
+)
+_COMP_TOK_RE = re.compile(rf"[a-z]+", re.I)
+_DECIMAL_TAIL_RE = re.compile(
+    rf"\s+(?:point|dot)\s+((?:{_ONE_DIG_OR_WORD})(?:\s+(?:{_ONE_DIG_OR_WORD}))*)\b",
+    re.I,
+)
+_TIME_AFTER_RE = re.compile(r"\s+(?:a\.?m\.?|p\.?m\.?|o['’]clock)\b", re.I)
+_HYPHEN_WORD_AFTER_RE = re.compile(r"-[a-z]", re.I)
 
 _LIST_WORDS: dict[str, int] = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
@@ -451,7 +498,13 @@ _EXPLICIT_DOT_MARKER_RE = re.compile(
     + r"|[1-9]|1[0-9]|20)\s+(?:dot|period)\s+(?=\S)",
     re.I,
 )
+_LABELED_LIST_RE = re.compile(
+    r"(?:^|(?<=[\s,;:.!?\n]))(?P<label>question|item|option|step)\s+"
+    r"(?P<num>" + "|".join(_LIST_WORDS) + r"|[1-9]|1[0-9]|20)(?P<punct>[.,:;]?)\b",
+    re.I,
+)
 _LAST_ITEM_LINE_RE = re.compile(r"^\s*(\d+)\.\s*(.*)$")
+_LAST_LABELED_LINE_RE = re.compile(r"^\s*(Question|Item|Option|Step)\s+(\d+)(?:\.\s*.*)?$")
 
 
 def _parse_list_num(tok: str) -> tuple[int, str] | None:
@@ -491,20 +544,15 @@ def _format_explicit_dot_list(text: str) -> str | None:
         if not after:
             continue
         first_after = after[0].lower().strip(".,:;!?\"'")
-        # Leave decimals like "one dot two" / "1 dot 5" untouched.
-        if first_after in _SINGLE_DIGIT_TOKENS:
+        # Leave decimals like "one dot two" / "1 dot 5" and extensions like "one dot com" untouched.
+        if first_after in _SINGLE_DIGIT_TOKENS or first_after in _LIST_DOT_EXTS:
             continue
         num_raw = m.group("num").lower()
         num_val = _LIST_WORDS.get(num_raw) or int(num_raw)
         matches.append((m.start(), m.end(), num_val))
     if not matches:
         return None
-    # If there is leading prose before the first marker, put marker on a new line only if >= 2 markers or starts at 0.
     prefix = text[:matches[0][0]].strip(" ,;:")
-    if prefix and len(matches) < 2 and matches[0][0] > 0:
-        # Still format a single explicit marker at line/sentence start like "1 dot yes"
-        if not re.search(r"[.!?]\s*$", text[:matches[0][0]]):
-            return None
     lines: list[str] = []
     if prefix:
         lines.append(prefix)
@@ -561,31 +609,92 @@ def _split_sequential_from(tokens: list[str], start_num: int, *, allow_prefix_nu
     return items
 
 
+def _format_labeled_list(text: str) -> str | None:
+    hits: list[tuple[int, int, str, int]] = []
+    for m in _LABELED_LIST_RE.finditer(text):
+        num_raw = m.group("num").lower()
+        num_val = _LIST_WORDS.get(num_raw) or int(num_raw)
+        hits.append((m.start(), m.end(), m.group("label").lower(), num_val))
+    if len(hits) < 2:
+        return None
+    for i, (_s, _e, label, num_val) in enumerate(hits):
+        if num_val != 1:
+            continue
+        seq = [hits[i]]
+        want = 2
+        for j in range(i + 1, len(hits)):
+            if hits[j][2] == label and hits[j][3] == want:
+                seq.append(hits[j])
+                want += 1
+        if len(seq) >= 2:
+            prefix = text[:seq[0][0]].rstrip(" ,;:")
+            lines: list[str] = [prefix] if prefix else []
+            for k, (_ms, me, lbl, n) in enumerate(seq):
+                next_start = seq[k + 1][0] if k + 1 < len(seq) else len(text)
+                body = _cap_first(text[me:next_start].strip(" ,;:"))
+                lines.append(f"{lbl.capitalize()} {n}. {body}" if body else f"{lbl.capitalize()} {n}")
+            return "\n".join(lines)
+    return None
+
+
+def _format_sequential_items(items: list[tuple[int, list[str]]]) -> list[str]:
+    lines: list[str] = []
+    for num_val, body_tokens in items:
+        body = _clean_item_body(body_tokens)
+        lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
+    return lines
+
+
 def format_numbered_list(text: str) -> str:
     """Format spoken numbered answers into clean `1. ...\\n2. ...` lines when unambiguous."""
     stripped = str(text or "").strip()
     if not stripped or "\n" in stripped:
         return stripped
-    # Path A: explicit "<num> dot <non-digit>" markers.
+    # Path A: explicit "<num> dot <non-digit>" markers anywhere in the utterance.
     explicit = _format_explicit_dot_list(stripped)
     if explicit is not None:
         return explicit
-    # Path B: utterance starting with item 1 and rising sequentially (1 -> 2 -> 3 ...).
+    # Path B: sequential labeled lists ("question 1 ... question 2 ...").
+    labeled = _format_labeled_list(stripped)
+    if labeled is not None:
+        return labeled
+    # Path C: bare sequential (1 -> 2 -> 3 ...) at start OR after sentence/lead-in punctuation.
     tokens = stripped.split()
     items = _split_sequential_from(tokens, 1, allow_prefix_number=False)
-    if not items:
-        return stripped
-    lines: list[str] = []
-    for num_val, body_tokens in items:
-        body = _clean_item_body(body_tokens)
-        lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
-    return "\n".join(lines)
+    if items:
+        return "\n".join(_format_sequential_items(items))
+    for pos in range(1, len(tokens) - 1):
+        if tokens[pos - 1] and tokens[pos - 1][-1] in ".!?:,":
+            parsed = _parse_list_num(tokens[pos])
+            if parsed is not None and parsed[0] == 1:
+                sub = _split_sequential_from(tokens[pos:], 1, allow_prefix_number=False)
+                if sub:
+                    prefix = " ".join(tokens[:pos])
+                    return prefix + "\n" + "\n".join(_format_sequential_items(sub))
+    return stripped
 
 
 def continue_numbered_list(previous: str, text: str) -> str | None:
-    """If `previous` ends on item `N.` and `text` starts with `N+1`, return `\\n<formatted>`."""
+    """If `previous` ends on item `N.` (or `Question N`) and `text` starts with `N+1`, return `\\n<formatted>`."""
     prev_lines = [ln for ln in str(previous or "").splitlines() if ln.strip()]
     if not prev_lines:
+        return None
+    stripped = str(text or "").strip()
+    if not stripped or stripped.startswith("\n"):
+        return None
+    lbl_m = _LAST_LABELED_LINE_RE.match(prev_lines[-1])
+    if lbl_m:
+        lbl = lbl_m.group(1).lower()
+        prev_num = int(lbl_m.group(2))
+        if 1 <= prev_num <= 19:
+            want = prev_num + 1
+            m = _LABELED_LIST_RE.match(stripped)
+            if m and m.group("label").lower() == lbl:
+                num_raw = m.group("num").lower()
+                num_val = _LIST_WORDS.get(num_raw) or int(num_raw)
+                if num_val == want:
+                    body = _cap_first(stripped[m.end():].strip(" ,;:"))
+                    return f"\n{lbl.capitalize()} {want}. {body}" if body else f"\n{lbl.capitalize()} {want}"
         return None
     last_m = _LAST_ITEM_LINE_RE.match(prev_lines[-1])
     if not last_m:
@@ -594,9 +703,6 @@ def continue_numbered_list(previous: str, text: str) -> str | None:
     if not (1 <= prev_num <= 19):
         return None
     want = prev_num + 1
-    stripped = str(text or "").strip()
-    if not stripped or stripped.startswith("\n"):
-        return None
     # Explicit "<N+1> dot <non-digit>" continuation
     exp = _format_explicit_dot_list(stripped)
     if exp is not None and exp.startswith(f"{want}."):
@@ -612,11 +718,7 @@ def continue_numbered_list(previous: str, text: str) -> str | None:
             return None
     multi = _split_sequential_from(tokens, want, allow_prefix_number=True)
     if multi:
-        lines = []
-        for num_val, body_tokens in multi:
-            body = _clean_item_body(body_tokens)
-            lines.append(f"{num_val}. {body}" if body else f"{num_val}.")
-        return "\n" + "\n".join(lines)
+        return "\n" + "\n".join(_format_sequential_items(multi))
     body = _clean_item_body(tokens[idx + 1:])
     return f"\n{want}. {body}" if body else f"\n{want}."
 
@@ -655,21 +757,203 @@ def _replace_multiplied(text: str) -> str:
     return _MULTIPLIED_RUN.sub(render, text)
 
 
+def _replace_inline_oh(text: str) -> str:
+    while True:
+        updated = _INLINE_OH_STEP.sub(lambda m: f"{m.group('a')} zero", text)
+        if updated == text:
+            return text
+        text = updated
+
+
+def _parse_scaled_from(
+    toks: list[tuple[str, int, int]],
+    start: int,
+    text: str = "",
+) -> tuple[int, int] | None:
+    """Parse a scaled English number starting at `start`; returns `(value, end_tok_idx)`."""
+    i = start
+    n = len(toks)
+    total = 0
+    current = 0
+    saw_scale = False
+    while i < n:
+        w = toks[i][0]
+        if w == "and":
+            if not saw_scale or i + 1 >= n:
+                break
+            nxt = toks[i + 1][0]
+            if nxt == "one" and text and re.match(r"\s+of\b", text[toks[i + 1][2]:], re.I):
+                break
+            if nxt in _UNIT_VALS or nxt in _TEEN_VALS or nxt in _TENS_VALS:
+                i += 1
+                continue
+            break
+        if w in _UNIT_VALS:
+            if current % 100 != 0 and current != 0:
+                break
+            if current == 0 and i > start and not saw_scale:
+                break
+            # Reject two consecutive units like "one two hundred"
+            if i + 1 < n and toks[i + 1][0] in _UNIT_VALS:
+                break
+            current += _UNIT_VALS[w]
+            i += 1
+        elif w in _TEEN_VALS:
+            if current % 100 != 0 and current != 0:
+                break
+            if i > start and not saw_scale and current != 0:
+                break
+            current += _TEEN_VALS[w]
+            i += 1
+        elif w in _TENS_VALS:
+            if current % 100 != 0 and current != 0:
+                break
+            if i > start and not saw_scale and current != 0:
+                break
+            current += _TENS_VALS[w]
+            i += 1
+            if i < n and toks[i][0] in _UNIT_VALS:
+                # Only consume trailing unit if it isn't actually starting the next phrase?
+                # Wait: inside a compound span, "twenty one hundred" = 21*100; "one thousand twenty one" = 1021.
+                current += _UNIT_VALS[toks[i][0]]
+                i += 1
+        elif w == "hundred":
+            if current == 0:
+                break
+            current *= 100
+            saw_scale = True
+            i += 1
+        elif w in _BIG_SCALES:
+            if current == 0:
+                break
+            total += current * _BIG_SCALES[w]
+            current = 0
+            saw_scale = True
+            i += 1
+        else:
+            break
+    if not saw_scale:
+        return None
+    return total + current, i
+
+
+def _iter_compound_matches(text: str) -> list[tuple[int, int, str]]:
+    """Find compound/large English number phrases and their formatted numeral strings."""
+    out: list[tuple[int, int, str]] = []
+    for cand in _COMP_CAND_RE.finditer(text):
+        toks = [(m.group(0).lower(), cand.start() + m.start(), cand.start() + m.end())
+                for m in _COMP_TOK_RE.finditer(cand.group(0))]
+        i = 0
+        while i < len(toks):
+            w = toks[i][0]
+            if w == "and":
+                i += 1
+                continue
+            val: int | None = None
+            end_i = i
+            kind = ""
+            # Grammar 1: Scaled number (hundred / thousand / million / ...)
+            scaled = _parse_scaled_from(toks, i, text)
+            if scaled is not None:
+                val, end_i = scaled
+                kind = "scaled"
+            # Grammar 2: Tens + unit (21..99)
+            elif (
+                w in _TENS_VALS
+                and i + 1 < len(toks)
+                and toks[i + 1][0] in _UNIT_VALS
+            ):
+                val = _TENS_VALS[w] + _UNIT_VALS[toks[i + 1][0]]
+                end_i = i + 2
+                kind = "tens"
+            # Grammar 3: 3-digit shorthand (<1..9> <10..99>)
+            elif w in _UNIT_VALS and i + 1 < len(toks):
+                nxt = toks[i + 1][0]
+                if nxt in _TEEN_VALS:
+                    val = _UNIT_VALS[w] * 100 + _TEEN_VALS[nxt]
+                    end_i = i + 2
+                    kind = "shorthand"
+                elif nxt in _TENS_VALS:
+                    val = _UNIT_VALS[w] * 100 + _TENS_VALS[nxt]
+                    end_i = i + 2
+                    if end_i < len(toks) and toks[end_i][0] in _UNIT_VALS:
+                        val += _UNIT_VALS[toks[end_i][0]]
+                        end_i += 1
+                    kind = "shorthand"
+            if val is None:
+                i += 1
+                continue
+            # Strip trailing "and" if any crept in
+            while end_i > i and toks[end_i - 1][0] == "and":
+                end_i -= 1
+            char_start = toks[i][1]
+            char_end = toks[end_i - 1][2]
+            after = text[char_end:]
+            if _HYPHEN_WORD_AFTER_RE.match(after):
+                i += 1
+                continue
+            if kind == "shorthand" and _TIME_AFTER_RE.match(after):
+                i += 1
+                continue
+            formatted = f"{val:,}" if val >= 1000 else str(val)
+            # Optional decimal tail (e.g. "twenty one point five" -> "21.5").
+            dec = _DECIMAL_TAIL_RE.match(after)
+            if dec is not None:
+                dec_words = dec.group(1).split()
+                frac = "".join(_DIGITS.get(dw.lower(), dw) for dw in dec_words)
+                formatted = f"{formatted}.{frac}"
+                char_end += dec.end()
+            out.append((char_start, char_end, formatted))
+            i = end_i
+    return out
+
+
+def _replace_compound_numbers(text: str) -> str:
+    matches = _iter_compound_matches(text)
+    if not matches:
+        return text
+    parts: list[str] = []
+    pos = 0
+    for s, e, rep in matches:
+        parts.append(text[pos:s])
+        parts.append(rep)
+        pos = e
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def format_numbers(text: str) -> str:
+    text = _replace_multiplied(text)
+    text = _replace_compound_numbers(text)
+    text = _replace_inline_oh(text)
+
     def render(match):
         if not _eligible(match):
             return match[0]
         digits = re.sub(_DIGIT, lambda m: _DIGITS.get(m[0].lower(), m[0]), match[0], flags=re.I)
-        # Fractional digits belong together, unlike a standalone digit sequence.
-        return re.sub(r"\s+(?:dot|point)\s+(\d+(?:\s+\d+)*)",
-                      lambda m: "." + "".join(m[1].split()), digits, flags=re.I)
+        # Fold fractional/version digits around dot/point.
+        digits = re.sub(
+            r"\s+(?:dot|point)\s+(\d+(?:\s+\d+)*)",
+            lambda m: "." + "".join(m[1].split()),
+            digits,
+            flags=re.I,
+        )
+        # Join space-separated single-digit runs ("0 0 7" -> "007", "7 4 0" -> "740");
+        # preserve comma-separated lists ("1, 2, 3") and multi-digit pairs ("22 00", "2027 3").
+        return re.sub(
+            r"(?<![\d.])\d(?:\s+\d)+(?![\d.])",
+            lambda m: "".join(m.group(0).split()),
+            digits,
+        )
 
-    return _NUMBERS.sub(render, _replace_multiplied(text))
+    return _NUMBERS.sub(render, text)
 
 
 def _number_spans(text: str) -> list[tuple[int, int]]:
     spans = [m.span() for m in _NUMBERS.finditer(text) if _eligible(m)]
     spans.extend(m.span() for m in _MULTIPLIED_RUN.finditer(text) if _MULTIPLIED.search(m.group(0)))
+    spans.extend((s, e) for s, e, _ in _iter_compound_matches(text))
+    spans.extend(m.span() for m in _INLINE_OH_SPAN_RE.finditer(text))
     spans.extend(m.span() for m in re.finditer(r"\b\d+(?:\.\d+)*\b", text))
     return spans
 
