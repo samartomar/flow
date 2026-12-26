@@ -1799,6 +1799,23 @@
     audio.close().catch(() => {});
     syncClipButtons();
   }
+  function playbackGain(buffer) {
+    const samples = buffer.getChannelData(0);
+    if (!samples.length) return 1.0;
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const s = samples[i];
+      const a = s < 0 ? -s : s;
+      if (a > peak) peak = a;
+      sumSq += s * s;
+    }
+    if (peak < 1e-4) return 1.0;
+    const rms = Math.sqrt(sumSq / samples.length);
+    const byRms = rms > 1e-4 ? 0.14 / rms : 1.0;
+    const byPeak = 0.78 / peak;
+    return Math.max(1.0, Math.min(10.0, Math.min(byRms, byPeak)));
+  }
   async function playClip(button) {
     const id = button.dataset.id;
     const stop = clip?.id === id;
@@ -1823,8 +1840,11 @@
       const buffer = await audio.decodeAudioData(bytes.buffer);
       if (clip !== request) return;
       const source = audio.createBufferSource();
+      const gain = audio.createGain();
+      gain.gain.value = playbackGain(buffer);
       source.buffer = buffer;
-      source.connect(audio.destination);
+      source.connect(gain);
+      gain.connect(audio.destination);
       source.onended = () => { if (clip === request) stopClip(); };
       source.start();
     } catch (error) {

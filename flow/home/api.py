@@ -510,6 +510,7 @@ class Api:
             ("GET", "/api/settings"): self.settings,
             ("POST", "/api/settings/mic"): self.set_mic,
             ("POST", "/api/settings/mic-order"): self.set_mic_order,
+            ("POST", "/api/settings/mic-volume"): self.set_mic_volume,
             ("POST", "/api/settings/this-mac"): self.set_this_mac,
             ("POST", "/api/settings/report-preview"): self.report_preview,
             ("POST", "/api/settings/build"): self.settings_build,

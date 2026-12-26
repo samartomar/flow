@@ -69,6 +69,40 @@
   padding: 8px 6px 2px;
   border-top: 1px solid var(--line);
 }
+.listening-popover-vol {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--line);
+}
+.listening-vol-label {
+  color: var(--ink-2);
+  font: var(--text-caption);
+}
+.listening-vol-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 150px;
+}
+.listening-vol-control input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 96px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.listening-vol-control input[type="range"]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.listening-vol-val {
+  min-width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font: var(--text-caption);
+}
 .listening-popover-foot .settings-switch { color: var(--ink-2); }
 .settings-body:has(.listening-back) { position: static; }
 .listening-back {
