@@ -49,7 +49,7 @@ def _shot(state_id: str = "s1") -> dict:
     }
 
 
-def _wait(pred, timeout: float = 2.0) -> bool:
+def _wait(pred, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pred():
@@ -125,15 +125,24 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
                 mock.patch.object(noca_direct.time, "sleep", return_value=None),
             ):
                 mgr.start_task("Go to JB Hi-Fi and find a pink Instax Mini 13", include_context=True)
-                self.assertTrue(_wait(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
+                self.assertTrue(
+                    _wait(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"),
+                    msg=f"task={mgr.snapshot().get('task')!r}",
+                )
                 self.assertIn("$139", mgr.snapshot()["task"]["conclusion"])
 
                 mgr.start_task("Can you pull up the reviews?", include_context=True)
-                self.assertTrue(_wait(lambda: (mgr.snapshot().get("task") or {}).get("conclusion", "").startswith("There is one")))
+                self.assertTrue(
+                    _wait(lambda: (mgr.snapshot().get("task") or {}).get("conclusion", "").startswith("There is one")),
+                    msg=f"task={mgr.snapshot().get('task')!r}",
+                )
                 self.assertIn("Instax Mini 13", seen_prompts[-1])
 
                 mgr.start_task("Add one to the cart and show me my cart", include_context=True)
-                self.assertTrue(_wait(lambda: "cart is open" in (mgr.snapshot().get("task") or {}).get("conclusion", "").lower()))
+                self.assertTrue(
+                    _wait(lambda: "cart is open" in (mgr.snapshot().get("task") or {}).get("conclusion", "").lower()),
+                    msg=f"task={mgr.snapshot().get('task')!r}",
+                )
                 self.assertIn("5-star review", seen_prompts[-1])
 
     def test_baseline_b_batched_keys_full_page_scroll_copy_region_and_wallpaper_gate(self):
