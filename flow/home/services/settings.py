@@ -1162,21 +1162,14 @@ class SettingsService:
             if kind is not None:
                 if mac:
                     dictate_apps = dict(profile.dictate_apps)
-                    chosen = dict(getattr(profile, "kinds", {}) or {})
                     if kind in ("", kinds.AUTO):
                         dictate_apps.pop(exe, None)
-                        chosen.pop(exe, None)
-                    elif kind in kinds.LOCAL_STYLES:
-                        dictate_apps[exe] = kind
-                        chosen.pop(exe, None)
                     else:
                         dictate_apps[exe] = kind
-                        chosen[exe] = kind
                     profile.dictate_apps = dictate_apps
-                    profile.kinds = chosen
                     return
                 chosen = dict(getattr(profile, "kinds", {}) or {})
-                if kinds.valid(kind):
+                if kinds.valid(kind) or kind == kinds.SITE:
                     chosen[exe] = kind
                 else:
                     # "" and "auto" both mean: let Flow work it out from the window.

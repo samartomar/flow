@@ -1677,7 +1677,6 @@ class TestWhatRefineWritesIsASetting(unittest.TestCase):
             self.post(h, "/api/settings/apps", {"exe": "mail", "kind": "message"})
             saved = Profile(h.profile.path)
             self.assertEqual(saved.dictate_apps["mail"], "message")
-            self.assertEqual(saved.kinds["mail"], "message")
 
     def test_a_kind_that_is_not_one_is_refused(self):
         h = Pumped(self)
