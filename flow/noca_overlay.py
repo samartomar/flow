@@ -807,6 +807,11 @@ class NocaOverlayController:
         on_pause: Callable[[str], None] | None = None,
         on_resume: Callable[[], None] | None = None,
         on_takeover: Callable[[str], None] | None = None,
+        on_submit: Callable[[str], None] | None = None,
+        on_mic_toggle: Callable[[], None] | None = None,
+        on_approve: Callable[[], None] | None = None,
+        on_approve_all: Callable[[], None] | None = None,
+        on_deny: Callable[[], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
     ) -> None:
         self._enabled = (sys.platform == "darwin") if enabled is None else bool(enabled)
@@ -818,6 +823,11 @@ class NocaOverlayController:
         self._on_pause = on_pause
         self._on_resume = on_resume
         self._on_takeover = on_takeover
+        self._on_submit = on_submit
+        self._on_mic_toggle = on_mic_toggle
+        self._on_approve = on_approve
+        self._on_approve_all = on_approve_all
+        self._on_deny = on_deny
         self._on_event = on_event
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -907,6 +917,33 @@ class NocaOverlayController:
                         self._on_takeover(reason)
                     except Exception:
                         pass
+                elif kind == "command_submitted" and callable(self._on_submit):
+                    text = str(event.get("text") or "").strip()
+                    if text:
+                        try:
+                            self._on_submit(text)
+                        except Exception:
+                            pass
+                elif kind == "mic_toggled" and callable(self._on_mic_toggle):
+                    try:
+                        self._on_mic_toggle()
+                    except Exception:
+                        pass
+                elif kind == "approve_clicked" and callable(self._on_approve):
+                    try:
+                        self._on_approve()
+                    except Exception:
+                        pass
+                elif kind == "approve_all_clicked" and callable(self._on_approve_all):
+                    try:
+                        self._on_approve_all()
+                    except Exception:
+                        pass
+                elif kind == "deny_clicked" and callable(self._on_deny):
+                    try:
+                        self._on_deny()
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -952,6 +989,8 @@ class NocaOverlayController:
         takeover_enabled: bool | None = None,
         takeover_mode: str = "full",
         target_window_rect: list[float] | None = None,
+        pending_request: dict | None = None,
+        mic_active: bool = False,
     ) -> None:
         if not self._enabled:
             return
@@ -975,6 +1014,7 @@ class NocaOverlayController:
             "action_label": action_label,
             "steps": list(steps or []),
             "glow": (not is_passive) if glow is None else bool(glow),
+            "mic_active": bool(mic_active),
             "takeover_enabled": (
                 (not is_passive) and self._takeover_enabled
                 if takeover_enabled is None
@@ -983,11 +1023,24 @@ class NocaOverlayController:
             "takeover_mode": "background_ax" if takeover_mode == "background_ax" else "full",
             "ignore_pids": self._ignore_pids(),
         }
+        if isinstance(pending_request, dict) and pending_request:
+            payload["pending_request"] = {
+                "id": str(pending_request.get("id") or ""),
+                "kind": str(pending_request.get("kind") or "approval"),
+                "title": str(pending_request.get("title") or "Approval needed"),
+                "detail": str(pending_request.get("detail") or pending_request.get("question") or ""),
+            }
         if target_window_rect and len(target_window_rect) == 4:
             payload["target_window_rect"] = target_window_rect
         if pill_frame and len(pill_frame) == 4:
             payload["pill_frame"] = pill_frame
         self._send(payload)
+
+    def duck(self, hidden: bool) -> None:
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            self._send({"cmd": "duck", "hidden": bool(hidden)})
 
     def show_numbers(self, items: list[dict]) -> None:
         if not self._enabled:

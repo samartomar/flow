@@ -5137,6 +5137,21 @@ class CompactPill(tk.Tk):
             def on_takeover(reason: str) -> None:
                 self._schedule_ui(lambda: self._handle_noca_overlay_takeover(reason))
 
+            def on_submit(text: str) -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_submit(text))
+
+            def on_mic_toggle() -> None:
+                self._schedule_ui(self._handle_noca_overlay_mic_toggle)
+
+            def on_approve() -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_approve(approve_all=False))
+
+            def on_approve_all() -> None:
+                self._schedule_ui(lambda: self._handle_noca_overlay_approve(approve_all=True))
+
+            def on_deny() -> None:
+                self._schedule_ui(self._handle_noca_overlay_deny)
+
             def on_event(ev: dict) -> None:
                 ev_kind = ev.get("event")
                 if ev_kind in ("takeover", "paused"):
@@ -5154,6 +5169,11 @@ class CompactPill(tk.Tk):
                 on_pause=on_pause,
                 on_resume=on_resume,
                 on_takeover=on_takeover,
+                on_submit=on_submit,
+                on_mic_toggle=on_mic_toggle,
+                on_approve=on_approve,
+                on_approve_all=on_approve_all,
+                on_deny=on_deny,
                 on_event=on_event,
             )
             self._noca_overlay = overlay
@@ -5161,6 +5181,8 @@ class CompactPill(tk.Tk):
         if mgr is not None and getattr(self, "_noca_overlay_bound_mgr", None) is not mgr:
             if callable(getattr(mgr, "set_overlay_callback", None)):
                 mgr.set_overlay_callback(overlay.emit_action)
+            if callable(getattr(mgr, "set_hud_duck_callback", None)):
+                mgr.set_hud_duck_callback(overlay.duck)
             self._noca_overlay_bound_mgr = mgr
         return overlay
 
@@ -5182,6 +5204,7 @@ class CompactPill(tk.Tk):
     def _sync_noca_overlay(self, mgr, task: dict | None) -> None:
         status = (task or {}).get("status") if task else ""
         cont = getattr(self, "_noca_continuous_active", False) is True
+        mic_active = bool(getattr(self, "_noca_capture", "") or cont)
         pill_frame = self._noca_pill_frame()
         if task and status in ("planning", "running", "awaiting_input"):
             overlay = self._ensure_noca_overlay()
@@ -5201,6 +5224,8 @@ class CompactPill(tk.Tk):
                 takeover_enabled=True,
                 takeover_mode="background_ax" if task.get("background_ax") else "full",
                 target_window_rect=task.get("target_window_rect"),
+                pending_request=task.get("pending_request"),
+                mic_active=mic_active,
             )
             return
         if task and status == "paused":
@@ -5215,11 +5240,12 @@ class CompactPill(tk.Tk):
                     summary=(
                         live_words
                         if live_words
-                        else str(task.get("action_label") or 'Paused — click Resume or say "continue"')
+                        else str(task.get("action_label") or 'Paused — click Carry on or say "continue"')
                     ),
                     glow=False,
                     pill_frame=pill_frame,
                     takeover_enabled=False,
+                    mic_active=mic_active,
                 )
             return
         if cont:
@@ -5234,11 +5260,12 @@ class CompactPill(tk.Tk):
                         overlay.update_state(
                             active=True,
                             status="failed",
-                            summary=" ".join(raw_sum.split())[:140],
+                            summary=" ".join(raw_sum.split())[:220],
                             summary_is_error=True,
                             glow=False,
                             pill_frame=pill_frame,
                             takeover_enabled=False,
+                            mic_active=False,
                         )
                     return
                 overlay = self._ensure_noca_overlay()
@@ -5249,11 +5276,12 @@ class CompactPill(tk.Tk):
                     active=True,
                     status="listening",
                     query=live_words,
-                    summary=" ".join(raw_sum.split())[:90],
+                    summary=" ".join(raw_sum.split())[:180],
                     summary_is_error=True,
                     glow=False,
                     pill_frame=pill_frame,
                     takeover_enabled=False,
+                    mic_active=mic_active,
                 )
                 return
             overlay = self._ensure_noca_overlay()
@@ -5262,7 +5290,7 @@ class CompactPill(tk.Tk):
             last_summary = ""
             if task and status == "succeeded":
                 raw_sum = str(task.get("conclusion") or "").strip()
-                last_summary = raw_sum.splitlines()[0][:80] if raw_sum else ""
+                last_summary = " ".join(raw_sum.split())[:320] if raw_sum else ""
             live_words = (getattr(self, "_hold_words", "") or "").strip()
             overlay.update_state(
                 active=True,
@@ -5273,6 +5301,7 @@ class CompactPill(tk.Tk):
                 glow=False,
                 pill_frame=pill_frame,
                 takeover_enabled=False,
+                mic_active=mic_active,
             )
             return
         if task and status == "failed":
@@ -5282,11 +5311,12 @@ class CompactPill(tk.Tk):
                 overlay.update_state(
                     active=True,
                     status="failed",
-                    summary=" ".join(raw_sum.split())[:140],
+                    summary=" ".join(raw_sum.split())[:220],
                     summary_is_error=True,
                     glow=False,
                     pill_frame=pill_frame,
                     takeover_enabled=False,
+                    mic_active=False,
                 )
             return
         if task and status == "succeeded":
@@ -5296,10 +5326,11 @@ class CompactPill(tk.Tk):
                 overlay.update_state(
                     active=True,
                     status="done",
-                    summary=raw_sum.splitlines()[0][:90],
+                    summary=" ".join(raw_sum.split())[:320],
                     glow=False,
                     pill_frame=pill_frame,
                     takeover_enabled=False,
+                    mic_active=False,
                 )
             return
         self._hide_noca_overlay()
@@ -5369,6 +5400,92 @@ class CompactPill(tk.Tk):
         label = "Took over (Esc) — NOCA stopped" if reason == "escape" else "Took over — NOCA stopped"
         self._say(label)
         self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_submit(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if not clean:
+            return
+        self._log_noca("hud_submit", text=clean)
+        mgr = self._noca_manager()
+        if mgr is None:
+            return
+        snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+        task = (snap.get("task") or {}) if isinstance(snap, dict) else {}
+        status = str(task.get("status") or "")
+        req = task.get("pending_request") or {}
+        req_id = str(req.get("id") or "")
+        try:
+            if status in ("planning", "running") and callable(getattr(mgr, "replan_task", None)):
+                mgr.replan_task(clean)
+            elif status == "awaiting_input" and req_id:
+                if req.get("kind") == "question":
+                    mgr.answer(req_id, clean)
+                else:
+                    from . import noca as noca_mod
+                    dec = noca_mod.parse_voice_decision(clean)
+                    if dec == "approve_all":
+                        mgr.approve(req_id, approve_all=True)
+                    elif dec == "approve":
+                        mgr.approve(req_id, approve_all=False)
+                    elif dec == "deny":
+                        mgr.deny(req_id)
+                    elif dec == "stop":
+                        mgr.stop_task()
+                    else:
+                        mgr.replan_task(clean)
+            elif status == "paused" and callable(getattr(mgr, "resume_paused_task", None)):
+                mgr.resume_paused_task(clean)
+            else:
+                mgr.start_task(clean, include_context=True)
+        except Exception as exc:
+            if callable(getattr(self, "_show_noca_error_hud", None)):
+                self._show_noca_error_hud(str(exc))
+            return
+        if callable(getattr(self, "_sync_noca_overlay", None)):
+            snap_after = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+            self._sync_noca_overlay(mgr, snap_after.get("task") if isinstance(snap_after, dict) else None)
+        if callable(getattr(self, "_sync_noca_card", None)):
+            self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_mic_toggle(self) -> None:
+        self._log_noca("hud_mic_toggle")
+        if getattr(self, "_noca_continuous_active", False) or getattr(self, "_noca_capture", ""):
+            self._stop_noca_continuous("NOCA voice paused")
+            return
+        if callable(getattr(self, "_activate_noca_capsule", None)):
+            self._activate_noca_capsule()
+
+    def _handle_noca_overlay_approve(self, *, approve_all: bool = False) -> None:
+        self._log_noca("hud_approve", approve_all=approve_all)
+        mgr = self._noca_manager()
+        if mgr is None:
+            return
+        snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+        req = ((snap.get("task") or {}).get("pending_request") or {}) if isinstance(snap, dict) else {}
+        req_id = str(req.get("id") or "")
+        if req_id:
+            mgr.approve(req_id, approve_all=approve_all)
+        if callable(getattr(self, "_sync_noca_overlay", None)):
+            snap_after = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+            self._sync_noca_overlay(mgr, snap_after.get("task") if isinstance(snap_after, dict) else None)
+        if callable(getattr(self, "_sync_noca_card", None)):
+            self._sync_noca_card(force=False)
+
+    def _handle_noca_overlay_deny(self) -> None:
+        self._log_noca("hud_deny")
+        mgr = self._noca_manager()
+        if mgr is None:
+            return
+        snap = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+        req = ((snap.get("task") or {}).get("pending_request") or {}) if isinstance(snap, dict) else {}
+        req_id = str(req.get("id") or "")
+        if req_id:
+            mgr.deny(req_id)
+        if callable(getattr(self, "_sync_noca_overlay", None)):
+            snap_after = mgr.snapshot() if callable(getattr(mgr, "snapshot", None)) else {}
+            self._sync_noca_overlay(mgr, snap_after.get("task") if isinstance(snap_after, dict) else None)
+        if callable(getattr(self, "_sync_noca_card", None)):
+            self._sync_noca_card(force=False)
 
     def _stop_noca_continuous(self, message: str = "") -> None:
         self._noca_continuous_active = False
@@ -5752,7 +5869,7 @@ class CompactPill(tk.Tk):
             needs_setup_card = status == "failed" and any(
                 k in err_low for k in ("local model", "permission", "settings")
             )
-            if status != "awaiting_input" and not needs_setup_card:
+            if not needs_setup_card:
                 if self._panel_mode == NOCA_TASK:
                     self._close_panel()
                 self._draw()

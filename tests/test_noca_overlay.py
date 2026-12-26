@@ -498,17 +498,17 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
         run_sync(task={"task_id": "t1", "status": "succeeded", "query": "Open Calculator", "conclusion": "Done."})
         self.assertEqual(len(closed), 2)
 
-        # Awaiting input -> STILL opens approval/question card
+        # Awaiting input -> suppressed on bottom pill because Top Command Bar renders inline Allow/Deny.
         p_wait = run_sync(task={
             "task_id": "t1", "status": "awaiting_input", "query": "Send email",
             "pending_request": {"id": "r1", "kind": "approval", "title": "Approve click", "detail": "Click Send"},
         })
-        self.assertEqual(len(closed), 2)
+        self.assertEqual(len(closed), 3)
         self.assertEqual(p_wait._card_title, "Approve click")
 
         # Notice (e.g. Install NOCA) -> STILL opens card
         p_notice = run_sync(task=None, notice="Install NOCA first.")
-        self.assertEqual(len(closed), 2)
+        self.assertEqual(len(closed), 3)
         self.assertEqual(p_notice._panel_result, "Install NOCA first.")
 
     def test_debug_log_writes_and_rotates_only_when_enabled(self):
@@ -1651,6 +1651,97 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
         pill_tail._noca_last_spoken = "Pressing Idle status button to activate runner"  # 7 words
         CompactPill._pump_noca_continuous(pill_tail)
         self.assertEqual(started, [])
+
+    def test_top_command_bar_events_duck_and_pending_request(self):
+        sent: list[dict] = []
+        seen_events: list[tuple[str, object]] = []
+        ctrl = noca_overlay.NocaOverlayController(
+            enabled=True,
+            on_submit=lambda t: seen_events.append(("submit", t)),
+            on_mic_toggle=lambda: seen_events.append(("mic", None)),
+            on_approve=lambda: seen_events.append(("approve", None)),
+            on_approve_all=lambda: seen_events.append(("approve_all", None)),
+            on_deny=lambda: seen_events.append(("deny", None)),
+        )
+        ctrl._send = lambda payload: sent.append(payload) or True
+        ctrl._ensure_started = lambda: True
+        ctrl._proc = SimpleNamespace(poll=lambda: None)
+
+        ctrl.update_state(
+            active=True,
+            status="awaiting_input",
+            query="Set wallpaper",
+            pending_request={"id": "req-1", "kind": "approval", "title": "Confirm wallpaper", "detail": "Change desktop wallpaper"},
+            mic_active=True,
+        )
+        self.assertEqual(sent[-1]["pending_request"]["id"], "req-1")
+        self.assertTrue(sent[-1]["mic_active"])
+
+        ctrl.duck(True)
+        ctrl.duck(False)
+        self.assertEqual(sent[-2], {"cmd": "duck", "hidden": True})
+        self.assertEqual(sent[-1], {"cmd": "duck", "hidden": False})
+
+        import io
+        fake_stdout = io.StringIO(
+            '\n'.join([
+                json.dumps({"event": "command_submitted", "text": "pull up reviews"}),
+                json.dumps({"event": "mic_toggled"}),
+                json.dumps({"event": "approve_clicked"}),
+                json.dumps({"event": "approve_all_clicked"}),
+                json.dumps({"event": "deny_clicked"}),
+            ]) + '\n'
+        )
+        ctrl._read_loop(SimpleNamespace(stdout=fake_stdout))
+        self.assertEqual(
+            seen_events,
+            [
+                ("submit", "pull up reviews"),
+                ("mic", None),
+                ("approve", None),
+                ("approve_all", None),
+                ("deny", None),
+            ],
+        )
+
+        # Verify CompactPill._handle_noca_overlay_submit routes running/paused/awaiting/idle
+        routed: list[tuple] = []
+        fake_mgr = SimpleNamespace(
+            snapshot=lambda: {"task": {"status": "running"}},
+            replan_task=lambda t: routed.append(("replan", t)),
+            start_task=lambda t, include_context=False: routed.append(("start", t, include_context)),
+            resume_paused_task=lambda t="": routed.append(("resume", t)),
+            approve=lambda rid, approve_all=False: routed.append(("approve", rid, approve_all)),
+            deny=lambda rid: routed.append(("deny", rid)),
+            answer=lambda rid, t: routed.append(("answer", rid, t)),
+        )
+        pill = SimpleNamespace(
+            _log_noca=lambda *_a, **_kw: None,
+            _noca_manager=lambda: fake_mgr,
+            _sync_noca_overlay=lambda *_a: None,
+            _sync_noca_card=lambda **_kw: None,
+            _show_noca_error_hud=lambda *_a: None,
+        )
+        CompactPill._handle_noca_overlay_submit(pill, "find black instead")
+        fake_mgr.snapshot = lambda: {"task": {"status": "paused"}}
+        CompactPill._handle_noca_overlay_submit(pill, "go to reviews")
+        fake_mgr.snapshot = lambda: {"task": {"status": "succeeded"}}
+        CompactPill._handle_noca_overlay_submit(pill, "open cart")
+        fake_mgr.snapshot = lambda: {"task": {"status": "awaiting_input", "pending_request": {"id": "r2", "kind": "approval"}}}
+        CompactPill._handle_noca_overlay_submit(pill, "approve")
+        CompactPill._handle_noca_overlay_approve(pill, approve_all=True)
+        CompactPill._handle_noca_overlay_deny(pill)
+        self.assertEqual(
+            routed,
+            [
+                ("replan", "find black instead"),
+                ("resume", "go to reviews"),
+                ("start", "open cart", True),
+                ("approve", "r2", False),
+                ("approve", "r2", True),
+                ("deny", "r2"),
+            ],
+        )
 
 
 if __name__ == "__main__":
