@@ -184,6 +184,42 @@ class NativeMacController:
         binary = self._binary_override if self._binary_override is not None else ensure_ctrl_binary()
         return binary is not None and Path(binary).is_file()
 
+    def permissions(self, *, timeout: float = 1.5, force: bool = False) -> dict[str, bool]:
+        """Return cached TCC permissions reported by `flow-noca-ctrl` (`health`)."""
+        now = time.monotonic()
+        cached = getattr(self, "_perm_cache", None)
+        cached_at = float(getattr(self, "_perm_cache_at", 0.0) or 0.0)
+        if not force and isinstance(cached, dict) and (now - cached_at) < 5.0:
+            return dict(cached)
+        if not self.available():
+            out = {"screen_access": False, "ax_trusted": False, "post_access": False}
+            self._perm_cache = out
+            self._perm_cache_at = now
+            return dict(out)
+        resp = self._send_command({"cmd": "health"}, timeout=timeout)
+        if not isinstance(resp, dict) or not resp.get("ok"):
+            out = {"screen_access": False, "ax_trusted": False, "post_access": False}
+        else:
+            out = {
+                "screen_access": bool(resp.get("screen_access")),
+                "ax_trusted": bool(resp.get("ax_trusted")),
+                "post_access": bool(resp.get("post_access")),
+            }
+        self._perm_cache = out
+        self._perm_cache_at = now
+        return dict(out)
+
+    def can_capture(self) -> bool:
+        """Return True when native helper is available and holds Screen Recording access."""
+        return self.available() and bool(self.permissions().get("screen_access"))
+
+    def can_act(self) -> bool:
+        """Return True when native helper is available and holds Accessibility/post access."""
+        if not self.available():
+            return False
+        perms = self.permissions()
+        return bool(perms.get("ax_trusted") or perms.get("post_access"))
+
     def _should_mask_password_fields(self) -> bool:
         if callable(self._mask_password_fn):
             try:
@@ -364,7 +400,7 @@ class NativeMacController:
             cmd: dict[str, Any] = {
                 "cmd": "capture",
                 "exclude_pids": self._exclude_pids(),
-                "max_edge": int(body.get("max_edge") or 1280),
+                "max_edge": int(params.get("max_edge") or body.get("max_edge") or 1280),
                 "format": str(params.get("format") or body.get("format") or "jpeg"),
                 "quality": float(body.get("quality") or 0.78),
                 "mask_password_fields": bool(body.get("mask_password_fields", self._should_mask_password_fields())),

@@ -358,5 +358,122 @@ class GuideCutoffAndTtsEchoTest(unittest.TestCase):
         self.assertFalse(noca.is_tts_echo("open calculator", spoken, 2.0))
 
 
+class TccRoutingAndOneGoBatchTest(unittest.TestCase):
+    def test_native_ctrl_without_ax_does_not_hijack_computer_controller(self) -> None:
+        seen_use_native: list[bool] = []
+
+        class _NoAxNative:
+            def available(self) -> bool:
+                return True
+
+            def can_capture(self) -> bool:
+                return True
+
+            def can_act(self) -> bool:
+                return False
+
+            def release_modifiers(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                pass
+
+        with mock.patch.object(sys, "platform", "darwin"):
+            mgr = noca.NocaManager(native_ctrl=_NoAxNative())
+            with (
+                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+            ):
+                mgr.start_task("find the blue square", auto_approve=True)
+                for _ in range(100):
+                    if seen_use_native:
+                        break
+                    time.sleep(0.02)
+        self.assertEqual(seen_use_native, [False])
+
+    def test_split_up_to_next_look_allows_open_app_plus_keyboard_in_one_go(self) -> None:
+        batch = [
+            {"action": "open_app", "app": "Calculator"},
+            {"action": "wait", "ms": 200},
+            {"action": "type_text", "text": "123+456="},
+            {"action": "key_press", "key": "return"},
+            {"action": "click", "x": 500, "y": 500},
+        ]
+        prefix = noca_direct.split_up_to_next_look(batch)
+        self.assertEqual(len(prefix), 4)
+        self.assertEqual([a["action"] for a in prefix], ["open_app", "wait", "type_text", "key_press"])
+
+    def test_noca_fast_matches_calculator_calculate_phrasing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            (base / "Calculator.app").mkdir()
+            cmd = noca_fast.match_fast_compound_command(
+                "Open calculator and calculate 123 plus 456.",
+                search_dirs=(base,),
+            )
+            self.assertEqual(cmd, {"kind": "app_type", "app": "Calculator", "text": "123+456=", "submit": False})
+
+    def test_localized_luma_diff_detects_small_change_and_skips_settle_when_done(self) -> None:
+        # 1. Small localized 2-cell change (like Calculator digits) confirms change & respects <=0.45s cap.
+        g0 = np.zeros((36, 64), dtype=np.uint8)
+        g1 = np.zeros((36, 64), dtype=np.uint8)
+        g1[10, 20] = 40
+        g1[10, 21] = 40
+        luma0_b64 = base64.b64encode(g0.tobytes()).decode("ascii")
+        spans: list[dict] = []
+
+        def _computer(method: str, route: str, payload=None, timeout=5.0):
+            if method == "GET":
+                return {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s1"},
+                            "geometry": {"image_width_px": 896, "image_height_px": 588, "display_scale": 1.0},
+                            "image": {"base64": "YWJj", "media_type": "image/jpeg"},
+                            "luma": {"base64": luma0_b64, "width": 64, "height": 36},
+                            "front_window": {"app_name": "Calculator", "title": "Calculator", "window_id": 1},
+                        }
+                    },
+                }
+            return {"ok": True, "data": {"results": [{"dispatched": True}]}}
+
+        llm_calls = [0]
+
+        def _llm(_msgs):
+            llm_calls[0] += 1
+            if llm_calls[0] == 1:
+                return json.dumps({"actions": [{"action": "type_text", "text": "789"}], "done": False})
+            return json.dumps({"actions": [], "done": True, "reply": "Done."})
+
+        runner = noca_direct.DirectVisionRunner(
+            computer_fn=_computer,
+            llm_fn=_llm,
+            approval_mode="auto",
+            luma_poll_fn=lambda: (g1.tobytes(), 64, 36, {"app_name": "Calculator", "title": "Calculator", "window_id": 1}),
+            sleep_fn=lambda _s: None,
+            on_ledger_span=spans.append,
+        )
+        res = runner.run("press 789")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(spans[0]["verdict"], "confirmed")
+        self.assertLess(spans[0]["settle_ms"], 450.0)
+
+        # 2. When done=True, settle polling is skipped completely.
+        poll_hits = [0]
+        runner2 = noca_direct.DirectVisionRunner(
+            computer_fn=_computer,
+            llm_fn=lambda _m: json.dumps({"actions": [{"action": "type_text", "text": "123+456="}], "done": True, "reply": "Calculated."}),
+            approval_mode="auto",
+            luma_poll_fn=lambda: (poll_hits.__setitem__(0, poll_hits[0] + 1) or (g1.tobytes(), 64, 36, None)),
+            sleep_fn=lambda _s: None,
+        )
+        res2 = runner2.run("calculate 123+456")
+        self.assertEqual(res2["status"], "succeeded")
+        self.assertEqual(poll_hits[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

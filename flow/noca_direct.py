@@ -133,8 +133,8 @@ Allowed actions:
 Each action may include an optional short "why" narration string (<=80 chars).
 
 Rules:
-1. Batch safe sequential actions in one turn (for example: click a search input, type_text, key_press "return"; or multiple arrow keys in a row).
-2. Never guess coordinates after a page load, navigation, or menu open — wait for the next screenshot.
+1. Understand the full task first and execute the COMPLETE sequence in ONE turn whenever possible (for example: open_app + type_text + key_press "return"; or click a search input + type_text + key_press "return"; or multiple arrow keys in a row).
+2. Prefer keyboard input over clicking individual keys/buttons one by one (for example: in Calculator use `open_app` "Calculator" + `type_text` "123+456=" + `key_press` "return" in ONE turn instead of clicking 8 buttons!). Never guess raw screen coordinates after a page load, navigation, or menu open.
 3. Set "needs_confirm": true and explain in "confirm_reason" before irreversible/sensitive actions (sending messages/emails, paying/checkout, deleting files, publishing, changing system wallpaper/settings, logging out).
 4. Set "done": true with a concise, factual 1-sentence "reply" in the SAME turn whenever your action batch finishes the user's request (do NOT take an extra turn just to say done). Include exact values visible on screen.
 5. Set "fallback_to_noca": true (with empty actions) ONLY if the task strictly requires terminal commands, local scripting, or deep multi-page headless research.
@@ -347,25 +347,30 @@ def split_up_to_next_look(actions: list[dict]) -> list[dict]:
     """Return the safe action prefix to execute before taking a fresh screenshot.
 
     Allows:
+    - `open_app` followed by `wait` / `type_text` / `key_press` / `hotkey` (1-turn app launch + keyboard task!)
     - `click` followed by `type_text` / `key_press` / `hotkey` / `wait` (1-turn search/form submit)
     - Sequences of `key_press`, `hotkey`, `scroll`, `type_text`, `wait` (e.g. batched arrow moves)
     Stops:
-    - Immediately after `open_app`, `open_url`, `copy_region`, or `zoom_click`
-    - Right before a second pointer action once a prior click or state-changing action ran
+    - Immediately after `open_url`, `copy_region`, or `zoom_click`
+    - Right before a second pointer action once a prior click, `open_app`, or state-changing action ran
     """
     if not actions:
         return []
     out: list[dict] = []
     saw_pointer = False
     saw_state_change = False
+    saw_open_app = False
     for act in actions[:MAX_ACTIONS_PER_ROUND]:
         name = str(act.get("action") or "").lower()
         is_pointer = name in _POINTER_ACTIONS
-        if is_pointer and (saw_pointer or saw_state_change):
+        if is_pointer and (saw_pointer or saw_state_change or saw_open_app):
             break
         out.append(act)
-        if name in ("open_app", "open_url", "copy_region", "zoom_click"):
+        if name in ("open_url", "copy_region", "zoom_click"):
             break
+        if name == "open_app":
+            saw_open_app = True
+            continue
         if is_pointer:
             saw_pointer = True
         elif name == "key_press" and str(act.get("key") or "").lower() in _STATE_CHANGING_KEYS:
@@ -1843,6 +1848,12 @@ class DirectVisionRunner:
             steps = [{**s, "status": "completed"} for s in steps]
             ledger.append(batch_summary)
 
+            if parsed["done"]:
+                self._emit_span(_span("done"))
+                final_reply = parsed["reply"] or parsed["thought"] or "Done."
+                self._history.add(query, "; ".join(ledger[-4:]), final_reply)
+                return {"status": "succeeded", "conclusion": final_reply, "used_requests": used_rounds}
+
             verdict = "unverified"
             initial_luma_obj = state.get("luma") if isinstance(state.get("luma"), dict) else None
             initial_luma_grid = None
@@ -1860,13 +1871,14 @@ class DirectVisionRunner:
             if self._luma_poll_fn is not None and initial_luma_grid is not None:
                 import numpy as _np
                 t_settle = time.monotonic()
-                self._sleep(0.12)
-                waited = 0.12
+                deadline = t_settle + 0.35
+                self._sleep(0.08)
                 prev_grid = initial_luma_grid
                 last_grid = initial_luma_grid
                 after_win: dict | None = None
                 saw_change = False
-                while waited <= 0.85:
+                init_body = initial_luma_grid[2:, :].astype(_np.int16)
+                while time.monotonic() < deadline:
                     try:
                         lp = self._luma_poll_fn()
                     except Exception:
@@ -1878,18 +1890,22 @@ class DirectVisionRunner:
                     if not lb or len(lb) != lw * lh:
                         break
                     cur_grid = _np.frombuffer(lb, dtype=_np.uint8).reshape((lh, lw))
-                    step_diff = float(_np.abs(cur_grid.astype(_np.int16) - prev_grid.astype(_np.int16)).mean())
-                    total_diff = float(_np.abs(cur_grid.astype(_np.int16) - initial_luma_grid.astype(_np.int16)).mean())
-                    if total_diff >= 0.45:
+                    cur_body = cur_grid[2:, :].astype(_np.int16)
+                    prev_body = prev_grid[2:, :].astype(_np.int16)
+                    total_diff = _np.abs(cur_body - init_body)
+                    step_diff = _np.abs(cur_body - prev_body)
+                    changed_cells = int((total_diff >= 10).sum())
+                    max_cell = int(total_diff.max()) if total_diff.size else 0
+                    step_changed = int((step_diff >= 10).sum())
+                    if changed_cells >= 2 or max_cell >= 20:
                         saw_change = True
                     last_grid = cur_grid
-                    if saw_change and step_diff < 0.8:
+                    if saw_change and step_changed <= 1:
                         break
                     prev_grid = cur_grid
-                    if waited >= 0.85:
+                    if time.monotonic() >= deadline:
                         break
-                    self._sleep(0.08)
-                    waited += 0.08
+                    self._sleep(0.05)
                 settle_ms = (time.monotonic() - t_settle) * 1000.0
                 win_changed = bool(
                     isinstance(before_win, dict)
@@ -1900,11 +1916,13 @@ class DirectVisionRunner:
                         or before_win.get("bundle_id") != after_win.get("bundle_id")
                     )
                 )
-                luma_diff = float(_np.abs(last_grid.astype(_np.int16) - initial_luma_grid.astype(_np.int16)).mean())
+                final_diff = _np.abs(last_grid[2:, :].astype(_np.int16) - init_body)
+                final_changed_cells = int((final_diff >= 10).sum())
+                final_max_cell = int(final_diff.max()) if final_diff.size else 0
                 if win_changed:
                     verdict = "confirmed"
                     ledger.append("VERIFIED: window changed")
-                elif luma_diff >= 0.35 or saw_change:
+                elif saw_change or final_changed_cells >= 2 or final_max_cell >= 20:
                     verdict = "confirmed"
                     ledger.append("VERIFIED: visible change detected")
                 else:

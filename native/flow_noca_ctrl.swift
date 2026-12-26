@@ -908,6 +908,9 @@ private func postClick(at pt: CGPoint, button: String, count: Int) {
 
 private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [String: Any] {
     let reqId = cmd["id"]
+    if !AXIsProcessTrusted() && !CGPreflightPostEventAccess() {
+        return errorResponse(id: reqId, code: "accessibility_denied", message: "Accessibility permission is required")
+    }
     let rawActions = (cmd["actions"] as? [[String: Any]]) ?? []
     let glide = boolVal(cmd["glide"]) ?? true
     let restoreHome: CGPoint? = {
@@ -1421,6 +1424,16 @@ struct FlowNocaCtrl {
             let reqId = obj["id"]
             let cmd = (obj["cmd"] as? String) ?? ""
             switch cmd {
+            case "health":
+                let resp: [String: Any] = [
+                    "ok": true,
+                    "screen_access": CGPreflightScreenCaptureAccess(),
+                    "ax_trusted": AXIsProcessTrusted(),
+                    "post_access": CGPreflightPostEventAccess(),
+                ]
+                var out = resp
+                if let reqId = reqId { out["id"] = reqId }
+                emitJSON(out)
             case "capture":
                 emitJSON(handleCapture(obj, state: state))
             case "actions":

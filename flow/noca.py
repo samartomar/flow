@@ -5155,16 +5155,31 @@ class NocaManager:
                     "_computer_request" in self.__dict__
                     or type(self)._computer_request is not NocaManager._computer_request
                 )
+                native_can_capture = False
+                native_can_act = False
+                if sys.platform == "darwin" and self._native_ctrl_available() and self._native_ctrl is not None:
+                    cap_fn = getattr(self._native_ctrl, "can_capture", None)
+                    act_fn = getattr(self._native_ctrl, "can_act", None)
+                    if callable(cap_fn) and callable(act_fn):
+                        native_can_capture = bool(cap_fn())
+                        native_can_act = bool(act_fn())
+                    elif self._native_ctrl_injected:
+                        native_can_capture = True
+                        native_can_act = True
+                # Only route full Direct Vision (capture + actions) through flow-noca-ctrl when
+                # it holds BOTH Screen Recording and Accessibility/post permissions. Never hijack
+                # actions away from computer_controller when flow-noca-ctrl lacks Accessibility!
                 use_native = (
                     sys.platform == "darwin"
                     and not computer_patched
-                    and self._native_ctrl_available()
+                    and native_can_capture
+                    and native_can_act
                 )
-                if not use_native:
+                if not use_native and not bool(services.get("computer_ready")):
                     use_native = (
-                        (not bool(services.get("computer_ready")))
-                        and (self._native_ctrl_injected or not self.installed)
-                        and self._native_ctrl_available()
+                        (self._native_ctrl_injected or not self.installed)
+                        and native_can_capture
+                        and native_can_act
                     )
                 direct_eligible = (
                     (bool(services.get("computer_ready")) or use_native)
@@ -5591,8 +5606,15 @@ class NocaManager:
         last_shot_b64: list[str] = [""]
         native_ctrl = self._native_ctrl if use_native else None
 
+        local_model = not is_remote_endpoint(str(model.get("base_url") or ""))
+        preferred_max_edge = 896 if local_model else 1280
+
         def _dispatch_computer(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
             if native_ctrl is not None:
+                if method == "GET" and str(route).startswith("/screenshot") and "luma_only" not in str(route):
+                    p = dict(payload) if isinstance(payload, dict) else {}
+                    p.setdefault("max_edge", preferred_max_edge)
+                    return native_ctrl.request(method, route, payload=p, timeout=timeout)
                 return native_ctrl.request(method, route, payload=payload, timeout=timeout)
             return self._computer_request(method, route, payload=payload, timeout=timeout)
 
@@ -5875,12 +5897,18 @@ class NocaManager:
             except Exception:
                 hud_pid_excluded = False
 
+        luma_ctrl = None
+        if sys.platform == "darwin" and self._native_ctrl is not None:
+            cap_fn = getattr(self._native_ctrl, "can_capture", None)
+            if native_ctrl is not None or (callable(cap_fn) and cap_fn()):
+                luma_ctrl = self._native_ctrl
+
         def _luma_poll():
-            if native_ctrl is None:
+            if luma_ctrl is None:
                 return None
             route = f"/screenshot/?luma_only=1&root_id={locked_root}" if locked_root else "/screenshot/?luma_only=1"
             try:
-                shot_env = native_ctrl.request("GET", route, timeout=1.5)
+                shot_env = luma_ctrl.request("GET", route, timeout=1.5)
                 state = ((shot_env.get("data") or {}).get("state")) or {}
                 luma = state.get("luma")
                 if not isinstance(luma, dict) or not luma.get("base64"):
@@ -5892,6 +5920,18 @@ class NocaManager:
                 return raw_luma, lw, lh, fw
             except Exception:
                 return None
+
+        def _compress_for_model(raw_b64: str, media_type: str) -> tuple[str, str]:
+            geom = latest_geometry[0]
+            if media_type.lower() == "image/jpeg" and isinstance(geom, dict):
+                gw = int(geom.get("image_width_px") or 0)
+                gh = int(geom.get("image_height_px") or 0)
+                if 0 < max(gw, gh) <= preferred_max_edge:
+                    return raw_b64, media_type
+            try:
+                return noca_direct.compress_screenshot_b64(raw_b64, media_type, max_edge=preferred_max_edge)
+            except TypeError:
+                return noca_direct.compress_screenshot_b64(raw_b64, media_type)
 
         runner = noca_direct.DirectVisionRunner(
             computer_fn=_tracked_computer_request,
@@ -5907,11 +5947,12 @@ class NocaManager:
             on_approval_request=_on_approval,
             copy_region_fn=native_ctrl.copy_region if native_ctrl is not None else None,
             zoom_refine_fn=_zoom_refine,
+            compress_fn=noca_direct.compress_screenshot_b64 if not local_model else _compress_for_model,
             ax_snapshot_fn=_ax_snapshot,
             env_context_fn=_env_context,
             ax_press_fn=_ax_press,
             fresh_capture_fn=_fresh_capture,
-            luma_poll_fn=_luma_poll if native_ctrl is not None else None,
+            luma_poll_fn=_luma_poll if luma_ctrl is not None else None,
             on_ledger_span=_on_ledger_span,
             native_capture_excludes_hud=bool(native_ctrl is not None and hud_pid_excluded),
         )

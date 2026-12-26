@@ -104,7 +104,7 @@ _BARE_SEARCH_RE = re.compile(
 )
 _OPEN_AND_TYPE_RE = re.compile(
     r"^(?:please\s+)?(?:open|launch|switch\s+to|in)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,36}?)"
-    r"(?:\s+app)?(?:\s+and|\s+then|,)?\s+(?:press|type|enter|write|hit)\s+(?P<payload>.+?)[.!?]*$",
+    r"(?:\s+app)?(?:\s+and|\s+then|,)?\s+(?:press|type|enter|write|hit|calculate|compute|solve|do)\s+(?P<payload>.+?)[.!?]*$",
     re.I,
 )
 _EXACT_AX_CLICK_RE = re.compile(
@@ -211,6 +211,12 @@ def match_fast_compound_command(
                 if app_key == "calculator":
                     calc = normalize_calculator_keys(payload)
                     if calc:
+                        if (
+                            re.search(r"\b(?:calculate|compute|solve)\b", raw, re.I)
+                            and any(op in calc for op in "+-*/")
+                            and "=" not in calc
+                        ):
+                            calc += "="
                         return {"kind": "app_type", "app": "Calculator", "text": calc, "submit": False}
                     return None
                 hk = _KNOWN_HOTKEYS.get(payload.lower())
