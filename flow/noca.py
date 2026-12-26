@@ -4951,7 +4951,7 @@ class NocaManager:
                 }
                 task["status"] = "paused"
                 task["step_label"] = "Paused"
-                task["action_label"] = 'Paused — click Carry on or say "continue"'
+                task["action_label"] = 'Paused — click Resume or say "continue"'
                 task["pending_request"] = None
                 self._revision += 1
         if runner is not None:
