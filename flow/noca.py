@@ -40,7 +40,7 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
 
 _NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
@@ -2621,6 +2621,7 @@ class NocaManager:
         on_overlay_event=None,
         vault=None,
         native_ctrl: noca_native.NativeMacController | None = None,
+        ledger: noca_ledger.LatencyLedger | None = None,
     ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
@@ -2628,6 +2629,7 @@ class NocaManager:
         self._on_change = on_change
         self._on_overlay_event = on_overlay_event
         self._vault = vault
+        self._ledger = ledger if ledger is not None else noca_ledger.LatencyLedger(path=self.state_dir / "ledger.jsonl")
         self._undo_stack: list[dict] = []
         self._active_role_models: dict[str, dict] = {}
         self._last_scroll: tuple[str, float] | None = None
@@ -5555,6 +5557,10 @@ class NocaManager:
 
         def _on_ledger_span(span: dict) -> None:
             try:
+                self._ledger.record({"task_id": task_id, **span})
+            except Exception:
+                pass
+            try:
                 self.log_event("direct_vision_span", task_id=task_id, **span)
             except Exception:
                 pass
@@ -6035,6 +6041,12 @@ class NocaManager:
             return grounding.map_crop_point_to_screen(box, crop_w, crop_h, pt[0], pt[1])
         except Exception:
             return None
+
+    def ledger_summary(self, limit: int = 200) -> dict:
+        return self._ledger.summarize(limit=limit)
+
+    def doctor(self) -> dict:
+        return noca_ledger.run_doctor(self)
 
     def snapshot(self) -> dict:
         with self._lock:

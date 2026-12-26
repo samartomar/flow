@@ -419,6 +419,15 @@ class SettingsService:
             return mgr.stop_services()
         if action == "stop_task":
             return mgr.stop_task()
+        if action == "doctor":
+            return mgr.doctor()
+        if action == "ledger":
+            raw_limit = body.get("limit", 200)
+            try:
+                limit = max(1, min(5000, int(raw_limit)))
+            except (TypeError, ValueError):
+                limit = 200
+            return mgr.ledger_summary(limit=limit)
         if action == "open_privacy":
             try:
                 return mgr.open_privacy(str(body.get("target") or ""))
