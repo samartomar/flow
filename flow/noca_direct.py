@@ -890,6 +890,7 @@ class DirectVisionRunner:
         ax_press_fn: Callable[[str], bool] | None = None,
         fresh_capture_fn: Callable[[], tuple[bytes, dict | None, dict | None]] | None = None,
         on_ledger_span: Callable[[dict], None] | None = None,
+        native_capture_excludes_hud: bool = False,
     ) -> None:
         self._computer_fn = computer_fn
         self._llm_fn = llm_fn
@@ -914,6 +915,7 @@ class DirectVisionRunner:
         self._ax_press_fn = ax_press_fn
         self._fresh_capture_fn = fresh_capture_fn
         self._on_ledger_span = on_ledger_span
+        self._native_capture_excludes_hud = bool(native_capture_excludes_hud)
         self._no_change_guard = noca_verify.RollingNoChangeGuard()
 
         self._stop_event = threading.Event()
@@ -1134,7 +1136,17 @@ class DirectVisionRunner:
                 ax_block, ax_ref_map = _sanitize_ax_controls(ax_controls)
 
             saved_cursor = _extract_cursor_pos(state)
-            send_b64, send_media = self._compress_fn(raw_b64, media_type)
+            geo_w = int(geometry.get("image_width_px") or 0) if isinstance(geometry, dict) else 0
+            geo_h = int(geometry.get("image_height_px") or 0) if isinstance(geometry, dict) else 0
+            already_compressed_jpeg = (
+                media_type.lower() == "image/jpeg"
+                and self._compress_fn is compress_screenshot_b64
+                and 0 < max(geo_w, geo_h) <= 1440
+            )
+            if already_compressed_jpeg:
+                send_b64, send_media = raw_b64, media_type
+            else:
+                send_b64, send_media = self._compress_fn(raw_b64, media_type)
 
             user_lines: list[str] = []
             if env_header:
@@ -1425,27 +1437,28 @@ class DirectVisionRunner:
             steps.append({"id": step_id, "label": batch_summary[:48], "profile": "computer_use", "status": "active"})
             self._emit_progress(batch_summary, batch_summary, used_rounds, steps)
 
-            touches_top = _batch_touches_top_bar(actions, geometry)
+            touches_top = (not self._native_capture_excludes_hud) and _batch_touches_top_bar(actions, geometry)
             if touches_top:
                 self._duck(True)
                 self._sleep(TOP_BAR_DUCK_WAIT_SEC)
             t_input = time.monotonic()
+            takeover_paused = False
             try:
                 did_pointer = False
                 did_drag = False
                 ctrl_batch: list[dict] = []
                 cue_items: list[dict] = []
 
-                def _flush_ctrl() -> None:
-                    nonlocal ctrl_batch, cue_items
+                def _flush_ctrl() -> bool:
+                    nonlocal ctrl_batch, cue_items, takeover_paused
                     if not ctrl_batch:
-                        return
+                        return True
                     if cue_items:
                         cue = dict(cue_items[0])
                         if len(cue_items) > 1:
                             cue["sequence"] = cue_items
                         self._emit_overlay(cue)
-                    self._computer_fn(
+                    resp = self._computer_fn(
                         "POST",
                         "/actions",
                         payload={"state_id": state_id, "actions": ctrl_batch, "deadline_ms": 15000},
@@ -1453,34 +1466,46 @@ class DirectVisionRunner:
                     )
                     ctrl_batch = []
                     cue_items = []
+                    if isinstance(resp, dict):
+                        if resp.get("takeover"):
+                            takeover_paused = True
+                            return False
+                        if resp.get("blocked_secure_field"):
+                            ledger.append("BLOCKED: refused typing into password/secure field")
+                    return True
 
                 for act in actions:
-                    if self._stop_event.is_set():
+                    if self._stop_event.is_set() or takeover_paused:
                         break
                     name = act["action"]
                     if name == "wait":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         self._sleep(min(5.0, float(act["ms"]) / 1000.0))
                         continue
                     if name == "open_app":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         self._open_app_fn(act["app"])
                         self._sleep(0.45)
                         continue
                     if name == "open_url":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         self._open_url_fn(act["url"], act["browser"])
                         self._sleep(0.65)
                         continue
                     if name == "copy_region":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         self._copy_region_fn(
                             _get_raw_png(), img_w, img_h,
                             act["x1"], act["y1"], act["x2"], act["y2"],
                         )
                         continue
                     if name == "click_control":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         ref = act["ref"]
                         info = ax_ref_map.get(ref)
                         lbl = act.get("label") or (info.get("label") if info else "") or "Click"
@@ -1511,10 +1536,12 @@ class DirectVisionRunner:
                                 "rect": info.get("rect"),
                                 "label": lbl,
                             })
-                            _flush_ctrl()
+                            if not _flush_ctrl():
+                                break
                         continue
                     if name == "zoom_click":
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         dx, dy = map_norm_to_desktop(act["x"], act["y"], geometry)
                         if self._zoom_refine_fn is not None:
                             t_g = time.monotonic()
@@ -1541,7 +1568,8 @@ class DirectVisionRunner:
                             "rect": None,
                             "label": act.get("label") or "Click",
                         })
-                        _flush_ctrl()
+                        if not _flush_ctrl():
+                            break
                         continue
 
                     if name in ("click", "double_click", "right_click"):
@@ -1555,10 +1583,11 @@ class DirectVisionRunner:
                     if cue is not None:
                         cue_items.append(cue)
 
-                _flush_ctrl()
+                if not takeover_paused:
+                    _flush_ctrl()
 
                 # Opensky-style mouse borrow: return cursor where the user left it.
-                if did_pointer and not did_drag and saved_cursor is not None and not self._stop_event.is_set():
+                if did_pointer and not did_drag and not takeover_paused and saved_cursor is not None and not self._stop_event.is_set():
                     try:
                         self._computer_fn(
                             "POST",
@@ -1579,6 +1608,10 @@ class DirectVisionRunner:
                 input_ms = max(0.0, (time.monotonic() - t_input) * 1000.0 - ground_ms)
                 if touches_top:
                     self._duck(False)
+
+            if takeover_paused:
+                self._emit_span(_span("takeover"))
+                return {"status": "paused", "conclusion": "Paused — you took over.", "used_requests": used_rounds}
 
             steps = [{**s, "status": "completed"} for s in steps]
             ledger.append(batch_summary)

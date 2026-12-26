@@ -39,7 +39,7 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_codex, noca_direct, noca_numbers, noca_verify, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_codex, noca_direct, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
 
 _NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
@@ -2240,6 +2240,7 @@ class NocaManager:
         on_change=None,
         on_overlay_event=None,
         vault=None,
+        native_ctrl: noca_native.NativeMacController | None = None,
     ) -> None:
         self.profile = profile
         self.root = Path(root) if root is not None else NOCA_DIR
@@ -2261,6 +2262,16 @@ class NocaManager:
         self._grounding_cache = grounding.GroundingCache(max_size=16)
         self._env_context_cache: str | None = None
         self._on_hud_duck = None
+        self._hud_pid_fn = None
+        self._native_ctrl_injected = native_ctrl is not None
+        if native_ctrl is not None:
+            self._native_ctrl: noca_native.NativeMacController | None = native_ctrl
+        elif sys.platform == "darwin":
+            self._native_ctrl = noca_native.NativeMacController(
+                hud_pid_fn=lambda: self._hud_pid_fn() if callable(self._hud_pid_fn) else None
+            )
+        else:
+            self._native_ctrl = None
         self.watchers = watchers.ScreenWatcherManager(
             probe_fn=self._probe_watcher_window,
             on_trigger=self._notify_watcher_triggered,
@@ -3048,6 +3059,23 @@ class NocaManager:
 
     def set_hud_duck_callback(self, callback) -> None:
         self._on_hud_duck = callback
+
+    def set_hud_pid_callback(self, callback) -> None:
+        self._hud_pid_fn = callback
+
+    def _native_ctrl_available(self) -> bool:
+        ctrl = self._native_ctrl
+        if ctrl is None:
+            return False
+        try:
+            return bool(ctrl.available())
+        except Exception:
+            return False
+
+    def _computer_available(self) -> bool:
+        with self._lock:
+            nvidia_ready = bool(self._services.get("computer_ready"))
+        return nvidia_ready or self._native_ctrl_available()
 
     def _poll_task_progress(self, task_id: str, done_event: threading.Event, token: str) -> None:
         env = {
@@ -4430,7 +4458,7 @@ class NocaManager:
         with self._lock:
             if self._task and self._task.get("status") in ACTIVE_STATES:
                 raise RuntimeError("A computer task is already running.")
-        if not self.installed:
+        if not self.installed and not self._native_ctrl_available():
             raise RuntimeError(f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
         effective_auto = self.auto_approve if auto_approve is None else bool(auto_approve)
         cli_query = self._format_query_with_context(text) if include_context else text
@@ -4635,12 +4663,20 @@ class NocaManager:
                     services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return
+                use_native = (
+                    (not bool(services.get("computer_ready")))
+                    and (self._native_ctrl_injected or not self.installed)
+                    and self._native_ctrl_available()
+                )
                 direct_eligible = (
-                    bool(services.get("computer_ready"))
+                    (bool(services.get("computer_ready")) or use_native)
                     and model.get("vision", True) is not False
                     and not _NEEDS_TERMINAL_OR_RESEARCH_RE.search(active_text)
                 )
                 if not direct_eligible and not (services["terminal_ready"] and services["browser_ready"]):
+                    if not self.installed:
+                        self._fail_task(task_id, f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
+                        return
                     self._set_task_step(task_id, "Starting local services…")
                     self.start_services()
                     services = self._probe_services(timeout=0.6)
@@ -4649,9 +4685,10 @@ class NocaManager:
                 with self._lock:
                     self._services = services
                     self._last_refresh = time.monotonic()
-                if self.privacy_shield and sys.platform == "darwin" and services.get("computer_ready"):
+                if self.privacy_shield and sys.platform == "darwin" and (services.get("computer_ready") or use_native):
                     try:
-                        win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                        win_fn = self._native_ctrl.request if (use_native and self._native_ctrl is not None) else self._computer_request
+                        win_env = win_fn("GET", "/accessibility/windows?limit=5", timeout=1.5)
                         roots = ((win_env.get("data") or {}).get("roots")) or []
                         front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
                         if front is None:
@@ -4730,6 +4767,7 @@ class NocaManager:
                         active_text,
                         model,
                         auto_approve=effective_auto,
+                        use_native=use_native,
                     )
                     if self._stop_event.is_set():
                         return
@@ -4747,11 +4785,24 @@ class NocaManager:
                                 log_kind="task_direct_vision",
                             )
                             return
+                        if d_status == "paused":
+                            with self._lock:
+                                t = self._task
+                                if t and t.get("task_id") == task_id:
+                                    t["status"] = "paused"
+                                    t["step_label"] = "Paused"
+                                    t["action_label"] = d_conc or "Paused — you took over."
+                                    self._revision += 1
+                            self._bump()
+                            return
                         if d_status == "failed":
                             self._fail_task(task_id, d_conc or "Task failed.")
                             return
                         return
                 # Lazy service startup before falling back to noca-agent.
+                if not self.installed:
+                    self._fail_task(task_id, f"Install NOCA {NOCA_VERSION} in Settings → Agents & Models first.")
+                    return
                 if not (services.get("terminal_ready") and services.get("browser_ready")):
                     self._set_task_step(task_id, "Starting local services…")
                     self.start_services()
@@ -4855,25 +4906,37 @@ class NocaManager:
         model: dict,
         *,
         auto_approve: bool,
+        use_native: bool = False,
     ) -> dict:
         mode = "auto" if auto_approve else self.approval_mode
         locked_root = str((self._locked_window or {}).get("root_id") or "")
         latest_geometry: list[dict | None] = [None]
         latest_ax_state_id: list[str] = [""]
+        last_shot_b64: list[str] = [""]
+        native_ctrl = self._native_ctrl if use_native else None
+
+        def _dispatch_computer(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
+            if native_ctrl is not None:
+                return native_ctrl.request(method, route, payload=payload, timeout=timeout)
+            return self._computer_request(method, route, payload=payload, timeout=timeout)
 
         def _tracked_computer_request(method: str, route: str, payload=None, timeout: float = 10.0) -> dict:
-            resp = self._computer_request(method, route, payload=payload, timeout=timeout)
+            resp = _dispatch_computer(method, route, payload=payload, timeout=timeout)
             if method == "GET" and str(route).startswith("/screenshot") and isinstance(resp, dict):
-                geom = (((resp.get("data") or {}).get("state")) or {}).get("geometry")
+                state = ((resp.get("data") or {}).get("state")) or {}
+                geom = state.get("geometry")
                 if isinstance(geom, dict):
                     latest_geometry[0] = geom
+                img_b64 = str((state.get("image") or {}).get("base64") or "")
+                if img_b64:
+                    last_shot_b64[0] = img_b64
             return resp
 
         def _privacy_check() -> str | None:
             if not self.privacy_shield or sys.platform != "darwin":
                 return None
             try:
-                win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=1.5)
+                win_env = _dispatch_computer("GET", "/accessibility/windows?limit=5", timeout=1.5)
                 roots = ((win_env.get("data") or {}).get("roots")) or []
                 front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
                 if front is None:
@@ -4896,7 +4959,7 @@ class NocaManager:
 
         def _ax_snapshot() -> tuple[list[dict], dict | None]:
             try:
-                win_env = self._computer_request("GET", "/accessibility/windows?limit=5", timeout=0.25)
+                win_env = _dispatch_computer("GET", "/accessibility/windows?limit=5", timeout=0.25)
                 roots = ((win_env.get("data") or {}).get("roots")) or []
                 front = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
                 if front is None:
@@ -4912,7 +4975,7 @@ class NocaManager:
                     )
                     if dec.blocked:
                         return [], front
-                snap_env = self._computer_request(
+                snap_env = _dispatch_computer(
                     "POST",
                     "/accessibility/snapshot",
                     payload={
@@ -4921,26 +4984,63 @@ class NocaManager:
                         "retain": True,
                         "max_nodes": 80,
                     },
-                    timeout=0.25,
+                    timeout=0.35 if native_ctrl is not None else 0.25,
                 )
-                state = ((snap_env.get("data") or {}).get("state")) or {}
+                data = snap_env.get("data") or {}
+                state = data.get("state") or {}
                 sid = str((state.get("header") or {}).get("state_id") or "")
                 if sid:
                     latest_ax_state_id[0] = sid
-                outline = state.get("outline") or []
+                outline = state.get("outline")
                 if not isinstance(outline, list):
-                    return [], front
+                    outline = data.get("outline") or []
+                if not isinstance(outline, list):
+                    outline = []
+                outline = list(outline)
                 if self.privacy_shield:
                     outline, _ = privacy_shield.redact_ax_nodes(outline)
+                if native_ctrl is not None and last_shot_b64[0]:
+                    named_count = sum(
+                        1 for n in outline
+                        if isinstance(n, dict) and str(n.get("name") or n.get("label") or n.get("title") or "").strip()
+                    )
+                    if named_count < 4:
+                        for idx, item in enumerate(native_ctrl.ocr(last_shot_b64[0])[:30], 1):
+                            txt = str(item.get("text") or "").strip()
+                            if not txt:
+                                continue
+                            nx = float(item.get("x") or 0.0)
+                            ny = float(item.get("y") or 0.0)
+                            nw = float(item.get("w") or 0.0)
+                            nh = float(item.get("h") or 0.0)
+                            cx, cy = noca_direct.map_norm_to_desktop(
+                                nx + nw / 2.0, ny + nh / 2.0, latest_geometry[0]
+                            )
+                            outline.append({
+                                "ref": f"ocr{idx}",
+                                "role": "ocr_text",
+                                "name": txt,
+                                "x": cx,
+                                "y": cy,
+                            })
                 return outline, front
             except Exception:
                 return [], None
 
         def _ax_press(ref: str) -> bool:
-            if not ref or not latest_ax_state_id[0]:
+            if not ref:
+                return False
+            if native_ctrl is not None:
+                if ref.startswith("ocr"):
+                    return False
+                try:
+                    return bool(native_ctrl.ax_press(ref))
+                except Exception:
+                    return False
+            if not latest_ax_state_id[0]:
                 return False
             try:
-                resp = self._computer_request(
+                resp = _dispatch_computer(
                     "POST",
                     "/actions",
                     payload={
@@ -5090,12 +5190,14 @@ class NocaManager:
             on_overlay=self._emit_overlay_cue,
             on_duck=_on_duck,
             on_approval_request=_on_approval,
+            copy_region_fn=native_ctrl.copy_region if native_ctrl is not None else None,
             zoom_refine_fn=_zoom_refine,
             ax_snapshot_fn=_ax_snapshot,
             env_context_fn=_env_context,
             ax_press_fn=_ax_press,
             fresh_capture_fn=_fresh_capture,
             on_ledger_span=_on_ledger_span,
+            native_capture_excludes_hud=native_ctrl is not None,
         )
         with self._lock:
             self._direct_runner = runner
@@ -5318,6 +5420,11 @@ class NocaManager:
                 self._revision += 1
         if runner is not None:
             runner.pause()
+        if self._native_ctrl is not None:
+            try:
+                self._native_ctrl.release_modifiers()
+            except Exception:
+                pass
         if task_id:
             self.log_event("task_pause", task_id=task_id, reason=str(reason or "mouse"))
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -5387,6 +5494,11 @@ class NocaManager:
                 self._revision += 1
         if runner is not None:
             runner.stop()
+        if self._native_ctrl is not None:
+            try:
+                self._native_ctrl.release_modifiers()
+            except Exception:
+                pass
         if task_id:
             self.log_event("task_stop", task_id=task_id)
         if proc is not None or (task_id and self.agent_installed and self.token_path.is_file() and self.config_path.is_file()):
@@ -5530,6 +5642,12 @@ class NocaManager:
         bridge, self._codex_bridge = self._codex_bridge, None
         if bridge is not None:
             bridge.close()
+        native_ctrl, self._native_ctrl = self._native_ctrl, None
+        if native_ctrl is not None:
+            try:
+                native_ctrl.close()
+            except Exception:
+                pass
         if self._services_started_by_flow:
             try:
                 self.stop_services()

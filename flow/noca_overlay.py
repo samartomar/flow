@@ -836,6 +836,15 @@ class NocaOverlayController:
         self._cached_pids: list[int] = []
         self._pids_checked_at = 0.0
 
+    @property
+    def pid(self) -> int | None:
+        """Return the running `flow-noca-hud` process ID so captures can exclude it."""
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            return proc.pid
+        return None
+
     def _ensure_started(self) -> bool:
         if not self._enabled:
             return False

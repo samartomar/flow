@@ -13,7 +13,9 @@ import Foundation
 
 // MARK: - Constants
 
-private let inputMark: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK
+private let flowEventMarker: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK & flow_noca_ctrl.swift
+private let inputMark: Int64 = flowEventMarker
+private let pointerJitterThresholdPt: CGFloat = 6.0
 private let escKeyCode: Int64 = 53
 private let guideWidth: CGFloat = 420
 private let barHeight: CGFloat = 44
@@ -153,12 +155,26 @@ private struct ActiveHighlight {
 private final class NonActivatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 private final class CommandBarPanel: NSPanel {
     var allowKey = false
     override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 private final class CommandInputField: NSTextField {
@@ -1469,8 +1485,8 @@ private final class TakeoverMonitor {
     var pillFrameProvider: () -> CGRect = { .zero }
     var guidePanelFrame: () -> CGRect = { .zero }
     var lastActionInfo: () -> (time: TimeInterval, point: CGPoint)? = { nil }
-    var onTakeover: ((String, String, Int) -> Void)?
-    var onPause: ((String, String, Int) -> Void)?
+    var onTakeover: ((String, String, Int, Int, Bool) -> Void)?
+    var onPause: ((String, String, Int, Int, Bool) -> Void)?
 
     func setEnabled(_ want: Bool) {
         if want == enabled { return }
@@ -1539,19 +1555,23 @@ private final class TakeoverMonitor {
 
     private func handle(type: CGEventType, event: CGEvent) {
         guard enabled else { return }
-        // Ignore Flow's own synthetic input
-        if event.getIntegerValueField(.eventSourceUserData) == inputMark { return }
+        // Ignore Flow's own synthetic input (matches flow_keys.swift & flow_noca_ctrl.swift)
+        if event.getIntegerValueField(.eventSourceUserData) == flowEventMarker { return }
         let srcPid = event.getIntegerValueField(.eventSourceUnixProcessID)
         let now = ProcessInfo.processInfo.systemUptime
         let activatedAt = activatedAtProvider()
         let elapsedMs = max(0, Int((now - activatedAt) * 1000.0))
+        let frontPid = Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+        let loc = event.location
+        let activeTargetRect = targetWindowRectProvider()
+        let inTargetWindow = activeTargetRect.isEmpty || activeTargetRect.insetBy(dx: -4, dy: -4).contains(loc)
 
         // Escape ALWAYS triggers immediate takeover regardless of source PID, mode, or grace window
         let isBackgroundAx = takeoverModeProvider() == "background_ax"
         if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             if keyCode == escKeyCode {
-                trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs)
+                trigger("escape", detail: "keyCode=53", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
                 return
             }
             if isBackgroundAx { return }
@@ -1560,7 +1580,7 @@ private final class TakeoverMonitor {
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             if modifierKeyCodes.contains(keyCode) { return }
-            triggerPause("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs)
+            triggerPause("keyboard", detail: "keyCode=\(keyCode)", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
             return
         }
 
@@ -1569,8 +1589,6 @@ private final class TakeoverMonitor {
 
         // Ignore non-Escape pointer input during the initial grace period after launch/pill-click
         if now - activatedAt < takeoverGraceSec { return }
-
-        let loc = event.location
 
         // Ignore events near the last NOCA synthetic visual action
         if let last = lastActionInfo(), (now - last.time) <= syntheticClickGuardSec {
@@ -1595,12 +1613,11 @@ private final class TakeoverMonitor {
                 return
             }
             if isBackgroundAx {
-                let targetRect = targetWindowRectProvider()
-                guard !targetRect.isEmpty && targetRect.insetBy(dx: -4, dy: -4).contains(loc) else {
+                guard !activeTargetRect.isEmpty && activeTargetRect.insetBy(dx: -4, dy: -4).contains(loc) else {
                     return
                 }
             }
-            triggerPause("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs)
+            triggerPause("mouse_click", detail: "click=(\(Int(loc.x)),\(Int(loc.y)))", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
             return
         }
 
@@ -1613,6 +1630,9 @@ private final class TakeoverMonitor {
                 moveSamples.removeAll()
                 return
             }
+            if let last = moveSamples.last, hypot(loc.x - last.x, loc.y - last.y) < pointerJitterThresholdPt {
+                return
+            }
             moveSamples.append((time: now, x: loc.x, y: loc.y))
             let cutoff = now - mouseTakeoverWindow
             moveSamples.removeAll { $0.time < cutoff }
@@ -1623,24 +1643,24 @@ private final class TakeoverMonitor {
                     let curr = moveSamples[i]
                     totalDist += hypot(curr.x - prev.x, curr.y - prev.y)
                 }
-                if totalDist >= mouseDragTakeoverDistance {
-                    triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs)
+                if totalDist >= max(pointerJitterThresholdPt, mouseDragTakeoverDistance) {
+                    triggerPause("mouse_move", detail: "dist=\(Int(totalDist))pt", elapsedMs: elapsedMs, frontPid: frontPid, inTargetWindow: inTargetWindow)
                 }
             }
         }
     }
 
-    private func trigger(_ reason: String, detail: String, elapsedMs: Int) {
+    private func trigger(_ reason: String, detail: String, elapsedMs: Int, frontPid: Int, inTargetWindow: Bool) {
         stop()
-        onTakeover?(reason, detail, elapsedMs)
+        onTakeover?(reason, detail, elapsedMs, frontPid, inTargetWindow)
     }
 
-    private func triggerPause(_ reason: String, detail: String, elapsedMs: Int) {
+    private func triggerPause(_ reason: String, detail: String, elapsedMs: Int, frontPid: Int, inTargetWindow: Bool) {
         stop()
         if let onPause = onPause {
-            onPause(reason, detail, elapsedMs)
+            onPause(reason, detail, elapsedMs, frontPid, inTargetWindow)
         } else {
-            onTakeover?(reason, detail, elapsedMs)
+            onTakeover?(reason, detail, elapsedMs, frontPid, inTargetWindow)
         }
     }
 }
@@ -1790,11 +1810,18 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         takeoverMonitor.lastActionInfo = { [weak self] in
             self?.lastActionPoint
         }
-        takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs in
+        takeoverMonitor.onTakeover = { [weak self] reason, detail, elapsedMs, frontPid, inTargetWindow in
             self?.hideAll()
-            emitJSON(["event": "takeover", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
+            emitJSON([
+                "event": "takeover",
+                "reason": reason,
+                "detail": detail,
+                "elapsed_ms": elapsedMs,
+                "front_pid": frontPid,
+                "in_target_window": inTargetWindow,
+            ])
         }
-        takeoverMonitor.onPause = { [weak self] reason, detail, elapsedMs in
+        takeoverMonitor.onPause = { [weak self] reason, detail, elapsedMs, frontPid, inTargetWindow in
             guard let self = self else { return }
             self.status = "paused"
             self.takeoverEnabled = false
@@ -1806,7 +1833,14 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self.doneHideAt = ProcessInfo.processInfo.systemUptime + pausedAutoHideSec
             self.layoutGuidePanel()
             self.guidePanel.orderFrontRegardless()
-            emitJSON(["event": "paused", "reason": reason, "detail": detail, "elapsed_ms": elapsedMs])
+            emitJSON([
+                "event": "paused",
+                "reason": reason,
+                "detail": detail,
+                "elapsed_ms": elapsedMs,
+                "front_pid": frontPid,
+                "in_target_window": inTargetWindow,
+            ])
         }
 
         startStdinReader()
