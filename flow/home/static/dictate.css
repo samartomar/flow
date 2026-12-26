@@ -19,6 +19,13 @@
 .dictate-voice .row .sub { display: block; }
 .dictate-voice .row .btn { flex: none; white-space: nowrap; }
 .dictate-voice .check-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dictate-wizard { margin-top: 14px; display: grid; gap: 12px; }
+.dictate-wizard .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dictate-wizard .grow { flex: 1 1 auto; min-width: 0; }
+.dictate-wizard .stats { display: flex; flex-wrap: wrap; gap: 16px; }
+.dictate-wizard .stat { display: grid; gap: 2px; }
+.dictate-wizard .col { display: grid; gap: 6px; }
+.dictate-wizard .badge.red { cursor: pointer; border: 0; font: inherit; }
 .dictate-scrim { position: fixed; inset: 0; z-index: 100; background: color-mix(in srgb, var(--base-neutral-950) 32%, transparent); display: grid; place-items: center; padding: 16px; }
 .dictate-dialog { width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
 .dictate-voice-help { display: flex; gap: 6px; align-items: center; }
