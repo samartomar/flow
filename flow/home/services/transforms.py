@@ -118,7 +118,8 @@ class TransformService:
 
             config = self.api._call(snapshot)
             result, reason = refine(text, "", polish=True, instructions=tx.instructions(body),
-                                    full_text=True, cancel=cancel, **config)
+                                    full_text=True, cancel=cancel,
+                                    fast_profile=self.api.profile, **config)
             if cancel.is_set():
                 raise ApiError("Rewrite cancelled")
             if not result or not result.strip():

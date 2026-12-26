@@ -270,6 +270,8 @@ _FAITHFUL = (
     "Keep EVERY fact the speaker gave - names, dates, days, times, numbers, amounts, "
     "product and file names - exactly as said, and keep every 'not'. Invent nothing "
     "that was not said: no new dates, promises, reasons, apologies or pleasantries.\n"
+    "Format spoken numbers, digit codes, decimals, and Western or Indian scales "
+    "(lakhs, crores) cleanly as numerals where unambiguous.\n"
     "Remove filler, false starts, repetition and thinking-aloud, and where the speaker "
     "corrected themselves keep only the correction. Fix grammar and punctuation.\n"
 )
@@ -318,8 +320,8 @@ _EMAIL_PROMPT = (
     "Write numbers, dates, times and amounts the way they are written in an email "
     "('the 15th', '$18', '40 seats').\n"
     + _FAITHFUL +
-    "End with the sign-off the speaker dictated, or one short line such as "
-    "'Thanks,'{signature}. Write no subject line unless the speaker asked for one.\n"
+    "End with a sign-off only if the speaker dictated one or a name is provided{signature}. "
+    "Write no subject line unless the speaker asked for one.\n"
     + _ONLY.replace("{thing}", "email")
 )
 
@@ -358,12 +360,24 @@ _TIDY_PROMPT = (
     + _ONLY.replace("{thing}", "cleaned")
 )
 
+_BULLETS_PROMPT = (
+    "Organize the dictated text below into a clean, scannable list.\n"
+    + _MATERIAL
+    + "Use a numbered list (1., 2., 3.) when the speaker numbered items, gave ordered steps, "
+    "or answered numbered questions; otherwise use short Markdown bullets (- ...). "
+    "Keep one clear point per line.\n"
+    + _FAITHFUL
+    + "Add no intro sentence, summary, or headings unless the speaker asked for them.\n"
+    + _ONLY.replace("{thing}", "list")
+)
+
 #: The brief per kind. PROMPT's is `_POLISH_PROMPT`, untouched: it has a measurement of
 #: its own (`scripts/polish_check.py`, 15/15 details kept) and nothing here re-opens it.
 _BRIEFS = {
     kinds.PROMPT: _POLISH_PROMPT,
     kinds.EMAIL: _EMAIL_PROMPT,
     kinds.MESSAGE: _MESSAGE_PROMPT,
+    kinds.BULLETS: _BULLETS_PROMPT,
     kinds.TIDY: _TIDY_PROMPT,
 }
 
@@ -2324,6 +2338,7 @@ def refine(
     instructions: str | None = None,
     health: Health | None = None,
     use_acp: bool = False,
+    fast_profile=None,
 ) -> tuple[str | None, str]:
     """Apply a semantic instruction to `text`.
 
@@ -2389,6 +2404,18 @@ def refine(
             + chr(10) + f"<{ctx_tag}>\n{prior}\n</{ctx_tag}>" + chr(10) + chr(10) + prompt
         )
 
+    growth, slack = (_POLISH_GROWTH, _POLISH_SLACK) if polish else (4, 200)
+    if cli is None and fast_profile is not None:
+        from . import noca
+
+        fast_out, fast_label = noca.fast_style_rewrite(
+            prompt, fast_profile, timeout=min(sane_timeout(timeout), 15.0)
+        )
+        if fast_out:
+            revised = _clean(fast_out, None)
+            if revised and len(revised) <= growth * len(tail) + slack:
+                return head + revised, fast_label
+
     out, reason, chosen = _invoke_any(
         cli, prompt, timeout=timeout, cwd=cwd, cancel=cancel, skipped=skipped,
         model=model, effort=effort, preferences=preferences, health=health, use_acp=use_acp,
@@ -2403,7 +2430,6 @@ def refine(
 
     # A rewrite that balloons is almost always the model explaining itself rather than
     # revising. Refuse it rather than pasting commentary into the user's text.
-    growth, slack = (_POLISH_GROWTH, _POLISH_SLACK) if polish else (4, 200)
     if len(revised) > growth * len(tail) + slack:
         return None, f"{chosen.name} returned commentary, not a revision"
 

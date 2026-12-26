@@ -325,13 +325,19 @@ def _app_rows(profile) -> list[dict]:
     if profile is None:
         return []
     notes = getattr(profile, "apps", {}) or {}
-    chosen = getattr(profile, "dictate_apps" if sys.platform == "darwin" else "kinds", {}) or {}
+    legacy_chosen = getattr(profile, "kinds", {}) or {}
+    chosen = getattr(profile, "dictate_apps", {}) or {} if sys.platform == "darwin" else legacy_chosen
+    merged_chosen = {**legacy_chosen, **chosen} if sys.platform == "darwin" else chosen
     rows = []
-    for exe in sorted({*notes, *chosen}, key=str):
-        note, kind = notes.get(exe), chosen.get(exe)
+    for exe in sorted({*notes, *merged_chosen}, key=str):
+        note, kind = notes.get(exe), merged_chosen.get(exe)
+        is_valid = kinds.valid(kind) or kind == kinds.SITE or (
+            sys.platform == "darwin" and kind in tuple(kinds.LOCAL_STYLES)
+        )
         rows.append({"exe": exe,
                      "instruction": note if isinstance(note, str) else "",
-                     "kind": kind if kinds.valid(kind) or (sys.platform == "darwin" and kind in tuple(kinds.LOCAL_STYLES)) else kinds.AUTO})
+                     "kind": kind if is_valid else kinds.AUTO,
+                     "is_browser": kinds.is_browser(exe)})
     return rows
 
 
@@ -357,7 +363,7 @@ def _writing(profile) -> dict:
 
     local = []
     if sys.platform == "darwin":
-        table = getattr(profile, "dictate_apps", {})
+        table = {**(getattr(profile, "kinds", {}) or {}), **(getattr(profile, "dictate_apps", {}) or {})}
         selected = kinds.dictate_style(profile, "")
         local = [{"key": key, "label": label} for key, label in kinds.LOCAL_STYLES.items()]
 

@@ -58,7 +58,7 @@ from .ask_choices import slug_key
 LOCAL_STYLES = {"clean": "Clean", "verbatim": "Verbatim"}
 
 
-def dictate_style(profile, app: str) -> str:
+def dictate_style(profile, app: str, title: str = "") -> str:
     table = getattr(profile, "dictate_apps", {})
     default = getattr(profile, "dictate_default", "clean")
     name = app.strip().lower() if isinstance(app, str) else ""
@@ -68,17 +68,29 @@ def dictate_style(profile, app: str) -> str:
             if isinstance(exe, str) and exe.strip().lower() == name:
                 key = style
                 break
+    if key == SITE:
+        matched = _site(title if isinstance(title, str) else "")
+        if matched:
+            return matched
+        return default if isinstance(default, str) and (default in LOCAL_STYLES or valid(default)) else "clean"
     return key if isinstance(key, str) and (key in LOCAL_STYLES or valid(key)) else "clean"
 
 
 def dictate_label(key: str) -> str:
+    if key == SITE:
+        return SITE_LABEL
     return LOCAL_STYLES.get(key) or get(key).label
 
 
 PROMPT = "prompt"
 EMAIL = "email"
 MESSAGE = "message"
+BULLETS = "bullets"
 TIDY = "tidy"
+
+#: Opt-in browser rule: inspect the tab title transiently to pick email/message/prompt.
+SITE = "site"
+SITE_LABEL = "Match site"
 
 #: The setting's fifth value: "work it out from the window". Never a kind a rewrite runs
 #: as - `resolve` turns it into one of the four above before anything is sent.
@@ -105,12 +117,14 @@ KINDS: dict[str, Kind] = {
                 "written as an email"),
     MESSAGE: Kind(MESSAGE, "Chat message", "a chat message",
                   "writing that as a chat message", "written as a chat message"),
+    BULLETS: Kind(BULLETS, "Bullets", "a bulleted list",
+                  "organizing that into bullets", "organized as bullets"),
     TIDY: Kind(TIDY, "Tidy up", "tidied text", "tidying that up", "tidied up"),
 }
 
 #: The order a picker offers them in: the product's first promise, then the two things
-#: people write most, then the fallback.
-ORDER: tuple[str, ...] = (PROMPT, EMAIL, MESSAGE, TIDY)
+#: people write most, then bullets, then the fallback.
+ORDER: tuple[str, ...] = (PROMPT, EMAIL, MESSAGE, BULLETS, TIDY)
 
 
 def get(key) -> Kind:
@@ -392,6 +406,12 @@ def undo_hint(platform: str) -> str:
 UNDO_HINT = undo_hint(sys.platform)
 
 
+def is_browser(app: str) -> bool:
+    """Whether `app` is a browser executable whose active tab title can match a site."""
+    name = app.strip().lower() if isinstance(app, str) else ""
+    return name in _BROWSERS
+
+
 def is_terminal(app: str) -> bool:
     """Whether `app` is a terminal, where the keys that mean "undo" elsewhere mean
     something else. Editors that host a terminal count: Flow cannot tell their source
@@ -440,8 +460,12 @@ def resolve(app: str = "", title: str = "", table=None, default: str = PROMPT) -
     name = app.strip().lower() if isinstance(app, str) else ""
     if name and isinstance(table, dict):
         for exe, kind in table.items():
-            if isinstance(exe, str) and exe.strip().lower() == name and valid(kind):
-                return kind
+            if isinstance(exe, str) and exe.strip().lower() == name:
+                if kind == SITE:
+                    matched = _site(title if isinstance(title, str) else "")
+                    return matched if matched else (default if valid(default) else TIDY)
+                if valid(kind):
+                    return kind
     return default if valid(default) else PROMPT
 
 

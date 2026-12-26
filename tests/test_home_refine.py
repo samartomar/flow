@@ -208,7 +208,7 @@ assert.doesNotMatch(html, /Original prompt\./);
 page.actions['style-open']({dataset: {key: 'prompt'}}, context);
 html = page.render(data, context);
 for (const label of ['Keep my wording where it already works', 'Shorter',
-                     'Put each ask on its own line']) assert.ok(html.includes(label));
+                     'Put each request or point on its own line']) assert.ok(html.includes(label));
 assert.doesNotMatch(html, /Write like me/);
 assert.equal((html.match(/role="switch"/g) || []).length, 3);
 assert.match(html, /Original prompt\./);
@@ -264,7 +264,7 @@ await page.actions['style-try']({dataset: {key: 'prompt'}}, context);
 const attempt = calls.find(([path]) => path === 'refine/run');
 assert.equal(attempt[1].preview, true);
 assert.ok(attempt[1].instructions.startsWith('Write a clear prompt.'));
-assert.ok(attempt[1].instructions.includes('Put each ask on its own line.'));
+assert.ok(attempt[1].instructions.includes('Put each request or point on its own line.'));
 console.log('refine interactions ok');
 })().catch((error) => { console.error(error); process.exit(1); });
 """)
@@ -332,7 +332,7 @@ class RefineApiTest(unittest.TestCase):
         text = h.profile.style_edits["prompt"]
         self.assertIn("Keep my wording where it already works.", text)
         self.assertIn("Make it shorter without dropping any facts or requests.", text)
-        self.assertNotIn("Put each ask on its own line.", text)
+        self.assertNotIn("Put each request or point on its own line.", text)
 
         status, _ = h.call("POST", "/api/settings/style", {"key": "prompt", "reset": True})
         self.assertEqual(status, 200)

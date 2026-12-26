@@ -16,12 +16,13 @@ SAMPLE_EXAMPLES = {
     "prompt": "Write a team update announcing Thursday’s release. Ask who can help test on Wednesday.",
     "email": "Hi team,\nThe release has moved to Thursday. Who can help with testing on Wednesday?",
     "message": "Release moved to Thursday. Anyone free to test on Wednesday?",
+    "bullets": "- Release moved to Thursday\n- Need volunteers to help test on Wednesday",
     "tidy": "Tell the team the release moved to Thursday. Ask who can help test on Wednesday.",
 }
 TUNE_CLAUSES = {
     "keep": "Keep my wording where it already works.",
     "shorter": "Make it shorter without dropping any facts or requests.",
-    "separate": "Put each ask on its own line.",
+    "separate": "Put each request or point on its own line.",
 }
 TUNE_DEFAULT = {"keep": True, "shorter": False, "separate": True}
 
@@ -180,6 +181,7 @@ class RefineService:
                 "health": getattr(session, "cli_health", None),
                 "use_acp": getattr(session, "use_acp", False),
                 "name": getattr(profile, "name", ""),
+                "fast_profile": profile,
                 "instructions": instructions if instructions is not None
                 else profile.style_instructions(style),
             }

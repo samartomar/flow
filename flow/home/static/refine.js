@@ -8,6 +8,7 @@
     prompt: "Write a friendly note asking Maya to confirm Saturday’s picnic. Mention that I’ll bring fruit.",
     email: "Hi Maya,\nDoes Saturday still work for our picnic? I’ll bring fruit.",
     message: "Hey Maya! Still up for a picnic on Saturday? I’ll bring fruit.",
+    bullets: "- Confirm with Maya if Saturday still works for our picnic\n- Let her know I’ll bring fruit",
     tidy: "Ask Maya if Saturday still works for our picnic. Tell her I’ll bring fruit.",
   };
 
@@ -30,12 +31,12 @@
   const TUNE_LABELS = {
     keep: "Keep my wording where it already works",
     shorter: "Shorter",
-    separate: "Put each ask on its own line",
+    separate: "Put each request or point on its own line",
   };
   const TUNE_CLAUSES = {
     keep: "Keep my wording where it already works.",
     shorter: "Make it shorter without dropping any facts or requests.",
-    separate: "Put each ask on its own line.",
+    separate: "Put each request or point on its own line.",
   };
 
   function tunedInstructions(text, switches) {
@@ -57,10 +58,18 @@
     if (instructions !== undefined) state.draft = instructions;
     const name = value("style-name");
     if (name !== undefined) state.name = name;
+    const emailName = value("email-signoff-name");
+    if (emailName !== undefined) state.emailName = emailName;
   }
 
-  function options(data, selected, esc) {
-    return data.kinds.map((kind) => `<option value="${esc(kind.key)}" ${kind.key === selected ? "selected" : ""}>${esc(kind.label)}</option>`).join("");
+  function styleLabelFor(data, key) {
+    if (key === "site") return "Match site";
+    return data.kinds.find(k => k.key === key)?.label || "Prompt";
+  }
+
+  function options(data, selected, esc, includeSite = false) {
+    const items = includeSite ? [...data.kinds, {key: "site", label: "Match site"}] : data.kinds;
+    return items.map((kind) => `<option value="${esc(kind.key)}" ${kind.key === selected ? "selected" : ""}>${esc(kind.label)}</option>`).join("");
   }
 
   // Group only the apps reported by this Mac. These labels never assign a style.
@@ -105,13 +114,13 @@
       groups.get(app.kind).push({...app, label});
     }
     return [...groups].map(([kind, apps]) => {
-      if (state.app === kind) return apps.map(({exe, label}) =>
+      if (state.app === kind) return apps.map(({exe, label, is_browser}) =>
         `<div class="row"><span class="name">${esc(label)}</span>
-          <select id="app-kind-${esc(exe)}" aria-label="Style for ${esc(label)}">${options(data, kind, esc)}</select>
+          <select id="app-kind-${esc(exe)}" aria-label="Style for ${esc(label)}">${options(data, kind, esc, !!is_browser)}</select>
           <button type="button" class="btn btn-secondary sm" data-act="app-save" data-exe="${esc(exe)}">Save</button>
           <button type="button" class="btn btn-quiet sm" data-act="app-remove" data-exe="${esc(exe)}">Remove</button></div>`
       ).join("");
-      const style = data.kinds.find(k => k.key === kind)?.label || "Prompt";
+      const style = styleLabelFor(data, kind);
       return `<div class="row"><span class="name">${esc(apps.map(a => a.label).join(", "))}</span>
         <span class="value">${esc(style)}</span>
         <button type="button" class="btn btn-secondary sm" data-act="app-change" data-kind="${esc(kind)}">Change</button></div>`;
@@ -137,12 +146,15 @@
     const trial = state.example === "personal" && state.personalTrial?.key === style.key ? state.personalTrial : null;
     const pending = trial?.pending || data.preview_pending?.includes(style.key);
     const result = pending ? "Rewriting…" : trial?.text || data.preview_errors?.[style.key] || style.result || style.example || "Try this style to preview it here.";
+    const emailSignoff = style.key === "email"
+      ? `<div class="field"><label for="email-signoff-name">Sign-off name</label><input id="email-signoff-name" class="input" value="${esc(state.emailName ?? data.name ?? "")}" placeholder="Leave blank for no automatic sign-off" aria-label="Email sign-off name" maxlength="60"></div>`
+      : "";
     return `<section class="style-workbench">
       <div class="card style-comparison"><h3>Before</h3><p>${esc(data.sample)}</p>
         <h3>After</h3><p aria-live="polite">${esc(result)}</p>
         <button type="button" class="btn btn-secondary sm" data-act="style-try" data-key="${esc(style.key)}" ${pending?"disabled":""}>Preview example</button>
-        <span class="note">Preview sends this example and your instructions to your configured agent. Your style stays unchanged until you save.</span>
-      </div><div class="style-controls"><section class="card refine-tune"><h3>Tune ${esc(style.label)}</h3><div class="tune-switches">${switches}</div></section><section class="card refine-instructions"><h3>${esc(style.label)} instructions</h3><div class="field"><label for="style-text">Instructions</label>${style.builtin ? "" : `<input id="style-name" class="input" value="${esc(state.name ?? style.label)}" aria-label="Style name" maxlength="40">`}<textarea id="style-text" class="input" rows="8" maxlength="4000" aria-label="Instructions for ${esc(style.label)}">${esc(instructions)}</textarea></div><div class="editor-actions"><button type="button" class="btn btn-quiet sm" data-act="style-reset" data-key="${esc(style.key)}">Back to the original</button><span><button type="button" class="btn btn-quiet sm" data-act="style-close">Cancel</button><button type="button" class="btn btn-primary sm" data-act="style-save" data-key="${esc(style.key)}">Save</button></span></div></section></div></section>`;
+        <span class="note">Preview sends this example and your instructions to your fast model (or configured agent). Your style stays unchanged until you save.</span>
+      </div><div class="style-controls"><section class="card refine-tune"><h3>Tune ${esc(style.label)}</h3><div class="tune-switches">${switches}</div></section><section class="card refine-instructions"><h3>${esc(style.label)} instructions</h3>${emailSignoff}<div class="field"><label for="style-text">Instructions</label>${style.builtin ? "" : `<input id="style-name" class="input" value="${esc(state.name ?? style.label)}" aria-label="Style name" maxlength="40">`}<textarea id="style-text" class="input" rows="8" maxlength="4000" aria-label="Instructions for ${esc(style.label)}">${esc(instructions)}</textarea></div><div class="editor-actions"><button type="button" class="btn btn-quiet sm" data-act="style-reset" data-key="${esc(style.key)}">Back to the original</button><span><button type="button" class="btn btn-quiet sm" data-act="style-close">Cancel</button><button type="button" class="btn btn-primary sm" data-act="style-save" data-key="${esc(style.key)}">Save</button></span></div></section></div></section>`;
   }
 
   const levels = [
@@ -233,10 +245,14 @@
       <button class="btn ghost sm" data-act="app-add-focus">${appsByName.size ? "+ Enter app name" : "+ Add an app"}</button></div>`;
     const localCards = (data.local_styles || []).map(({key,label}) => {
       const selected = (scope?.kind || data.selected) === key;
-      const help = key === "clean" ? "Use your Auto cleanup level." : "Keep fillers and repeated words.";
+      const isSmartClean = key === "clean" && (data.cleanup_level || "light") === "smart";
+      const badge = isSmartClean ? "Smart" : "On device";
+      const help = key === "clean"
+        ? (isSmartClean ? "Auto cleanup: Smart (fast model, falls back locally)." : "Use your Auto cleanup level.")
+        : "Keep fillers and repeated words.";
       return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(key)}">
         <button type="button" class="stylecard-main" data-act="style-select" data-exe="${esc(scope?.exe || "")}" data-key="${esc(key)}" aria-pressed="${selected}">
-        <span class="top"><b>${esc(label)}</b><span class="tag">${selected ? "✓ " : ""}On device</span></span>
+        <span class="top"><b>${esc(label)}</b><span class="tag">${selected ? "✓ " : ""}${badge}</span></span>
         <span class="out">${help}</span></button></article>`;
     }).join("");
     const cards = data.styles.map((style) => {
@@ -244,7 +260,7 @@
       const pending = (data.preview_pending || []).includes(style.key);
       const error = (data.preview_errors || {})[style.key];
       const result = pending ? "Trying this style…" : error || style.result || style.example || "Edit this style to try it.";
-      const mark = {email: "mail", message: "ask", tidy: "tidy", prompt: "terminal"}[style.key] || "spark";
+      const mark = {email: "mail", message: "ask", bullets: "tidy", tidy: "tidy", prompt: "terminal"}[style.key] || "spark";
       const recorder = state.key === style.key ? `<div class="key-editor"><input id="refine-key-${esc(style.key)}" class="input" data-refine-key-recorder value="${esc(state.keyDraft ?? style.shortcut ?? "")}" placeholder="Press a shortcut" aria-label="Shortcut for ${esc(style.label)}"><button type="button" class="btn sm" data-act="key-save" data-key="${esc(style.key)}">Save key</button><button type="button" class="btn btn-quiet sm" data-act="key-cancel">Cancel</button><span class="note">Clear the shortcut to remove it.</span></div>` : "";
       const assigned = configured.filter(a=>a.kind===style.key).map(a=>labelFor(a.exe));
       return `<article class="stylecard ${selected ? "on" : ""}" data-style="${esc(style.key)}"><button type="button" class="stylecard-edit" data-act="style-open" data-key="${esc(style.key)}" aria-label="Edit ${esc(style.label)}">${icon("edit", C.soft, 16)}</button><button type="button" class="stylecard-main" data-act="style-select" data-exe="${esc(scope?.exe || "")}" data-key="${esc(style.key)}" aria-pressed="${selected ? "true" : "false"}"><span class="top">${icon(mark, "currentColor", 18)}<b>${esc(style.label)}</b>${selected ? `<span class="tag">${icon("check", C.soft, 14)} ${assignedApp ? "Selected" : "Default"}</span>` : ""}</span><span class="out ${!style.result ? "empty" : ""}">${esc(result)}</span></button><div class="style-actions"><button type="button" class="where" data-act="key-open" data-key="${esc(style.key)}" aria-label="Change shortcut for ${esc(style.label)}">${icon("keyboard", C.soft, 15)} ${style.shortcut ? window.FlowPages.keycaps(style.shortcut, context) : "Add shortcut"}</button><button type="button" class="btn ghost sm style-once" data-act="tx-launch" data-key="${esc(style.key)}">Use once</button></div>${recorder}
@@ -264,16 +280,27 @@
         ? `Writing style in ${esc(labelFor(scope.exe))}`
         : `${esc(labelFor(scope.exe))} uses the default. Choose a card to set its style.`
       : "Default for other apps";
-    const browser = scope && /^(google chrome|firefox|safari|brave browser|microsoft edge|arc|vivaldi|opera)$/i.test(labelFor(scope.exe));
-    const scopeHint = `<div class="scope-hint note"><span aria-live="polite">${destination}${browser ? " This applies to all sites in this browser." : ""}</span>
+    const browser = scope && /^(google chrome|firefox|safari|brave browser|microsoft edge|arc|vivaldi|opera|chrome|msedge|brave|zen|dia|comet|duckduckgo|orion|chromium)$/i.test(labelFor(scope.exe));
+    const siteCard = browser
+      ? `<article class="stylecard ${scope.kind === "site" ? "on" : ""}" data-style="site">
+          <button type="button" class="stylecard-main" data-act="style-select" data-exe="${esc(scope.exe)}" data-key="site" aria-pressed="${scope.kind === "site"}">
+          <span class="top">${icon("spark", "currentColor", 18)}<b>Match site</b><span class="tag">${scope.kind === "site" ? "✓ " : ""}Per tab</span></span>
+          <span class="out">Gmail &amp; Outlook → Email · Slack &amp; WhatsApp → Chat message · ChatGPT &amp; Claude → Prompt</span></button></article>`
+      : "";
+    const browserHint = browser
+      ? (scope.kind === "site"
+          ? " Adapts to the active website (other sites use your default)."
+          : " This applies to all sites in this browser — or choose Match site.")
+      : "";
+    const scopeHint = `<div class="scope-hint note"><span aria-live="polite">${destination}${browserHint}</span>
       ${assignedApp ? `<button type="button" class="btn ghost sm" data-act="app-remove" data-exe="${esc(scope.exe)}">Use default</button>` : ""}
       </div>`;
-    const summary = data.kinds.find(k => k.key === data.selected)?.label || "Prompt";
+    const summary = styleLabelFor(data, data.selected);
     const everywhere = state.defaultOpen
       ? `<select id="refine-default" aria-label="Default style">${options(data, data.selected, esc)}</select>
          <button type="button" class="btn btn-secondary sm" data-act="default-save">Save</button>`
       : `<span class="value">${esc(summary)}</span><button type="button" class="btn btn-secondary sm" data-act="default-change">Change</button>`;
-    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">${data.local_styles?.length ? "Dictate uses Clean by default. Clean and Verbatim stay on this Mac. Other styles send your words to your configured agent." : "Compare examples, then choose a card to set the writing style."}</div></div><div class="right"><button type="button" class="btn btn-primary" data-act="style-new-focus">${icon("plus", C.primary, 16)} New style</button></div></div><div class="page-body refine-page">${data.cleanup_examples ? cleanupMenu(false) : ""}${styleComposer}${chooser}${scopeHint}${appComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation${sampleSwitch(state)}</div><span aria-live="polite">“${esc(data.sample)}”</span></div><div class="stylegrid">${localCards}${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">Everywhere else</span>${everywhere}</div></div></section></div>`;
+    return `<div class="page-head"><div><h1>Writing styles</h1><div class="sub">${data.local_styles?.length ? "Dictate uses Clean by default. Clean (unless Smart) and Verbatim stay on this Mac. Other styles use your fast model or configured agent." : "Compare examples, then choose a card to set the writing style."}</div></div><div class="right"><button type="button" class="btn btn-primary" data-act="style-new-focus">${icon("plus", C.primary, 16)} New style</button></div></div><div class="page-body refine-page">${data.cleanup_examples ? cleanupMenu(false) : ""}${styleComposer}${chooser}${scopeHint}${appComposer}<div class="said"><div class="k">${icon("mic", C.soft, 16)}Example dictation${sampleSwitch(state)}</div><span aria-live="polite">“${esc(data.sample)}”</span></div><div class="stylegrid">${localCards}${siteCard}${cards}</div>${editor(data, context)}<section><div class="section-head"><h2>Style for each app</h2></div><div class="rows">${apps}<div class="row fallback-row"><span class="name">Everywhere else</span>${everywhere}</div></div></section></div>`;
   }
 
   const refresh = (context) => context.fetchPage("refine");
@@ -336,7 +363,7 @@
     "style-open": (element, context) => {
       const style = latestData.styles.find((row) => row.key === element.dataset.key);
       context.state.refine = {...view(context), open: style.key, personalTrial:null, draft: style.instructions,
-        name: style.label, tune: {...style.tune}, error: ""};
+        name: style.label, emailName: latestData.name || "", tune: {...style.tune}, error: ""};
       context.redraw();
       focus("style-text");
       if (typeof document !== "undefined") document.querySelector?.(".style-workbench")?.scrollIntoView?.({block:"start"});
@@ -360,8 +387,14 @@
         instructions: tunedInstructions(state.draft || "", state.tune)};
       if (!latestData.styles.find((row) => row.key === element.dataset.key)?.builtin) body.name = state.name;
       return context.run(async () => {
+        if (element.dataset.key === "email" && typeof state.emailName === "string") {
+          const nextName = state.emailName.trim();
+          if (nextName !== (latestData.name || "")) {
+            await context.api("settings/writing", {name: nextName});
+          }
+        }
         await context.api("settings/style", body);
-        context.state.refine = {...view(context), open: null, draft: null};
+        context.state.refine = {...view(context), open: null, draft: null, emailName: null};
         return refresh(context);
       }, "Saved");
     },
@@ -517,7 +550,7 @@
     const id = event.target?.id;
     if (!latestContext) return;
     if (id === "cleanup-sample") return previewCleanup(event.target,latestContext);
-    if (id === "style-text" || id === "style-name") return syncDraft(latestContext);
+    if (id === "style-text" || id === "style-name" || id === "email-signoff-name") return syncDraft(latestContext);
     if (!["style-new-name", "style-new-text"].includes(id)) return;
     const state = view(latestContext);
     if (!state.composer) return;

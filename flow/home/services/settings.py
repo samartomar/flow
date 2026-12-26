@@ -1145,7 +1145,9 @@ class SettingsService:
                            "name the program as its file is called, like code.exe")
         if text is not None and (not isinstance(text, str) or len(text) > 400):
             raise ApiError("keep the instruction to a sentence or two")
-        if (kind is not None and kind not in ("", kinds.AUTO) and not kinds.valid(kind)
+        if kind == kinds.SITE and not kinds.is_browser(exe):
+            raise ApiError("Match site is only for browsers.")
+        if (kind is not None and kind not in ("", kinds.AUTO, kinds.SITE) and not kinds.valid(kind)
                 and not (mac and kind in tuple(kinds.LOCAL_STYLES))):
             raise ApiError("that is not one of your styles")
 
@@ -1167,7 +1169,7 @@ class SettingsService:
                     profile.dictate_apps = dictate_apps
                     return
                 chosen = dict(getattr(profile, "kinds", {}) or {})
-                if kinds.valid(kind):
+                if kinds.valid(kind) or kind == kinds.SITE:
                     chosen[exe] = kind
                 else:
                     # "" and "auto" both mean: let Flow work it out from the window.
@@ -1413,6 +1415,8 @@ class SettingsService:
             if default is not None:
                 if mac:
                     profile.dictate_default = default
+                    if default in profile.style_keys():
+                        profile.refine_kind = default
                 else:
                     profile.refine_kind = default
             if refine_kind is not None:
