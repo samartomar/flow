@@ -19,7 +19,6 @@ import Vision
 private let FLOW_EVENT_MARKER: Int64 = 0x464C4F57 // "FLOW"
 private let defaultMaxEdge = 1280
 private let defaultJpegQuality = 0.78
-private let maxTypeChunkChars = 60
 private let maxAxNodesCap = 150
 private let axPasswordTimeoutMs = 120
 private let axSnapshotTimeoutMs = 250
@@ -822,54 +821,124 @@ private func modifierFlag(for name: String) -> (flag: CGEventFlags, code: CGKeyC
 private func postKey(code: CGKeyCode, flags: CGEventFlags = []) {
     if let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) {
         down.flags = flags
-        markAndPost(down)
+        down.setIntegerValueField(.eventSourceUserData, value: FLOW_EVENT_MARKER)
+        down.post(tap: .cghidEventTap)
     }
     if let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) {
         up.flags = flags
-        markAndPost(up)
+        up.setIntegerValueField(.eventSourceUserData, value: FLOW_EVENT_MARKER)
+        up.post(tap: .cghidEventTap)
     }
 }
 
+/// Opensky-compatible `macText` typing:
+/// - `alone` (1 grapheme/event) when there are no control chars and text is short (<=60 graphemes)
+///   or letterless (digits/operators like `123+456=`), because Calculator and non-NSTextInputClient
+///   apps only read the first character of each CGEvent.
+/// - Chunked mode (<=12 graphemes AND <=18 UTF-16 units) for long prose or control chars.
+/// - Spaces & control chars never emit solo (avoids double-space-to-period & stray default buttons).
+/// - Posts at `.cgSessionEventTap` with zeroed flags so HID takeover counters ignore Flow typing.
 private func postChunkedUnicodeText(_ text: String) {
-    var chunk = ""
-    var chunkUtf16 = 0
+    let graphemes = Array(text)
+    if graphemes.isEmpty { return }
+    let hasControl = text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+    let hasLetter = text.unicodeScalars.contains { CharacterSet.letters.contains($0) }
+    let alone = !hasControl && (graphemes.count <= 60 || !hasLetter)
+    let maxChunkChars = 12
+    let maxChunkUtf16 = 18
+
+    var chunks: [String] = []
+    var current = ""
+    var curChars = 0
+    var curUtf16 = 0
 
     func flush() {
-        guard !chunk.isEmpty else { return }
+        if !current.isEmpty {
+            chunks.append(current)
+            current.removeAll(keepingCapacity: true)
+            curChars = 0
+            curUtf16 = 0
+        }
+    }
+
+    for ch in graphemes {
+        let s = String(ch)
+        let units = s.utf16.count
+        let isCtrl = s.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        let isSpace = s == " "
+        if alone {
+            if isSpace && !chunks.isEmpty {
+                chunks[chunks.count - 1].append(ch)
+            } else if isSpace {
+                current.append(ch)
+                curChars += 1
+                curUtf16 += units
+            } else {
+                flush()
+                chunks.append(s)
+            }
+            continue
+        }
+        if isCtrl {
+            if curUtf16 + units <= 20 && !current.isEmpty {
+                current.append(ch)
+                curUtf16 += units
+                flush()
+            } else if !chunks.isEmpty && chunks[chunks.count - 1].utf16.count + units <= 20 {
+                chunks[chunks.count - 1].append(ch)
+            } else {
+                flush()
+                chunks.append(s)
+            }
+            continue
+        }
+        if curChars >= maxChunkChars || (curUtf16 + units > maxChunkUtf16 && !current.isEmpty) {
+            flush()
+        }
+        if units > 20 {
+            // Stay within macOS 20 UTF-16 code-unit CGEvent limit.
+            let scalarSlice = Array(s.utf16)
+            var idx = 0
+            while idx < scalarSlice.count {
+                let end = min(scalarSlice.count, idx + 10)
+                let piece = String(utf16CodeUnits: Array(scalarSlice[idx..<end]), count: end - idx)
+                flush()
+                chunks.append(piece)
+                idx = end
+            }
+            continue
+        }
+        current.append(ch)
+        curChars += 1
+        curUtf16 += units
+    }
+    flush()
+
+    let paceSec = alone ? 0.004 : 0.002
+    for chunk in chunks {
         let utf16 = Array(chunk.utf16)
         if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
+            down.flags = []
             utf16.withUnsafeBufferPointer { buf in
                 if let base = buf.baseAddress {
                     down.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
                 }
             }
-            markAndPost(down)
+            down.setIntegerValueField(.eventSourceUserData, value: FLOW_EVENT_MARKER)
+            down.post(tap: .cgSessionEventTap)
         }
         if let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+            up.flags = []
             utf16.withUnsafeBufferPointer { buf in
                 if let base = buf.baseAddress {
                     up.keyboardSetUnicodeString(stringLength: buf.count, unicodeString: base)
                 }
             }
-            markAndPost(up)
+            up.setIntegerValueField(.eventSourceUserData, value: FLOW_EVENT_MARKER)
+            up.post(tap: .cgSessionEventTap)
         }
-        chunk.removeAll(keepingCapacity: true)
-        chunkUtf16 = 0
-        Thread.sleep(forTimeInterval: 0.002)
+        Thread.sleep(forTimeInterval: paceSec)
     }
-
-    var charCount = 0
-    for ch in text {
-        let units = ch.utf16.count
-        if charCount >= maxTypeChunkChars || (chunkUtf16 + units > maxTypeChunkChars && !chunk.isEmpty) {
-            flush()
-            charCount = 0
-        }
-        chunk.append(ch)
-        chunkUtf16 += units
-        charCount += 1
-    }
-    flush()
 }
 
 private func extractActionPoint(_ act: [String: Any], key: String = "target") -> CGPoint? {

@@ -1,13 +1,11 @@
-"""Tests for zero-LLM real-time fast lane, luma settle, thinking-off Direct Vision, Guide prompt, and TTS echo shield."""
+"""Tests for zero-hardcoding multi-step Text-Only AX, macText typing, KV-cache Vision, Guide prompt, and TTS echo shield."""
 
 from __future__ import annotations
 
-import ast
 import base64
 import json
 from pathlib import Path
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -16,124 +14,147 @@ import urllib.error
 
 import numpy as np
 
-from flow import noca, noca_direct, noca_fast, noca_verify, turn_policy
+from flow import noca, noca_direct, noca_verify, turn_policy
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-class ZeroNetworkImportSpeedTest(unittest.TestCase):
-    def test_noca_fast_has_no_network_imports(self) -> None:
-        src = (ROOT / "flow" / "noca_fast.py").read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        banned = {"urllib", "http", "socket", "requests", "httpx", "aiohttp"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    if top == "urllib" and alias.name == "urllib.parse":
-                        continue
-                    self.assertNotIn(top, banned, alias.name)
-            elif isinstance(node, ast.ImportFrom):
-                mod = (node.module or "").split(".")[0]
-                if node.module == "urllib.parse":
-                    continue
-                self.assertNotIn(mod, banned, node.module)
+class MultiStepFastAxTest(unittest.TestCase):
+    def test_parse_fast_ax_plan_full_supports_done_and_wait(self) -> None:
+        ref_map = {"1": {"real_ref": "el-1", "name": "Appearance", "role": "button"}}
+        raw = json.dumps({
+            "can_do": True,
+            "done": False,
+            "summary": "Opened Appearance",
+            "actions": [
+                {"action": "press", "target": {"ref": "1"}},
+                {"action": "wait", "ms": 250},
+            ],
+        })
+        parsed = noca.parse_fast_ax_plan_full(raw, ref_map)
+        self.assertIsNotNone(parsed)
+        actions, summary, done = parsed
+        self.assertFalse(done)
+        self.assertEqual(summary, "Opened Appearance")
+        self.assertEqual(actions[0]["target"]["ref"], "el-1")
+        self.assertEqual(actions[1], {"action": "wait", "ms": 250})
 
-
-class NocaFastCompoundTest(unittest.TestCase):
-    def test_normalize_calculator_keys(self) -> None:
-        self.assertEqual(noca_fast.normalize_calculator_keys("7, 8, and nine"), "789")
-        self.assertEqual(noca_fast.normalize_calculator_keys("seven eight nine"), "789")
-        self.assertEqual(noca_fast.normalize_calculator_keys("12 plus 34 equals"), "12+34=")
-        self.assertEqual(noca_fast.normalize_calculator_keys("5 times 6"), "5*6")
-        self.assertEqual(noca_fast.normalize_calculator_keys("clear"), "c")
-        self.assertIsNone(noca_fast.normalize_calculator_keys("hello world"))
-
-    def test_match_open_url_and_search(self) -> None:
-        self.assertEqual(
-            noca_fast.match_fast_compound_command("open Chrome and go to github.com"),
-            {"kind": "open_url", "browser": "Google Chrome", "url": "https://github.com"},
-        )
-        self.assertEqual(
-            noca_fast.match_fast_compound_command("in Safari visit apple.com"),
-            {"kind": "open_url", "browser": "Safari", "url": "https://apple.com"},
-        )
-        s = noca_fast.match_fast_compound_command("in Chrome search for weather in Austin")
-        self.assertIsNotNone(s)
-        self.assertEqual(s["kind"], "open_url")
-        self.assertEqual(s["browser"], "Google Chrome")
-        self.assertIn("weather+in+Austin", s["url"])
-
-        g = noca_fast.match_fast_compound_command("google pytest docs")
-        self.assertIsNotNone(g)
-        self.assertEqual(g["kind"], "open_url")
-        self.assertIn("pytest+docs", g["url"])
-
-    def test_match_open_and_type_calculator_notes_and_refuses_terminal(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            for app in ("Calculator", "Notes", "Terminal", "iTerm2"):
-                (base / f"{app}.app").mkdir()
-            calc = noca_fast.match_fast_compound_command(
-                "open Calculator and press 7, 8, and nine",
-                search_dirs=(base,),
-            )
-            self.assertEqual(calc, {"kind": "app_type", "app": "Calculator", "text": "789", "submit": False})
-
-            notes = noca_fast.match_fast_compound_command(
-                "open Notes and type buy milk",
-                search_dirs=(base,),
-            )
-            self.assertEqual(notes, {"kind": "app_type", "app": "Notes", "text": "buy milk", "submit": False})
-
-            hk = noca_fast.match_fast_compound_command(
-                "in Notes hit select all",
-                search_dirs=(base,),
-            )
-            self.assertEqual(hk, {"kind": "app_hotkey", "app": "Notes", "keys": ["command", "a"]})
-
-            # Must refuse Terminal/shell apps so safety gate stays enforced.
-            self.assertIsNone(
-                noca_fast.match_fast_compound_command("open Terminal and type rm -rf /", search_dirs=(base,))
-            )
-            self.assertIsNone(
-                noca_fast.match_fast_compound_command("open iTerm2 and type ls", search_dirs=(base,))
-            )
-
-    def test_exact_ax_click_parsing(self) -> None:
-        self.assertEqual(noca_fast.match_fast_compound_command("click Save"), {"kind": "exact_ax_click", "target": "Save"})
-        self.assertEqual(noca_fast.match_fast_compound_command("press the Sign In button"), {"kind": "exact_ax_click", "target": "Sign In"})
-        self.assertIsNone(noca_fast.match_fast_compound_command("click it"))
-        self.assertIsNone(noca_fast.match_fast_compound_command("click that button"))
-        self.assertIsNone(noca_fast.match_fast_compound_command("click 3"))
-        self.assertIsNone(noca_fast.match_fast_compound_command("click number 4"))
-
-
-class ExactAxClickExecutionTest(unittest.TestCase):
-    def test_exact_ax_click_unique_match_fires_cursorless_press(self) -> None:
-        pressed: list[str] = []
+    def test_multi_step_fast_ax_runs_two_rounds_with_thinking_off_and_logs_ledger(self) -> None:
+        llm_calls: list[dict] = []
+        action_calls: list[list[dict]] = []
+        ledger_rows: list[dict] = []
+        snap_count = [0]
 
         class _FakeNative:
             def available(self) -> bool:
                 return True
 
-            def request(self, method: str, route: str, payload=None, timeout=1.0):
+            def request(self, method: str, route: str, payload=None, timeout=5.0):
                 if route.startswith("/accessibility/windows"):
-                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "app_name": "Notes", "title": "Doc", "focused": True}]}}
-                return {
-                    "ok": True,
-                    "data": {
-                        "state": {
-                            "outline": [
-                                {"ref": "c1", "role": "button", "name": "Cancel", "actions": ["press"], "bounds": {"x": 20, "y": 20, "width": 70, "height": 28}},
-                                {"ref": "c2", "role": "button", "name": "Export PDF", "actions": ["press"], "bounds": {"x": 110, "y": 20, "width": 90, "height": 28}},
-                            ]
-                        }
-                    },
-                }
+                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "app_name": "System Settings", "title": "General", "focused": True, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}]}}
+                if route.startswith("/accessibility/snapshot"):
+                    snap_count[0] += 1
+                    if snap_count[0] == 1:
+                        return {"ok": True, "data": {"state": {"header": {"state_id": "ax1"}, "outline": [{"ref": "r1", "role": "button", "name": "Appearance", "actions": ["press"], "bounds": {"x": 10, "y": 10, "width": 100, "height": 30}}]}}}
+                    return {"ok": True, "data": {"state": {"header": {"state_id": "ax2"}, "outline": [{"ref": "r2", "role": "button", "name": "Dark", "actions": ["press"], "bounds": {"x": 200, "y": 80, "width": 80, "height": 30}}]}}}
+                if route.startswith("/actions"):
+                    acts = list((payload or {}).get("actions") or [])
+                    action_calls.append(acts)
+                    return {"ok": True, "data": {"results": [{"dispatched": True} for _ in acts]}}
+                return {"ok": False}
 
-            def ax_press(self, ref: str) -> bool:
-                pressed.append(ref)
+            def release_modifiers(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                pass
+
+        def _fake_llm(model, msgs, *, timeout=30.0, disable_thinking=False):
+            llm_calls.append({"msgs": msgs, "disable_thinking": disable_thinking})
+            if len(llm_calls) == 1:
+                return json.dumps({
+                    "can_do": True,
+                    "done": False,
+                    "summary": "Opened Appearance",
+                    "actions": [{"action": "press", "target": {"ref": "1"}}],
+                })
+            return json.dumps({
+                "can_do": True,
+                "done": True,
+                "summary": "Switched to Dark Mode.",
+                "actions": [{"action": "press", "target": {"ref": "1"}}],
+            })
+
+        mgr = noca.NocaManager(native_ctrl=_FakeNative())
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(mgr, "_llm_chat_once", side_effect=_fake_llm),
+            mock.patch.object(mgr._ledger, "record", side_effect=ledger_rows.append),
+        ):
+            res = mgr._try_fast_ax_task(
+                "t-ax",
+                "Turn on Dark Mode",
+                {"id": "m1", "base_url": "http://127.0.0.1:18870/v1"},
+                {"computer_ready": False},
+                use_native=True,
+            )
+        self.assertEqual(res, "Switched to Dark Mode.")
+        self.assertEqual(len(llm_calls), 2)
+        self.assertTrue(all(c["disable_thinking"] for c in llm_calls))
+        self.assertEqual(action_calls[0][0]["target"]["ref"], "r1")
+        self.assertEqual(action_calls[1][0]["target"]["ref"], "r2")
+        self.assertEqual(len(ledger_rows), 2)
+        self.assertEqual(ledger_rows[0]["lane"], "fast_ax")
+        self.assertEqual(ledger_rows[1]["verdict"], "done")
+
+    def test_fast_ax_runs_before_direct_and_falls_through_on_none(self) -> None:
+        order: list[str] = []
+        done = threading.Event()
+
+        class _FakeNative:
+            def available(self) -> bool:
+                return True
+
+            def can_capture(self) -> bool:
+                return True
+
+            def can_act(self) -> bool:
+                return True
+
+            def request(self, *_a, **_kw):
+                return {"ok": True, "data": {"roots": []}}
+
+            def release_modifiers(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                pass
+
+        with mock.patch.object(sys, "platform", "darwin"):
+            mgr = noca.NocaManager(native_ctrl=_FakeNative())
+            with (
+                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
+                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (order.append("fast_ax"), None)[1]),
+                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (order.append("direct"), done.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[2]),
+            ):
+                mgr.start_task("find the blue square on screen", auto_approve=True)
+                self.assertTrue(done.wait(timeout=2.0))
+        self.assertEqual(order, ["fast_ax", "direct"])
+
+    def test_guide_mode_skips_fast_ax(self) -> None:
+        fast_ax_called = threading.Event()
+        direct_called = threading.Event()
+
+        class _FakeNative:
+            def available(self) -> bool:
+                return True
+
+            def can_capture(self) -> bool:
+                return True
+
+            def can_act(self) -> bool:
                 return True
 
             def release_modifiers(self) -> bool:
@@ -142,43 +163,68 @@ class ExactAxClickExecutionTest(unittest.TestCase):
             def close(self) -> None:
                 pass
 
-        mgr = noca.NocaManager(native_ctrl=_FakeNative())
-        res = mgr._execute_fast_compound(
-            "t1",
-            {"kind": "exact_ax_click", "target": "Export PDF"},
-            use_native=True,
-        )
-        self.assertEqual(res, ("Clicked Export PDF.", "Instant · AX"))
-        self.assertEqual(pressed, ["c2"])
-
-    def test_exact_ax_click_sensitive_falls_through(self) -> None:
-        pressed: list[str] = []
-
-        class _FakeNative:
-            def available(self) -> bool:
-                return True
-
-            def request(self, *_a, **_kw):
-                return {"ok": True, "data": {"roots": [{"root_id": "w1", "app_name": "Mail", "title": "Inbox", "focused": True}]}}
-
-            def ax_press(self, ref: str) -> bool:
-                pressed.append(ref)
-                return True
-
-            def close(self) -> None:
-                pass
-
-        mgr = noca.NocaManager(native_ctrl=_FakeNative())
-        res = mgr._execute_fast_compound(
-            "t1",
-            {"kind": "exact_ax_click", "target": "Delete"},
-            use_native=True,
-        )
-        self.assertIsNone(res)
-        self.assertEqual(pressed, [])
+        with mock.patch.object(sys, "platform", "darwin"):
+            mgr = noca.NocaManager(native_ctrl=_FakeNative())
+            with (
+                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
+                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (fast_ax_called.set(), None)[1]),
+                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (direct_called.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+            ):
+                mgr.start_task("walk me through turning on dark mode", auto_approve=True)
+                self.assertTrue(direct_called.wait(timeout=2.0))
+                self.assertFalse(fast_ax_called.is_set())
 
 
 class DirectVisionSpeedAndGuideTest(unittest.TestCase):
+    def test_prefix_stable_kv_cache_keeps_single_live_image_and_frozen_prefix(self) -> None:
+        seen_msgs: list[list[dict]] = []
+
+        def _computer(method: str, route: str, payload=None, timeout=5.0):
+            if method == "GET":
+                return {
+                    "ok": True,
+                    "data": {
+                        "state": {
+                            "header": {"state_id": "s1"},
+                            "geometry": {"image_width_px": 896, "image_height_px": 588, "display_scale": 1.0},
+                            "image": {"base64": "YWJj", "media_type": "image/jpeg"},
+                            "front_window": {"app_name": "Notes", "title": "Draft"},
+                        }
+                    },
+                }
+            return {"ok": True, "data": {"results": [{"dispatched": True}]}}
+
+        def _llm(msgs: list[dict]) -> str:
+            seen_msgs.append(list(msgs))
+            if len(seen_msgs) == 1:
+                return json.dumps({"actions": [{"action": "type_text", "text": "hello"}], "done": False})
+            return json.dumps({"actions": [], "done": True, "reply": "Typed."})
+
+        runner = noca_direct.DirectVisionRunner(
+            computer_fn=_computer,
+            llm_fn=_llm,
+            approval_mode="auto",
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.run("write hello in Notes")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(len(seen_msgs), 2)
+        # First message (system) and committed Round 1 text prefix must stay byte-identical;
+        # Round 1's old image must NOT be retained in committed history!
+        self.assertEqual(seen_msgs[0][0], seen_msgs[1][0])
+        self.assertEqual(seen_msgs[0][1]["content"][0], seen_msgs[1][1]["content"][0])
+        self.assertEqual(len(seen_msgs[1][1]["content"]), 1)
+        # Only ONE image_url attached across the entire Round 2 message list (on the tail message).
+        img_count = sum(
+            1
+            for m in seen_msgs[1]
+            if isinstance(m.get("content"), list)
+            and any(p.get("type") == "image_url" for p in m["content"] if isinstance(p, dict))
+        )
+        self.assertEqual(img_count, 1)
+
     def test_guide_mode_uses_guide_system_prompt_and_injects_active_window(self) -> None:
         seen_messages: list[list[dict]] = []
 
@@ -214,8 +260,8 @@ class DirectVisionSpeedAndGuideTest(unittest.TestCase):
         res = runner.run("walk me through turning on dark mode")
         self.assertEqual(res["status"], "succeeded")
         self.assertEqual(seen_messages[0][0]["content"], noca_direct.GUIDE_SYSTEM_PROMPT)
-        user_text = seen_messages[0][1]["content"][0]["text"]
-        self.assertIn("Active window: System Settings — Appearance", user_text)
+        tail_text = seen_messages[0][-1]["content"][0]["text"]
+        self.assertIn("Active window: System Settings — Appearance", tail_text)
         self.assertTrue(any(c.get("kind") == "annotate" for c in cues))
 
     def test_luma_poll_fast_settle_avoids_jpeg_decode(self) -> None:
@@ -269,7 +315,7 @@ class DirectVisionSpeedAndGuideTest(unittest.TestCase):
         self.assertGreaterEqual(poll_calls[0], 1)
         self.assertEqual(spans[0]["verdict"], "confirmed")
 
-    def test_llm_chat_once_disable_thinking_and_400_fallback(self) -> None:
+    def test_llm_chat_once_disable_thinking_cache_prompt_and_400_fallback(self) -> None:
         payloads: list[dict] = []
 
         class _Resp:
@@ -301,39 +347,22 @@ class DirectVisionSpeedAndGuideTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", side_effect=_fake_open):
             out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}], disable_thinking=True)
         self.assertEqual(out, '{"done": true}')
+        self.assertTrue(payloads[0]["cache_prompt"])
         self.assertEqual(payloads[0]["reasoning_effort"], "none")
+        self.assertNotIn("cache_prompt", payloads[1])
         self.assertEqual(payloads[1]["reasoning_effort"], "low")
         self.assertGreaterEqual(payloads[1]["max_tokens"], 2048)
 
-    def test_start_task_skips_fast_ax_when_direct_eligible(self) -> None:
-        fast_ax_called = threading.Event()
-        direct_called = threading.Event()
 
-        class _FakeNative:
-            def available(self) -> bool:
-                return True
-
-            def request(self, *_a, **_kw):
-                return {"ok": True, "data": {"roots": []}}
-
-            def release_modifiers(self) -> bool:
-                return True
-
-            def close(self) -> None:
-                pass
-
-        with mock.patch.object(sys, "platform", "darwin"):
-            mgr = noca.NocaManager(native_ctrl=_FakeNative())
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
-                mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (fast_ax_called.set(), None)[1]),
-                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (direct_called.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
-            ):
-                mgr.start_task("find the blue square on screen", auto_approve=True)
-                self.assertTrue(direct_called.wait(timeout=2.0))
-                time.sleep(0.05)
-                self.assertFalse(fast_ax_called.is_set())
+class SwiftMacTextInvariantsTest(unittest.TestCase):
+    def test_ctrl_swift_uses_mactext_algorithm(self) -> None:
+        src = (ROOT / "native" / "flow_noca_ctrl.swift").read_text(encoding="utf-8")
+        self.assertIn("let alone = !hasControl && (graphemes.count <= 60 || !hasLetter)", src)
+        self.assertIn("let maxChunkChars = 12", src)
+        self.assertIn("let maxChunkUtf16 = 18", src)
+        self.assertIn("down.post(tap: .cgSessionEventTap)", src)
+        self.assertIn("up.post(tap: .cgSessionEventTap)", src)
+        self.assertIn("down.post(tap: .cghidEventTap)", src)
 
 
 class GuideCutoffAndTtsEchoTest(unittest.TestCase):
@@ -384,6 +413,7 @@ class TccRoutingAndOneGoBatchTest(unittest.TestCase):
                 mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
                 mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
                 mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
                 mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
             ):
                 mgr.start_task("find the blue square", auto_approve=True)
@@ -405,18 +435,7 @@ class TccRoutingAndOneGoBatchTest(unittest.TestCase):
         self.assertEqual(len(prefix), 4)
         self.assertEqual([a["action"] for a in prefix], ["open_app", "wait", "type_text", "key_press"])
 
-    def test_noca_fast_matches_calculator_calculate_phrasing(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            base = Path(td)
-            (base / "Calculator.app").mkdir()
-            cmd = noca_fast.match_fast_compound_command(
-                "Open calculator and calculate 123 plus 456.",
-                search_dirs=(base,),
-            )
-            self.assertEqual(cmd, {"kind": "app_type", "app": "Calculator", "text": "123+456=", "submit": False})
-
     def test_localized_luma_diff_detects_small_change_and_skips_settle_when_done(self) -> None:
-        # 1. Small localized 2-cell change (like Calculator digits) confirms change & respects <=0.45s cap.
         g0 = np.zeros((36, 64), dtype=np.uint8)
         g1 = np.zeros((36, 64), dtype=np.uint8)
         g1[10, 20] = 40
@@ -461,7 +480,6 @@ class TccRoutingAndOneGoBatchTest(unittest.TestCase):
         self.assertEqual(spans[0]["verdict"], "confirmed")
         self.assertLess(spans[0]["settle_ms"], 450.0)
 
-        # 2. When done=True, settle polling is skipped completely.
         poll_hits = [0]
         runner2 = noca_direct.DirectVisionRunner(
             computer_fn=_computer,

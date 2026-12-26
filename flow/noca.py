@@ -40,7 +40,7 @@ import uuid
 import zipfile
 import zlib
 
-from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_fast, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
+from . import browser_bridge, grounding, noca_arbiter, noca_codex, noca_direct, noca_ledger, noca_native, noca_numbers, noca_verify, privacy_shield, routines, watchers
 
 _NON_MUTATING_INSTANT_KINDS = frozenset({"scroll", "scroll_more"})
 
@@ -538,7 +538,7 @@ _FAST_AX_DISQUALIFIERS = (
 )
 _FAST_AX_ALLOWED_ACTIONS = frozenset({
     "press", "click", "focus", "select", "invoke",
-    "type_text", "set_text", "set_value", "key_press", "hotkey",
+    "type_text", "set_text", "set_value", "key_press", "hotkey", "wait",
 })
 
 
@@ -798,8 +798,8 @@ def extract_ax_changed_value(before_outline: list[dict], after_outline: list[dic
     return best_value
 
 
-def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list[dict], str] | None:
-    """Validate a 1-shot Fast AX JSON plan; return None to fall back to full NOCA."""
+def parse_fast_ax_plan_full(raw_content: str, ref_map: dict[str, dict]) -> tuple[list[dict], str, bool] | None:
+    """Validate a multi-step Fast AX JSON plan returning `(actions, summary, done)`."""
     text = str(raw_content or "").strip()
     if not text:
         return None
@@ -837,6 +837,13 @@ def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list
         name = str(act.get("action") or "").strip().lower()
         if name not in _FAST_AX_ALLOWED_ACTIONS:
             return None
+        if name == "wait":
+            try:
+                ms = max(50, min(2000, int(act.get("ms") or 200)))
+            except (TypeError, ValueError):
+                ms = 200
+            cleaned.append({"action": "wait", "ms": ms})
+            continue
         target = act.get("target")
         if not isinstance(target, dict):
             return None
@@ -863,7 +870,17 @@ def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list
         new_act["target"] = new_target
         cleaned.append(new_act)
     summary = str(obj.get("summary") or "").strip()
-    return cleaned, summary
+    done = bool(obj.get("done", True))
+    return cleaned, summary, done
+
+
+def parse_fast_ax_plan(raw_content: str, ref_map: dict[str, dict]) -> tuple[list[dict], str] | None:
+    """Validate a 1-shot Fast AX JSON plan; return None to fall back to full NOCA."""
+    res = parse_fast_ax_plan_full(raw_content, ref_map)
+    if res is None:
+        return None
+    actions, summary, _done = res
+    return actions, summary
 
 
 def is_voice_exit_phrase(text: str) -> bool:
@@ -3724,8 +3741,19 @@ class NocaManager:
         if data is not None:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (TimeoutError, urllib.error.URLError) as exc:
+            if str(route).startswith(("/accessibility/windows", "/screenshot")):
+                try:
+                    self.log_event("computer_controller_wedged", route=route, error=str(exc))
+                except Exception:
+                    pass
+                with self._lock:
+                    if isinstance(self._services, dict):
+                        self._services["computer_ready"] = False
+            raise
 
     def _ensure_codex_session(self) -> noca_codex.CodexSession:
         with self._lock:
@@ -3948,6 +3976,8 @@ class NocaManager:
             "temperature": 0.0,
             "max_tokens": 1536 if remote else (2048 if (effort and not disable_thinking) else 768),
         }
+        if not remote:
+            body["cache_prompt"] = True
         if is_openrouter:
             body["reasoning"] = {"effort": "none" if disable_thinking else (effort or "minimal")}
         elif effort and not is_gemini:
@@ -3972,13 +4002,15 @@ class NocaManager:
         try:
             parsed = _post(body)
         except urllib.error.HTTPError as exc:
-            if disable_thinking and effort and not is_gemini and exc.code == 400:
+            if exc.code == 400 and (body.get("cache_prompt") or (disable_thinking and effort and not is_gemini)):
                 fb_body = dict(body)
-                if is_openrouter:
-                    fb_body["reasoning"] = {"effort": effort}
-                else:
-                    fb_body["reasoning_effort"] = effort
-                    fb_body["max_tokens"] = 1536 if remote else 2048
+                fb_body.pop("cache_prompt", None)
+                if disable_thinking and effort and not is_gemini:
+                    if is_openrouter:
+                        fb_body["reasoning"] = {"effort": effort}
+                    else:
+                        fb_body["reasoning_effort"] = effort
+                        fb_body["max_tokens"] = 1536 if remote else 2048
                 parsed = _post(fb_body)
             else:
                 raise
@@ -4605,7 +4637,10 @@ class NocaManager:
         *,
         preferred_app: str | None = None,
     ) -> dict | None:
-        ax_roots = [r for r in roots if isinstance(r, dict) and r.get("provider") == "macos_ax" and r.get("root_id")]
+        ax_roots = [
+            r for r in roots
+            if isinstance(r, dict) and r.get("provider") in ("macos_ax", None, "") and r.get("root_id")
+        ]
         if not ax_roots:
             return None
         locked = self._locked_window
@@ -4751,10 +4786,13 @@ class NocaManager:
         services: dict,
         *,
         include_context: bool = False,
+        use_native: bool = False,
     ) -> str | None:
-        if sys.platform != "darwin" or not services.get("computer_ready") or not should_try_fast_ax(text):
+        can_use_native = bool(use_native and self._native_ctrl is not None)
+        if sys.platform != "darwin" or not (services.get("computer_ready") or can_use_native) or not should_try_fast_ax(text):
             return None
-        # Handle "Open <App> and <action>" by launching any installed app natively first.
+        dispatch = self._native_ctrl.request if can_use_native else self._computer_request
+        # Handle "Open <App> and <action>" by launching any installed app natively first (zero hardcoding).
         opened_app: str | None = None
         open_m = _OPEN_AND_ACT_RE.match(text)
         if open_m:
@@ -4762,9 +4800,10 @@ class NocaManager:
             if opened_app:
                 self._set_task_step(task_id, f"Opening {opened_app}…")
                 subprocess.run(["/usr/bin/open", "-a", opened_app], capture_output=True, timeout=10, check=False)
-                time.sleep(0.55)
+                time.sleep(0.35)
         try:
-            win_env = self._computer_request("GET", "/accessibility/windows?limit=25", timeout=5.0)
+            t_ax0 = time.monotonic()
+            win_env = dispatch("GET", "/accessibility/windows?limit=25", timeout=2.5)
             roots = ((win_env.get("data") or {}).get("roots")) or []
             target_win = self._pick_target_window(roots, text, preferred_app=opened_app)
             if target_win is None:
@@ -4789,23 +4828,6 @@ class NocaManager:
                     "rect": [float(w_bounds["x"]), float(w_bounds["y"]), float(w_bounds["width"]), float(w_bounds["height"])],
                     "label": f"Inspecting {app_name}",
                 })
-            self._set_task_step(task_id, f"Fast AX · Reading {app_name}…")
-            snap_env = self._computer_request(
-                "POST",
-                "/accessibility/snapshot",
-                payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 200},
-                timeout=8.0,
-            )
-            state = ((snap_env.get("data") or {}).get("state")) or {}
-            state_id = str((state.get("header") or {}).get("state_id") or "")
-            outline = state.get("outline") or []
-            if not state_id or not isinstance(outline, list) or not outline:
-                return None
-            if self.privacy_shield:
-                outline, _ = privacy_shield.redact_ax_nodes(outline)
-            table_text, ref_map = format_compact_ax_table(outline)
-            if not table_text or not ref_map:
-                return None
 
             ctx_note = ""
             if include_context:
@@ -4814,115 +4836,169 @@ class NocaManager:
                         prev_q, prev_r = self._recent_turns[-1]
                         ctx_note = f"\nPrevious turn: {prev_q} -> {prev_r}"
 
-            self._set_task_step(task_id, f"Fast AX · Planning {app_name}…")
             system_prompt = (
-                "You control a single macOS app window using ONLY the numbered accessibility controls below. "
+                "You control a macOS app window using ONLY the numbered accessibility controls below "
+                "(plus keyboard actions when the app is focused). "
                 "Use the bracketed ref number (e.g. \"1\", \"2\") from the Controls list. "
                 "Return strict JSON ONLY (no prose): "
-                '{"can_do": true, "summary": "short result note", "actions": [...]}.\n'
+                '{"can_do": true, "done": true, "summary": "short result note", "actions": [...]}.\n'
                 "Allowed actions:\n"
                 '- {"action":"press","target":{"ref":"1"}}\n'
                 '- {"action":"click","target":{"ref":"1"}}\n'
                 '- {"action":"focus","target":{"ref":"1"}}\n'
                 '- {"action":"set_text","target":{"ref":"1"},"text":"..."}\n'
+                '- {"action":"type_text","target":{"focused":true},"text":"..."}\n'
                 '- {"action":"type_text","target":{"ref":"1"},"text":"..."}\n'
                 '- {"action":"key_press","target":{"focused":true},"key":"return"}\n'
                 '- {"action":"hotkey","target":{"focused":true},"keys":["command","n"]}\n'
-                "Batch all sequential button presses, focus, or text actions needed to complete the request in one array. "
-                "If existing input must be cleared or reset before entering new input and a clear/reset control is present, include it first. "
-                "If the target window is wrong, needs a screenshot, needs terminal/web, or the right controls are not present, return "
-                '{"can_do": false, "summary": "", "actions": []}.'
+                '- {"action":"wait","ms":250}\n'
+                "Batch ALL sequential steps visible on the current AX tree in one array (prefer keyboard input like type_text \"123+456=\" over clicking individual digits). "
+                "Set \"done\": true if this batch completes the request, or \"done\": false ONLY if a new pane/dialog/tab must open before the next AX step. "
+                "If existing input must be cleared first and a clear/reset control exists, include it first. "
+                "If the target needs a screenshot, terminal/web, or controls are missing, return "
+                '{"can_do": false, "done": true, "summary": "", "actions": []}.'
             )
-            user_prompt = f"App: {app_name}{ctx_note}\nRequest: {text}\n\nControls:\n{table_text}"
-            raw_reply = self._llm_chat_once(
-                model,
-                [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-                timeout=35.0,
-            )
-            if self._stop_event.is_set():
-                return None
-            parsed = parse_fast_ax_plan(raw_reply, ref_map)
-            if parsed is None:
-                return None
-            actions, summary = parsed
 
-            # Enable background-safe AX takeover guard when not explicitly foregrounding an app.
-            bg_safe = opened_app is None and _is_background_safe_ax_actions(actions)
-            win_rect = (
-                [float(w_bounds["x"]), float(w_bounds["y"]), float(w_bounds["width"]), float(w_bounds["height"])]
-                if isinstance(w_bounds, dict) and float(w_bounds.get("width") or 0) > 0
-                else None
-            )
-            with self._lock:
-                if self._task and self._task.get("task_id") == task_id:
-                    self._task["background_ax"] = bg_safe
-                    self._task["target_window_rect"] = win_rect if bg_safe else None
-                    self._revision += 1
-            self._bump()
-
-            # Build and emit live hand-pointer + ripple sequence BEFORE dispatching!
-            by_real_ref = {str(v.get("real_ref") or k): v for k, v in ref_map.items()}
-            seq_items: list[dict] = []
-            for act in actions:
-                tgt = act.get("target") or {}
-                ref = str(tgt.get("ref") or "")
-                info = by_real_ref.get(ref) or ref_map.get(ref) or {}
-                b = info.get("bounds")
-                if b:
-                    label_name = info.get("name") or info.get("role") or ref
-                    verb = str(act.get("action") or "press").capitalize()
-                    if act.get("action") in ("type_text", "set_text"):
-                        txt = str(act.get("text") or "")[:18]
-                        lbl = f'{verb} "{txt}"'
-                    else:
-                        lbl = f'{verb} "{label_name[:16]}"'
-                    seq_items.append({
-                        "kind": str(act.get("action") or "press"),
-                        "x": round(b[0] + b[2] / 2.0, 1),
-                        "y": round(b[1] + b[3] / 2.0, 1),
-                        "rect": [round(v, 1) for v in b],
-                        "label": lbl,
-                    })
-            if seq_items:
-                cue = dict(seq_items[0])
-                if len(seq_items) > 1:
-                    cue["sequence"] = seq_items
-                self._emit_overlay_cue(cue)
-
-            self._set_task_step(task_id, f"Fast AX · Acting in {app_name}…")
-            act_env = self._computer_request(
-                "POST",
-                "/actions",
-                payload={"state_id": state_id, "actions": actions, "deadline_ms": 20000},
-                timeout=22.0,
-            )
-            results = ((act_env.get("data") or {}).get("results")) or []
-            if not act_env.get("ok") or not results or not all(r.get("dispatched") for r in results):
-                return None
-            self._record_undo({
-                "kind": "cmd_z",
-                "app": app_name,
-                "root_id": root_id,
-                "label": summary or text[:40],
-            })
-
-            # One local AX diff readback (0 LLM calls!) to report the actual changed value.
-            readback_val = ""
-            try:
-                time.sleep(0.18)
-                rb_env = self._computer_request(
+            ax_ledger: list[str] = []
+            last_summary = ""
+            for ax_round in range(3):
+                self._set_task_step(task_id, f"Fast AX · Reading {app_name}…")
+                t_snap = time.monotonic()
+                snap_env = dispatch(
                     "POST",
                     "/accessibility/snapshot",
                     payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 200},
                     timeout=5.0,
                 )
-                rb_outline = (((rb_env.get("data") or {}).get("state") or {}).get("outline")) or []
-                readback_val = extract_ax_changed_value(outline, rb_outline)
-            except Exception:
-                pass
-            if readback_val:
-                return f"{app_name}: {readback_val}"
-            return summary or f"Done in {app_name}."
+                ax_ms = (time.monotonic() - (t_ax0 if ax_round == 0 else t_snap)) * 1000.0
+                state = ((snap_env.get("data") or {}).get("state")) or {}
+                state_id = str((state.get("header") or {}).get("state_id") or "")
+                outline = state.get("outline") or []
+                if not state_id or not isinstance(outline, list) or len(outline) < 1:
+                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                if self.privacy_shield:
+                    outline, _ = privacy_shield.redact_ax_nodes(outline)
+                table_text, ref_map = format_compact_ax_table(outline)
+                if not table_text or not ref_map:
+                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+
+                prev_note = ("\nAlready executed:\n" + "\n".join(f"- {e}" for e in ax_ledger)) if ax_ledger else ""
+                user_prompt = f"App: {app_name}{ctx_note}{prev_note}\nRequest: {text}\n\nControls:\n{table_text}"
+                self._set_task_step(task_id, f"Fast AX · Planning {app_name}…")
+                t_llm = time.monotonic()
+                raw_reply = self._llm_chat_once(
+                    model,
+                    [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                    timeout=20.0,
+                    disable_thinking=True,
+                )
+                llm_ms = (time.monotonic() - t_llm) * 1000.0
+                if self._stop_event.is_set():
+                    return None
+                parsed = parse_fast_ax_plan_full(raw_reply, ref_map)
+                if parsed is None:
+                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                actions, summary, is_done = parsed
+                last_summary = summary or last_summary
+
+                # Enable background-safe AX takeover guard when not explicitly foregrounding an app.
+                bg_safe = opened_app is None and _is_background_safe_ax_actions(actions)
+                win_rect = (
+                    [float(w_bounds["x"]), float(w_bounds["y"]), float(w_bounds["width"]), float(w_bounds["height"])]
+                    if isinstance(w_bounds, dict) and float(w_bounds.get("width") or 0) > 0
+                    else None
+                )
+                with self._lock:
+                    if self._task and self._task.get("task_id") == task_id:
+                        self._task["background_ax"] = bg_safe
+                        self._task["target_window_rect"] = win_rect if bg_safe else None
+                        self._revision += 1
+                self._bump()
+
+                # Build and emit live hand-pointer + ripple sequence BEFORE dispatching!
+                by_real_ref = {str(v.get("real_ref") or k): v for k, v in ref_map.items()}
+                seq_items: list[dict] = []
+                for act in actions:
+                    tgt = act.get("target") or {}
+                    ref = str(tgt.get("ref") or "")
+                    info = by_real_ref.get(ref) or ref_map.get(ref) or {}
+                    b = info.get("bounds")
+                    if b:
+                        label_name = info.get("name") or info.get("role") or ref
+                        verb = str(act.get("action") or "press").capitalize()
+                        if act.get("action") in ("type_text", "set_text"):
+                            txt = str(act.get("text") or "")[:18]
+                            lbl = f'{verb} "{txt}"'
+                        else:
+                            lbl = f'{verb} "{label_name[:16]}"'
+                        seq_items.append({
+                            "kind": str(act.get("action") or "press"),
+                            "x": round(b[0] + b[2] / 2.0, 1),
+                            "y": round(b[1] + b[3] / 2.0, 1),
+                            "rect": [round(v, 1) for v in b],
+                            "label": lbl,
+                        })
+                if seq_items:
+                    cue = dict(seq_items[0])
+                    if len(seq_items) > 1:
+                        cue["sequence"] = seq_items
+                    self._emit_overlay_cue(cue)
+
+                self._set_task_step(task_id, f"Fast AX · Acting in {app_name}…")
+                t_in = time.monotonic()
+                exec_actions = [a for a in actions if a.get("action") != "wait"]
+                waits_ms = [int(a.get("ms") or 0) for a in actions if a.get("action") == "wait"]
+                act_env = dispatch(
+                    "POST",
+                    "/actions",
+                    payload={"state_id": state_id, "actions": exec_actions, "deadline_ms": 20000},
+                    timeout=22.0,
+                ) if exec_actions else {"ok": True, "data": {"results": []}}
+                if waits_ms:
+                    time.sleep(min(2.0, sum(waits_ms) / 1000.0))
+                input_ms = (time.monotonic() - t_in) * 1000.0
+                results = ((act_env.get("data") or {}).get("results")) or []
+                if exec_actions and (not act_env.get("ok") or not results or not all(r.get("dispatched") for r in results)):
+                    return None if ax_round == 0 else (last_summary or f"Done in {app_name}.")
+                self._record_undo({
+                    "kind": "cmd_z",
+                    "app": app_name,
+                    "root_id": root_id,
+                    "label": summary or text[:40],
+                })
+                ax_ledger.append(summary or f"{len(exec_actions)} action(s) in {app_name}")
+                self._ledger.record({
+                    "task_id": task_id,
+                    "lane": "fast_ax",
+                    "round": ax_round + 1,
+                    "capture_ms": 0.0,
+                    "ax_ms": round(ax_ms, 2),
+                    "llm_ms": round(llm_ms, 2),
+                    "ground_ms": 0.0,
+                    "input_ms": round(input_ms, 2),
+                    "settle_ms": 0.0,
+                    "verdict": "done" if is_done else "confirmed",
+                })
+                if is_done:
+                    # One local AX diff readback (0 LLM calls!) to report the actual changed value.
+                    readback_val = ""
+                    try:
+                        time.sleep(0.15)
+                        rb_env = dispatch(
+                            "POST",
+                            "/accessibility/snapshot",
+                            payload={"scope": {"type": "root", "root_id": root_id}, "view": "actionable", "retain": True, "max_nodes": 200},
+                            timeout=3.0,
+                        )
+                        rb_outline = (((rb_env.get("data") or {}).get("state") or {}).get("outline")) or []
+                        readback_val = extract_ax_changed_value(outline, rb_outline)
+                    except Exception:
+                        pass
+                    if readback_val:
+                        return f"{app_name}: {readback_val}"
+                    return summary or f"Done in {app_name}."
+                time.sleep(0.18)
+            return last_summary or f"Done in {app_name}."
         except Exception:
             return None
 
@@ -5224,33 +5300,6 @@ class NocaManager:
                     effective_exec_mode = norm_exec_mode
                 else:
                     effective_exec_mode = "guide" if detect_guide_request(active_text) else self.execution_mode
-                if (
-                    sys.platform == "darwin"
-                    and effective_auto
-                    and effective_exec_mode == "act"
-                ):
-                    fast_cmd = noca_fast.match_fast_compound_command(active_text)
-                    if fast_cmd is not None:
-                        fast_res = self._execute_fast_compound(
-                            task_id,
-                            fast_cmd,
-                            use_native=use_native,
-                            services=services,
-                        )
-                        if self._stop_event.is_set():
-                            return
-                        if fast_res is not None:
-                            f_conc, f_label = fast_res
-                            self._finish_fast_task(
-                                task_id,
-                                active_text,
-                                f_conc,
-                                model_label=f_label,
-                                used_requests=0,
-                                log_kind="task_instant_fast",
-                                fast_kind=fast_cmd.get("kind"),
-                            )
-                            return
                 _browser_hint = browser_bridge.asks_about_page(active_text) or bool(
                     re.search(r"\b(?:chrome|safari|arc|brave|edge|tab|current page|website|browser)\b", active_text, re.I)
                 )
@@ -5274,13 +5323,16 @@ class NocaManager:
                             log_kind="task_live_dom",
                         )
                         return
-                if effective_auto and not direct_eligible:
+                # Primary zero-hardcoding fast lane: text-only multi-step AX (1–3 rounds, thinking off)
+                # before escalating to Vision fallback!
+                if effective_auto and effective_exec_mode == "act" and (services.get("computer_ready") or use_native):
                     fast_conclusion = self._try_fast_ax_task(
                         task_id,
                         text,
                         model,
                         services,
                         include_context=include_context,
+                        use_native=use_native,
                     )
                     if fast_conclusion == "__PRIVACY_SHIELD_BLOCKED__" or self._stop_event.is_set():
                         return
@@ -5461,132 +5513,6 @@ class NocaManager:
             return str(reply or "").strip() or None
         except Exception:
             return None
-
-    def _execute_fast_compound(
-        self,
-        task_id: str,
-        cmd: dict,
-        *,
-        use_native: bool = False,
-        services: dict | None = None,
-    ) -> tuple[str, str] | None:
-        """Execute a zero-LLM compound human command. Returns `(conclusion, label)` or `None`."""
-        t0 = time.monotonic()
-        kind = str(cmd.get("kind") or "")
-        if kind == "open_url":
-            url = str(cmd.get("url") or "")
-            browser = str(cmd.get("browser") or "Google Chrome")
-            if self.privacy_shield and privacy_shield.check_target(
-                app=browser, title=url, enabled=True, extra_apps=self.privacy_shield_apps
-            ).blocked:
-                return None
-            proc = subprocess.run(["/usr/bin/open", "-a", browser, url], capture_output=True, timeout=8, check=False)
-            if proc.returncode != 0:
-                return None
-            elapsed = (time.monotonic() - t0) * 1000.0
-            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
-            q = str(cmd.get("query") or "").strip()
-            msg = f"Searching {browser} for {q}." if q else f"Opened {url} in {browser}."
-            return msg, "Instant"
-
-        if kind in ("app_type", "app_hotkey"):
-            app = str(cmd.get("app") or "")
-            if not app:
-                return None
-            if self.privacy_shield and privacy_shield.check_target(
-                app=app, title="", enabled=True, extra_apps=self.privacy_shield_apps
-            ).blocked:
-                return None
-            dispatch = None
-            if use_native and self._native_ctrl is not None and self._native_ctrl.available():
-                dispatch = self._native_ctrl.request
-            elif isinstance(services, dict) and services.get("computer_ready"):
-                dispatch = self._computer_request
-            if dispatch is None:
-                return None
-            subprocess.run(["/usr/bin/open", "-a", app], capture_output=True, timeout=6, check=False)
-            deadline = time.monotonic() + 0.40
-            while time.monotonic() < deadline:
-                try:
-                    w_env = dispatch("GET", "/accessibility/windows?limit=3", timeout=0.4)
-                    roots = ((w_env.get("data") or {}).get("roots")) or []
-                    front = next((r for r in roots if isinstance(r, dict) and (r.get("focused") or r.get("active"))), None)
-                    if isinstance(front, dict) and app.lower() in str(front.get("app_name") or "").lower():
-                        break
-                except Exception:
-                    break
-                time.sleep(0.05)
-            state_id = "native"
-            if not (use_native and self._native_ctrl is not None):
-                shot = dispatch("GET", "/screenshot/", timeout=3.0)
-                state_id = str((((shot.get("data") or {}).get("state") or {}).get("header") or {}).get("state_id") or "")
-                if not state_id:
-                    return None
-            if kind == "app_type":
-                txt = str(cmd.get("text") or "")
-                if not txt:
-                    return None
-                act = {"action": "type_text", "target": {"focused": True}, "text": txt}
-                res = dispatch("POST", "/actions", payload={"state_id": state_id, "actions": [act], "deadline_ms": 5000}, timeout=6.0)
-                if not isinstance(res, dict) or not res.get("ok"):
-                    if isinstance(res, dict) and res.get("blocked_secure_field"):
-                        return "Blocked typing into a password/secure field.", "Privacy Shield"
-                    return None
-                elapsed = (time.monotonic() - t0) * 1000.0
-                self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
-                return f"Opened {app} and entered {txt if app.lower() == 'calculator' else 'your text'}.", "Instant"
-            keys = list(cmd.get("keys") or [])
-            if not keys:
-                return None
-            act = {"action": "hotkey", "target": {"focused": True}, "keys": keys}
-            res = dispatch("POST", "/actions", payload={"state_id": state_id, "actions": [act], "deadline_ms": 5000}, timeout=6.0)
-            if not isinstance(res, dict) or not res.get("ok"):
-                return None
-            elapsed = (time.monotonic() - t0) * 1000.0
-            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": 0.0, "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(elapsed, 2), "settle_ms": 0.0, "verdict": "confirmed"})
-            return f"Pressed {'+'.join(keys)} in {app}.", "Instant"
-
-        if kind == "exact_ax_click":
-            target = str(cmd.get("target") or "").strip()
-            if not target or not (use_native and self._native_ctrl is not None and self._native_ctrl.available()):
-                return None
-            if noca_direct.classify_action_risk([{"action": "click", "label": target}]).get("sensitive"):
-                return None
-            t_ax = time.monotonic()
-            win_env = self._native_ctrl.request("GET", "/accessibility/windows?limit=5", timeout=0.35)
-            roots = ((win_env.get("data") or {}).get("roots")) or []
-            front = next((r for r in roots if isinstance(r, dict) and (r.get("focused") or r.get("active"))), None)
-            if not isinstance(front, dict) or not front.get("root_id"):
-                return None
-            if self.privacy_shield and privacy_shield.check_target(
-                app=str(front.get("app_name") or ""),
-                title=str(front.get("title") or ""),
-                enabled=True,
-                extra_apps=self.privacy_shield_apps,
-            ).blocked:
-                return None
-            snap_env = self._native_ctrl.request(
-                "POST",
-                "/accessibility/snapshot",
-                payload={"scope": {"type": "root", "root_id": str(front["root_id"])}, "view": "actionable", "retain": True, "max_nodes": 120},
-                timeout=0.35,
-            )
-            outline = (((snap_env.get("data") or {}).get("state") or {}).get("outline")) or []
-            match = noca_numbers.match_ax_control_by_name(outline, target)
-            if not isinstance(match, dict) or not match.get("ref"):
-                return None
-            ref = str(match["ref"])
-            label = str(match.get("label") or target)
-            if noca_direct.classify_action_risk([{"action": "click", "label": label}], front_app=str(front.get("app_name") or "")).get("sensitive"):
-                return None
-            ax_ms = (time.monotonic() - t_ax) * 1000.0
-            if not self._native_ctrl.ax_press(ref):
-                return None
-            total_ms = (time.monotonic() - t0) * 1000.0
-            self._ledger.record({"task_id": task_id, "lane": "instant_fast", "capture_ms": 0.0, "ax_ms": round(ax_ms, 2), "llm_ms": 0.0, "ground_ms": 0.0, "input_ms": round(max(0.0, total_ms - ax_ms), 2), "settle_ms": 0.0, "verdict": "confirmed"})
-            return f"Clicked {label}.", "Instant · AX"
-
-        return None
 
     def _run_direct_vision_task(
         self,

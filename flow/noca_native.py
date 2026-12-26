@@ -454,10 +454,16 @@ class NativeMacController:
             resp = self._send_command({"cmd": "ax_windows"}, timeout=timeout)
             if not resp.get("ok"):
                 return resp
+            roots_out = []
+            for r in resp.get("roots") or []:
+                if isinstance(r, dict):
+                    item = dict(r)
+                    item.setdefault("provider", "macos_ax")
+                    roots_out.append(item)
             return {
                 "ok": True,
                 "data": {
-                    "roots": list(resp.get("roots") or []),
+                    "roots": roots_out,
                     "front_window": resp.get("front_window") or {},
                 },
             }

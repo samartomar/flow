@@ -1247,6 +1247,21 @@ class DirectVisionRunner:
         last_verdict = ""
         self._no_change_guard.reset()
 
+        # DeskDive-style append-only KV-cache prefix: static system + task context frozen once;
+        # old screenshots are NEVER stored in committed history — only the single live frame
+        # rides on the ephemeral tail user message each round.
+        sys_prompt = GUIDE_SYSTEM_PROMPT if self.execution_mode == "guide" else DIRECT_SYSTEM_PROMPT
+        prefix_lines: list[str] = []
+        if env_header:
+            prefix_lines.append(env_header)
+            prefix_lines.append("")
+        prefix_lines.append(f"Task: {active_query}")
+        if history_text:
+            prefix_lines.append("")
+            prefix_lines.append(history_text)
+        conv_messages: list[dict] = [{"role": "system", "content": sys_prompt}]
+        committed_rounds = 0
+
         for round_idx in range(self._max_rounds):
             capture_ms = 0.0
             ax_ms = 0.0
@@ -1348,42 +1363,45 @@ class DirectVisionRunner:
             else:
                 send_b64, send_media = self._compress_fn(raw_b64, media_type)
 
-            user_lines: list[str] = []
-            if env_header:
-                user_lines.append(env_header)
-                user_lines.append("")
+            tail_lines: list[str] = []
             fw_dict = before_win if isinstance(before_win, dict) else (state.get("front_window") if isinstance(state.get("front_window"), dict) else {})
             if fw_dict:
                 fw_app = str(fw_dict.get("app_name") or "").strip()
                 fw_title = str(fw_dict.get("title") or "").strip()
                 if fw_app or fw_title:
-                    user_lines.append(f"Active window: {fw_app}" + (f" — {fw_title}" if fw_title else ""))
-            user_lines.append(f"Task: {active_query}")
-            if history_text:
-                user_lines.append("")
-                user_lines.append(history_text)
+                    tail_lines.append(f"Active window: {fw_app}" + (f" — {fw_title}" if fw_title else ""))
+            if steered_any:
+                tail_lines.append(f"Updated task: {active_query}")
             if ax_block:
-                user_lines.append("")
-                user_lines.append(ax_block)
+                if tail_lines:
+                    tail_lines.append("")
+                tail_lines.append(ax_block)
             if ledger:
-                user_lines.append("")
-                user_lines.append("Actions already executed this task:")
-                for entry in ledger[-8:]:
-                    user_lines.append(f"- {entry}")
-            user_lines.append("")
-            user_lines.append(
+                if tail_lines:
+                    tail_lines.append("")
+                tail_lines.append("Recent outcomes:")
+                for entry in ledger[-3:]:
+                    tail_lines.append(f"- {entry}")
+            if tail_lines:
+                tail_lines.append("")
+            tail_lines.append(
                 "Identify 1-3 visual target cues to guide the user."
                 if self.execution_mode == "guide"
                 else "Decide the next action batch (or finish with done=true) from the current screenshot."
             )
 
-            sys_prompt = GUIDE_SYSTEM_PROMPT if self.execution_mode == "guide" else DIRECT_SYSTEM_PROMPT
-            messages = [
-                {"role": "system", "content": sys_prompt},
+            # Clone append-only prefix and attach the SINGLE live image only at the tail.
+            # On Round 1 (before any committed turn), include the static task prefix right in
+            # `msgs[1]["content"][0]["text"]` so single-turn consumers & KV caches both see it cleanly.
+            if len(conv_messages) == 1:
+                round_user_text = "\n".join(prefix_lines + [""] + tail_lines)
+            else:
+                round_user_text = "\n".join(tail_lines)
+            messages = list(conv_messages) + [
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": "\n".join(user_lines)},
+                        {"type": "text", "text": round_user_text},
                         {"type": "image_url", "image_url": {"url": f"data:{send_media};base64,{send_b64}"}},
                     ],
                 },
@@ -1847,6 +1865,16 @@ class DirectVisionRunner:
 
             steps = [{**s, "status": "completed"} for s in steps]
             ledger.append(batch_summary)
+            if committed_rounds < 6:
+                if len(conv_messages) == 1:
+                    conv_messages.append({"role": "user", "content": [{"type": "text", "text": round_user_text}]})
+                compact_assistant = json.dumps(
+                    {"actions": actions, "done": bool(parsed["done"])},
+                    separators=(",", ":"),
+                )
+                conv_messages.append({"role": "assistant", "content": compact_assistant})
+                conv_messages.append({"role": "user", "content": f"Executed: {batch_summary}"})
+                committed_rounds += 1
 
             if parsed["done"]:
                 self._emit_span(_span("done"))

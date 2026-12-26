@@ -294,7 +294,7 @@ class DirectVisionPhaseBTests(unittest.TestCase):
             return {"ok": False, "blocked_secure_field": True, "error": "Blocked typing into secure field"}
 
         def llm_fn(msgs):
-            seen_prompts.append(msgs[1]["content"][0]["text"])
+            seen_prompts.append(msgs[-1]["content"][0]["text"])
             return replies.pop(0)
 
         runner = noca_direct.DirectVisionRunner(
