@@ -1682,6 +1682,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         let screenFrame = screen?.frame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let primaryH = NSScreen.screens.first?.frame.height ?? screenFrame.height
 
+        let captureAllowed = ProcessInfo.processInfo.environment["FLOW_HUD_ALLOW_CAPTURE"] == "1"
+        let hudSharing: NSWindow.SharingType = captureAllowed ? .readOnly : .none
+
         overlayPanel = NonActivatingPanel(
             contentRect: screenFrame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -1693,7 +1696,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayPanel.hasShadow = false
         overlayPanel.ignoresMouseEvents = true
         overlayPanel.hidesOnDeactivate = false
-        overlayPanel.sharingType = .readOnly
+        overlayPanel.sharingType = hudSharing
         overlayPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         overlayPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
@@ -1713,7 +1716,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         guidePanel.ignoresMouseEvents = false
         guidePanel.hidesOnDeactivate = false
         guidePanel.appearance = NSAppearance(named: .darkAqua)
-        guidePanel.sharingType = .readOnly
+        guidePanel.sharingType = hudSharing
         guidePanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
         guidePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 

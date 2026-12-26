@@ -738,6 +738,8 @@ class DirectVisionRunner:
         ledger: list[str] = []
         steps: list[dict] = []
         used_rounds = 0
+        last_batch_sig = ""
+        repeat_count = 0
 
         for round_idx in range(self._max_rounds):
             if self._stop_event.is_set():
@@ -841,6 +843,17 @@ class DirectVisionRunner:
                 final_reply = parsed["reply"] or parsed["thought"] or "Done."
                 self._history.add(query, "; ".join(ledger[-4:]), final_reply)
                 return {"status": "succeeded", "conclusion": final_reply, "used_requests": used_rounds}
+
+            batch_sig = json.dumps(actions, sort_keys=True, separators=(",", ":"))
+            if batch_sig == last_batch_sig:
+                repeat_count += 1
+            else:
+                last_batch_sig = batch_sig
+                repeat_count = 1
+            if repeat_count >= 3:
+                stop_reply = "Stopped repeating the same action — tell me how you'd like to continue."
+                self._history.add(query, "; ".join(ledger[-4:]), stop_reply)
+                return {"status": "succeeded", "conclusion": stop_reply, "used_requests": used_rounds}
 
             batch_summary = summarize_batch(actions)
             need_approval = False

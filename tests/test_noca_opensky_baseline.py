@@ -307,6 +307,55 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
             {"local", "codex", "gemini", "anthropic", "openrouter", "openai", "groq"},
         )
 
+    def test_switch_task_instant_reset_and_repeat_action_guard(self):
+        # 1. Switch-task phrases match as instant zero-LLM reset + fast voice commit.
+        for phrase in ("Let's switch task.", "switch task", "new task", "next task", "fresh task"):
+            self.assertEqual(noca.match_instant_command(phrase), {"kind": "switch_task"}, msg=phrase)
+            self.assertTrue(turn_policy.is_fast_instant_utterance(phrase), msg=phrase)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(
+                profile=SimpleNamespace(noca_enabled=True, noca_auto_approve=True, noca_approval_mode="auto", save=lambda: True),
+                root=Path(tmp),
+            )
+            mgr._recent_turns.append(("Open Calculator", "Opened Calculator."))
+            mgr._direct_history.add("Type 789", "click 7,8,9", "789")
+            with (
+                mock.patch.object(noca.NocaManager, "installed", new_callable=mock.PropertyMock, return_value=True),
+                mock.patch.object(noca, "discover_models", side_effect=AssertionError("should not hit LLM")),
+                mock.patch("sys.platform", "darwin"),
+            ):
+                mgr.start_task("Let's switch task.", auto_approve=True, include_context=True)
+                self.assertTrue(
+                    _wait(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"),
+                    msg=f"task={mgr.snapshot().get('task')!r}",
+                )
+            self.assertEqual(mgr.snapshot()["task"]["conclusion"], "Ready for your next task.")
+            self.assertEqual(mgr._recent_turns, [])
+            self.assertEqual(mgr._direct_history.snapshot(), [])
+
+        # 2. Repeat-action guard stops on 3rd identical consecutive action batch.
+        calls = {"n": 0}
+
+        def looping_llm(_msgs):
+            calls["n"] += 1
+            return json.dumps({
+                "actions": [{"action": "click", "x": 500, "y": 40, "label": "Stop"}],
+                "done": False,
+            })
+
+        runner = noca_direct.DirectVisionRunner(
+            computer_fn=lambda m, _r, payload=None, timeout=10.0: _shot("s1") if m == "GET" else {"ok": True},
+            llm_fn=looping_llm,
+            approval_mode="auto",
+            compress_fn=lambda b, m: (b, m),
+            sleep_fn=lambda _s: None,
+        )
+        res = runner.run("switch task")
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(calls["n"], 3)
+        self.assertIn("Stopped repeating", res["conclusion"])
+
 
 if __name__ == "__main__":
     unittest.main()

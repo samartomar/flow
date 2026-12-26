@@ -214,7 +214,7 @@ def is_fast_instant_utterance(text: str) -> bool:
     cmd = noca.match_instant_command(raw)
     if cmd is None:
         return False
-    return cmd.get("kind") in {"scroll", "scroll_more", "hotkey", "volume", "key_sequence", "undo_last"}
+    return cmd.get("kind") in {"scroll", "scroll_more", "hotkey", "volume", "key_sequence", "undo_last", "switch_task"}
 
 
 def match_prelaunch_app(
