@@ -366,6 +366,121 @@ class TestQaFixes(unittest.TestCase):
         self.assertTrue(srv.check_orphan_timeout())
         self.assertTrue(be.stopped)
 
+    # Live fix #1: verbless context openers held as unfinished; calm initial pause window
+    def test_verbless_context_opener_held_as_unfinished(self) -> None:
+        from flow import turn_policy
+        from flow.ui_compact import NOCA_INSTANT_QUIET_BLOCKS, NOCA_INSTANT_STABLE_SEC, NOCA_PARTIAL_STABLE_SEC, NOCA_QUIET_BLOCKS
+
+        for phrase in ("In the Chrome browser.", "On Slack", "Inside Terminal", "In Google Chrome", "For my email"):
+            self.assertTrue(turn_policy.is_verbless_context_opener(phrase), phrase)
+            self.assertTrue(turn_policy.is_unfinished_sentence(phrase), phrase)
+        for phrase in ("In Chrome search for cats", "Open Chrome", "Scroll down", "On Slack send hello"):
+            self.assertFalse(turn_policy.is_verbless_context_opener(phrase), phrase)
+        self.assertGreaterEqual(NOCA_QUIET_BLOCKS, 20)
+        self.assertGreaterEqual(NOCA_PARTIAL_STABLE_SEC, 1.8)
+        self.assertLess(NOCA_INSTANT_QUIET_BLOCKS, NOCA_QUIET_BLOCKS)
+        self.assertLess(NOCA_INSTANT_STABLE_SEC, NOCA_PARTIAL_STABLE_SEC)
+
+    # Live fix #2: local reasoning models get >=2048 max_tokens & retry with reasoning_effort='none'
+    def test_llm_chat_once_local_reasoning_budget_and_retry(self) -> None:
+        import io
+        from unittest import mock
+
+        captured_payloads: list[dict] = []
+
+        class _FakeResp:
+            def __init__(self, body: dict) -> None:
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        def _fake_urlopen(req, timeout=30.0):
+            payload = json.loads(req.data.decode("utf-8"))
+            captured_payloads.append(payload)
+            if len(captured_payloads) == 1:
+                return _FakeResp({
+                    "choices": [{"message": {"content": "", "reasoning_content": "thinking too long..."}}]
+                })
+            return _FakeResp({
+                "choices": [{"message": {"content": '{"done": true, "actions": [], "reply": "ok"}'}}]
+            })
+
+        mgr = noca.NocaManager()
+        model = {
+            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+            "base_url": "http://127.0.0.1:18870/v1",
+            "source": "splash",
+        }
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}])
+        self.assertIn('"done": true', out)
+        self.assertEqual(len(captured_payloads), 2)
+        self.assertGreaterEqual(captured_payloads[0]["max_tokens"], 2048)
+        self.assertEqual(captured_payloads[1]["reasoning_effort"], "none")
+        self.assertGreaterEqual(captured_payloads[1]["max_tokens"], 2048)
+
+    # Live fix #3: prefer NativeMacController on macOS when _computer_request isn't monkeypatched
+    def test_start_task_prefers_native_ctrl_unless_computer_request_patched(self) -> None:
+        from unittest import mock
+
+        class _FakeNative:
+            def __init__(self) -> None:
+                self.used = False
+
+            def available(self) -> bool:
+                return True
+
+            def request(self, *_a, **_kw):
+                self.used = True
+                return {"ok": True, "data": {"roots": []}}
+
+            def release_modifiers(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                pass
+
+        with mock.patch.object(sys, "platform", "darwin"):
+            fake_native = _FakeNative()
+            mgr = noca.NocaManager(native_ctrl=fake_native)
+            seen_use_native: list[bool] = []
+            with (
+                mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+            ):
+                mgr.start_task("click the save button", auto_approve=False)
+                for _ in range(50):
+                    if seen_use_native:
+                        break
+                    import time as _t
+                    _t.sleep(0.02)
+            self.assertEqual(seen_use_native, [True])
+
+            # When _computer_request is monkeypatched on the instance (test stub), respect it.
+            seen_patched: list[bool] = []
+            mgr2 = noca.NocaManager(native_ctrl=fake_native)
+            mgr2._computer_request = lambda *_a, **_kw: {"ok": True, "data": {"roots": []}}  # type: ignore[method-assign]
+            with (
+                mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                mock.patch.object(mgr2, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                mock.patch.object(mgr2, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_patched.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+            ):
+                mgr2.start_task("click the save button", auto_approve=False)
+                for _ in range(50):
+                    if seen_patched:
+                        break
+                    import time as _t
+                    _t.sleep(0.02)
+            self.assertEqual(seen_patched, [False])
+
 
 if __name__ == "__main__":
     unittest.main()

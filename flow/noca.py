@@ -3924,7 +3924,7 @@ class NocaManager:
             "model": model["id"],
             "messages": messages,
             "temperature": 0.0,
-            "max_tokens": 1536 if remote else 768,
+            "max_tokens": 1536 if remote else (2048 if effort else 768),
         }
         if is_openrouter:
             body["reasoning"] = {"effort": effort or "minimal"}
@@ -3954,14 +3954,22 @@ class NocaManager:
         msg = choices[0].get("message") or {}
         content = str(msg.get("content") or "")
         if (
-            is_openrouter
-            and not content.strip()
+            not content.strip()
             and (msg.get("reasoning") or msg.get("reasoning_content"))
         ):
             retry_body = dict(body)
-            retry_body["reasoning"] = {"effort": "none"}
-            retry_body["max_tokens"] = 2048
-            parsed = _post(retry_body)
+            retry_body["max_tokens"] = max(2048, int(body.get("max_tokens") or 0))
+            if is_openrouter:
+                retry_body["reasoning"] = {"effort": "none"}
+                parsed = _post(retry_body)
+            else:
+                retry_body["reasoning_effort"] = "none"
+                try:
+                    parsed = _post(retry_body)
+                except urllib.error.HTTPError:
+                    retry_body.pop("reasoning_effort", None)
+                    retry_body["max_tokens"] = max(2560, int(retry_body["max_tokens"]))
+                    parsed = _post(retry_body)
             choices = parsed.get("choices") or []
             if choices and isinstance(choices[0], dict):
                 msg = choices[0].get("message") or {}
@@ -5109,11 +5117,21 @@ class NocaManager:
                     services = self._probe_services(timeout=0.45)
                 if self._stop_event.is_set():
                     return
+                computer_patched = (
+                    "_computer_request" in self.__dict__
+                    or type(self)._computer_request is not NocaManager._computer_request
+                )
                 use_native = (
-                    (not bool(services.get("computer_ready")))
-                    and (self._native_ctrl_injected or not self.installed)
+                    sys.platform == "darwin"
+                    and not computer_patched
                     and self._native_ctrl_available()
                 )
+                if not use_native:
+                    use_native = (
+                        (not bool(services.get("computer_ready")))
+                        and (self._native_ctrl_injected or not self.installed)
+                        and self._native_ctrl_available()
+                    )
                 direct_eligible = (
                     (bool(services.get("computer_ready")) or use_native)
                     and model.get("vision", True) is not False
@@ -5220,6 +5238,20 @@ class NocaManager:
                         execution_mode=effective_exec_mode,
                         use_native=use_native,
                     )
+                    if (
+                        str(direct_res.get("status") or "") == "fallback"
+                        and use_native
+                        and bool(services.get("computer_ready"))
+                        and not self._stop_event.is_set()
+                    ):
+                        direct_res = self._run_direct_vision_task(
+                            task_id,
+                            active_text,
+                            model,
+                            auto_approve=effective_auto,
+                            execution_mode=effective_exec_mode,
+                            use_native=False,
+                        )
                     if self._stop_event.is_set():
                         return
                     d_status = str(direct_res.get("status") or "")

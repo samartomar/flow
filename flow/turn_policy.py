@@ -57,6 +57,24 @@ _INCOMPLETE_LEAD_VERBS = frozenset({
     "play", "run", "set", "change", "rename", "save", "add", "edit", "tell",
     "ask", "call", "email", "message", "copy", "paste", "read",
 })
+_LEADING_CONTEXT_PREPS = frozenset({
+    "in", "on", "inside", "from", "using", "with", "at", "into", "onto",
+    "for", "within", "under", "about",
+})
+_ACTION_VERBS = (
+    _INCOMPLETE_LEAD_VERBS
+    | _CARRIER_WORDS
+    | _ASKING_WORDS
+    | _QUESTION_STARTS
+    | frozenset({
+        "go", "navigate", "scroll", "zoom", "back", "forward", "refresh", "reload",
+        "undo", "redo", "lock", "unlock", "watch", "guide", "walk", "help",
+        "point", "highlight", "list", "summarize", "explain", "translate",
+        "compare", "book", "buy", "order", "mute", "unmute", "pause", "resume",
+        "continue", "focus", "maximize", "minimize", "hide", "exit", "stop",
+        "approve", "deny", "yes", "no",
+    })
+)
 
 _PRELAUNCH_RE = re.compile(
     r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,48}?)(?:\s+app)?\s+(?:and|then)\b",
@@ -100,6 +118,24 @@ def ends_open(text: str) -> bool:
     return any(w in _SAY_FORMS for w in near[-3:]) or (prev == "know" and "let" in near)
 
 
+_DETERMINERS = frozenset({
+    "the", "a", "an", "my", "your", "our", "their", "his", "her", "this", "that", "these", "those",
+})
+
+
+def is_verbless_context_opener(text: str) -> bool:
+    """True for short verbless context phrases like 'In the Chrome browser' or 'On Slack'."""
+    ws = _tokenize(text)
+    if not (2 <= len(ws) <= 8):
+        return False
+    if ws[0] not in _LEADING_CONTEXT_PREPS:
+        return False
+    for i, w in enumerate(ws):
+        if w in _ACTION_VERBS and (i == 0 or ws[i - 1] not in _DETERMINERS):
+            return False
+    return True
+
+
 def is_unfinished_sentence(text: str) -> bool:
     """True when the utterance looks paused mid-thought rather than finished."""
     raw = str(text or "").strip()
@@ -116,6 +152,8 @@ def is_unfinished_sentence(text: str) -> bool:
     if len(ws) >= 2 and " ".join(ws[-2:]) in _COMPLETE_PHRASAL_COMMANDS:
         return False
     if ws[-1] in _TRAILING_CONTINUATION or ws[-1] in _INCOMPLETE_LEAD_VERBS:
+        return True
+    if is_verbless_context_opener(raw):
         return True
     return ends_open(raw)
 
