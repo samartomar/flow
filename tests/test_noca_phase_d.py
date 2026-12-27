@@ -263,10 +263,11 @@ class BridgeConfigAndClientConfigTests(unittest.TestCase):
             self.assertEqual(len(written["token"]), 64)
             int(written["token"], 16)  # valid hex
 
-            dir_mode = stat.S_IMODE(os.stat(cfg_path.parent).st_mode)
-            file_mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
-            self.assertEqual(dir_mode, 0o700)
-            self.assertEqual(file_mode, 0o600)
+            if os.name == "posix":
+                dir_mode = stat.S_IMODE(os.stat(cfg_path.parent).st_mode)
+                file_mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
+                self.assertEqual(dir_mode, 0o700)
+                self.assertEqual(file_mode, 0o600)
 
             loaded = noca_mcp.BridgeConfig.read(cfg_path)
             self.assertEqual(loaded, written)
