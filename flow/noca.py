@@ -360,6 +360,10 @@ _OPEN_AND_ACT_RE = re.compile(
     r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(?P<app>[a-z0-9][a-z0-9 .+-]{0,48}?)(?:\s+app)?\s+(?:and|then)\s+(?P<rest>.+)$",
     re.I,
 )
+_FAST_APP_CLOSE_RE = re.compile(
+    r"^(?:please\s+)?(?P<verb>close|quit|exit)\s+(?:the\s+)?(?P<app>[A-Za-z0-9][A-Za-z0-9 .+\-]{0,40}?)(?:\s+(?P<target>app|application|window))?[.!?]*$",
+    re.I,
+)
 _INSTANT_VOLUME: dict[str, str] = {
     "volume up": "up",
     "turn up volume": "up",
@@ -560,6 +564,28 @@ def match_fast_app_launch(
     return resolve_macos_app(m.group("app"), search_dirs=search_dirs)
 
 
+def match_fast_app_close(
+    query: str,
+    *,
+    search_dirs: tuple[Path, ...] | None = None,
+) -> tuple[str, bool] | None:
+    """Return `(canonical_app, window_only)` for clean single-app close/quit requests."""
+    text = " ".join(str(query or "").strip().split())
+    if not text:
+        return None
+    m = _FAST_APP_CLOSE_RE.match(text)
+    if not m:
+        return None
+    raw_app = m.group("app").strip()
+    if raw_app.lower() in ("tab", "this tab", "window", "this window", "it", "this", "that"):
+        return None
+    app = resolve_macos_app(raw_app, search_dirs=search_dirs)
+    if not app:
+        return None
+    target = (m.group("target") or "").strip().lower()
+    return app, (target == "window")
+
+
 def match_instant_command(query: str) -> dict | None:
     """Match DeskDive-style zero-LLM instant desktop/browser commands."""
     raw = " ".join(str(query or "").strip().split())
@@ -576,6 +602,10 @@ def match_instant_command(query: str) -> dict | None:
     app = match_fast_app_launch(raw)
     if app:
         return {"kind": "open_app", "app": app}
+    close_hit = match_fast_app_close(raw)
+    if close_hit is not None:
+        close_app, window_only = close_hit
+        return {"kind": "close_app", "app": close_app, "window_only": window_only}
     url_m = _INSTANT_URL_RE.match(raw)
     if url_m:
         target = url_m.group("target").strip()
@@ -1009,10 +1039,26 @@ def _stem_echo_word(word: str) -> str:
 _ECHO_CONTROL_WORDS = frozenset({
     "stop", "cancel", "pause", "halt", "quit", "abort", "approve", "deny",
 })
+_ECHO_IMPERATIVE_VERBS = frozenset({
+    "open", "close", "quit", "exit", "hide", "show", "click", "press", "tap",
+    "type", "delete", "remove", "clear", "select", "highlight", "scroll",
+    "move", "switch", "search", "find", "go", "run", "start", "create",
+    "new", "make", "book", "save", "copy", "paste", "undo", "redo",
+})
 _ECHO_EXPANDED_FILLER = frozenset({
     "crore", "crores", "lakh", "lakhs", "lac", "lacs",
     "thousand", "million", "billion", "hundred", "equals", "equal", "times", "into",
 })
+
+
+def _has_conflicting_imperative_verb(heard_words: list[str], spoken_words: list[str]) -> bool:
+    """Return True when `heard` opens with a command verb that differs from `spoken`'s verb."""
+    if not heard_words or not spoken_words:
+        return False
+    first_h = heard_words[0]
+    if first_h not in _ECHO_IMPERATIVE_VERBS:
+        return False
+    return _stem_echo_word(first_h) != _stem_echo_word(spoken_words[0])
 
 
 def _echo_tokens_and_stems(text: str) -> tuple[list[str], list[str]]:
@@ -1034,15 +1080,17 @@ def _is_control_utterance(text: str) -> bool:
 
 
 def _match_echo_stems(heard_words: list[str], heard_stems: list[str], spoken_words: list[str], spoken_stems: list[str]) -> list[int]:
-    """Return ordered indices in `spoken_stems` matched by `heard_stems`."""
+    """Return ordered 1-to-1 indices in `spoken_stems` matched by `heard_stems`."""
     if not heard_stems or not spoken_stems:
         return []
     hits: list[int] = []
-    spoken_set = set(spoken_stems)
+    used: set[int] = set()
     pos = 0
     for hw, hs in zip(heard_words, heard_stems):
         matched_idx: int | None = None
         for idx in range(pos, len(spoken_stems)):
+            if idx in used:
+                continue
             if spoken_stems[idx] == hs or (
                 len(hw) >= 3 and len(spoken_words[idx]) >= 3
                 and difflib.SequenceMatcher(None, hw, spoken_words[idx]).ratio() >= 0.78
@@ -1051,22 +1099,31 @@ def _match_echo_stems(heard_words: list[str], heard_stems: list[str], spoken_wor
                 break
         if matched_idx is not None:
             hits.append(matched_idx)
+            used.add(matched_idx)
             pos = matched_idx + 1
-        elif hs in spoken_set:
-            hits.append(spoken_stems.index(hs))
+            continue
+        for idx in range(len(spoken_stems)):
+            if idx in used:
+                continue
+            if spoken_stems[idx] == hs:
+                hits.append(idx)
+                used.add(idx)
+                break
     return hits
 
 
 class _SpokenRecord:
-    __slots__ = ("text", "ts", "words", "stems", "heard_to")
+    __slots__ = ("text", "ts", "words", "stems", "heard_to", "max_age")
 
-    def __init__(self, text: str, ts: float) -> None:
+    def __init__(self, text: str, ts: float, *, window_sec: float = 30.0) -> None:
         self.text = text
         self.ts = ts
         words, stems = _echo_tokens_and_stems(text)
         self.words = words
         self.stems = stems
         self.heard_to: int | None = None
+        big_nums = len(re.findall(r"\d[\d,]{3,}", text))
+        self.max_age = min(window_sec, max(4.5, len(text.split()) * 0.65 + 1.4 * big_nums + 3.5))
 
 
 class TranscriptEchoTracker:
@@ -1084,7 +1141,7 @@ class TranscriptEchoTracker:
         raw = str(text or "").strip()
         if not raw:
             return
-        rec = _SpokenRecord(raw, float(now))
+        rec = _SpokenRecord(raw, float(now), window_sec=self._window_sec)
         if rec.stems:
             self._recent.append(rec)
             if len(self._recent) > self._keep:
@@ -1092,17 +1149,22 @@ class TranscriptEchoTracker:
 
     def is_echo(self, heard: str, now: float) -> bool:
         t = float(now)
-        self._recent = [r for r in self._recent if (t - r.ts) <= self._window_sec and (t - r.ts) >= -1.0]
+        self._recent = [r for r in self._recent if (t - r.ts) <= r.max_age and (t - r.ts) >= -1.0]
         if not self._recent:
             return False
         if _is_control_utterance(heard):
             return False
+        raw_heard_words = _normalize_voice_phrase(heard).split()
         h_words, h_stems = _echo_tokens_and_stems(heard)
         if not h_stems:
             return False
         for rec in reversed(self._recent):
+            raw_spoken_words = _normalize_voice_phrase(rec.text).split()
+            if _has_conflicting_imperative_verb(raw_heard_words, raw_spoken_words):
+                continue
+            age = t - rec.ts
             # Exact / substring echo check on raw normalized text.
-            if is_tts_echo(heard, rec.text, max(0.0, min(_ECHO_WINDOW_SEC, t - rec.ts))) and (t - rec.ts) <= 12.0:
+            if age <= min(12.0, rec.max_age) and is_tts_echo(heard, rec.text, max(0.0, min(_ECHO_WINDOW_SEC, age))):
                 hits = _match_echo_stems(h_words, h_stems, rec.words, rec.stems)
                 if hits:
                     rec.heard_to = max(rec.heard_to or 0, hits[-1])
@@ -1120,12 +1182,15 @@ class TranscriptEchoTracker:
                 if ratio >= 0.72:
                     rec.heard_to = max(rec.heard_to or 0, hits[-1])
                     return True
+            if len(h_stems) == 2 and ratio >= 1.0 and min(hits) <= 1 and len(raw_heard_words) >= 4:
+                rec.heard_to = max(rec.heard_to or 0, hits[-1])
+                return True
             # Single trailing stray word immediately after a split reply was already heard.
             if (
                 len(h_stems) == 1
                 and rec.heard_to is not None
                 and hits[0] >= max(0, rec.heard_to - 1)
-                and (t - rec.ts) <= 15.0
+                and age <= min(15.0, rec.max_age)
             ):
                 rec.heard_to = max(rec.heard_to, hits[0])
                 return True
@@ -1143,6 +1208,8 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
     heard_words = norm_heard.split()
     spoken_words = norm_spoken.split()
     if len(heard_words) == 1 and heard_words[0] in _SINGLE_WORD_COMMANDS and len(spoken_words) >= 4:
+        return False
+    if _has_conflicting_imperative_verb(heard_words, spoken_words):
         return False
     if norm_heard == norm_spoken:
         return True
@@ -1167,22 +1234,36 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
         return True
     if len(heard_words) > len(spoken_words) + 3:
         return False
-    spoken_stem_set = set(spoken_stems)
-    if len(heard_words) >= 3:
-        fuzzy_hits = 0
-        for hw, hs in zip(heard_words, heard_stems):
-            if hs in spoken_stem_set or any(
-                difflib.SequenceMatcher(None, hw, sw).ratio() >= 0.78
-                for sw in spoken_words
+    # Strict 1-to-1 matching so repeated words in `heard` never inflate echo ratio.
+    used_exact: set[int] = set()
+    exact_hits = 0
+    for hs in heard_stems:
+        for idx, ss in enumerate(spoken_stems):
+            if idx not in used_exact and ss == hs:
+                used_exact.add(idx)
+                exact_hits += 1
+                break
+    used_fuzzy: set[int] = set()
+    fuzzy_hits = 0
+    for hw, hs in zip(heard_words, heard_stems):
+        for idx, (sw, ss) in enumerate(zip(spoken_words, spoken_stems)):
+            if idx in used_fuzzy:
+                continue
+            if ss == hs or (
+                len(hw) >= 3 and len(sw) >= 3
+                and difflib.SequenceMatcher(None, hw, sw).ratio() >= 0.78
             ):
+                used_fuzzy.add(idx)
                 fuzzy_hits += 1
-        if fuzzy_hits / len(heard_words) >= 0.55:
-            return True
-    overlap = sum(1 for w in heard_stems if w in spoken_stem_set) / len(heard_stems)
-    if len(heard_words) >= 2 and overlap >= 0.7:
+                break
+    if len(heard_words) == 2:
+        return fuzzy_hits >= 2
+    if fuzzy_hits / len(heard_words) >= 0.55:
+        return True
+    if exact_hits / len(heard_words) >= 0.7:
         return True
     seq_ratio = difflib.SequenceMatcher(None, norm_heard, norm_spoken).ratio()
-    return len(heard_words) >= 2 and seq_ratio >= 0.72
+    return seq_ratio >= 0.78
 
 
 def _terminate_proc(proc: subprocess.Popen | None, *, wait_sec: float = 1.0) -> None:
@@ -4719,6 +4800,26 @@ class NocaManager:
                     self._record_undo({"kind": "hide_app", "app": app, "label": f"Opened {app}"})
                 return f"Opened {app}."
             return None
+        if kind == "close_app":
+            app = str(cmd.get("app") or "").strip()
+            if not app:
+                return None
+            if self._locked_window is not None:
+                locked_app = str(self._locked_window.get("app_name") or "")
+                if locked_app and locked_app.lower() != app.lower():
+                    return f"Locked to {locked_app}. Say 'unlock window' first."
+            window_only = bool(cmd.get("window_only"))
+            escaped = app.replace("\\", "\\\\").replace('"', '\\"')
+            script = (
+                f'tell application "{escaped}" to close front window'
+                if window_only
+                else f'tell application "{escaped}" to quit'
+            )
+            self._set_task_step(task_id, f"Closing {app}…")
+            proc = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=8, check=False)
+            if proc.returncode == 0:
+                return f"Closed {app} window." if window_only else f"Closed {app}."
+            return None
         if kind == "open_url":
             if self._locked_window is not None:
                 return f"Locked to {self._locked_window.get('app_name') or 'this window'}. Say 'unlock window' first."
@@ -4995,6 +5096,19 @@ class NocaManager:
         except Exception:
             return None
 
+    def _activate_app_macos(self, app_name: str) -> None:
+        computer_patched = (
+            "_computer_request" in self.__dict__
+            or type(self)._computer_request is not NocaManager._computer_request
+        )
+        if not app_name or self._native_ctrl_injected or computer_patched:
+            return
+        try:
+            subprocess.run(["/usr/bin/open", "-a", app_name], capture_output=True, timeout=5, check=False)
+            time.sleep(0.18)
+        except Exception:
+            pass
+
     def _try_fast_ax_task(
         self,
         task_id: str,
@@ -5193,9 +5307,11 @@ class NocaManager:
                     self._emit_overlay_cue(cue)
 
                 self._set_task_step(task_id, f"Fast AX · Acting in {app_name}…")
-                t_in = time.monotonic()
                 exec_actions = [a for a in actions if a.get("action") != "wait"]
                 waits_ms = [int(a.get("ms") or 0) for a in actions if a.get("action") == "wait"]
+                if not bg_safe and target_win.get("focused") is not True and sys.platform == "darwin":
+                    self._activate_app_macos(app_name)
+                t_in = time.monotonic()
                 act_env = dispatch(
                     "POST",
                     "/actions",
@@ -5220,6 +5336,16 @@ class NocaManager:
                     "label": summary or text[:40],
                 })
                 ax_ledger.append(summary or f"{len(exec_actions)} action(s) in {app_name}")
+                ax_action_trace = [
+                    (
+                        "type_text:[omitted]"
+                        if a.get("action") in ("type_text", "set_text", "set_value")
+                        else f"hotkey:{'+'.join(str(k) for k in (a.get('keys') or []))}"
+                        if a.get("action") == "hotkey"
+                        else f"{a.get('action')}:{(a.get('target') or {}).get('ref') or a.get('key') or ''}"
+                    )[:48]
+                    for a in exec_actions[:8]
+                ]
                 self._ledger.record({
                     "task_id": task_id,
                     "lane": "fast_ax",
@@ -5231,6 +5357,7 @@ class NocaManager:
                     "input_ms": round(input_ms, 2),
                     "settle_ms": 0.0,
                     "verdict": "done" if is_done else "confirmed",
+                    "actions": ax_action_trace,
                 })
                 if is_done:
                     # One local AX diff readback (0 LLM calls!) to report the actual changed value.

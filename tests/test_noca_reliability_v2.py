@@ -507,6 +507,102 @@ class LiveRunFeedbackFixesTests(unittest.TestCase):
         self.assertIn("case .leftMouseDragged:", hud_src)
         self.assertIn("isInteractiveButton(at:", hud_src)
 
+    def test_echo_filter_never_drops_opposite_verb_or_expired_short_replies(self):
+        self.assertFalse(noca.is_tts_echo("Close FaceTime.", "Opened FaceTime.", 0.0))
+        self.assertTrue(noca.is_tts_echo("Open calculator.", "Opened Calculator.", 0.5))
+
+        tracker = noca.TranscriptEchoTracker()
+        tracker.note("Opened FaceTime.", 100.0)
+        self.assertFalse(tracker.is_echo("Close FaceTime.", 103.0))
+
+        tracker.note("Closed FaceTime window.", 110.0)
+        self.assertFalse(tracker.is_echo("Close. Close calculator.", 114.0))
+
+        tracker.note("Closed Calculator window.", 120.0)
+        self.assertTrue(tracker.is_echo("Closed calculator window.", 122.0))
+        # Short 3-word reply expires (~5.5s), so a real retry 9s later goes through.
+        self.assertFalse(tracker.is_echo("Close calculator window.", 129.0))
+
+    def test_match_instant_close_app_dynamic(self):
+        from unittest import mock
+
+        with mock.patch.object(noca, "resolve_macos_app", side_effect=lambda name, search_dirs=None: {"facetime": "FaceTime", "calculator": "Calculator"}.get(name.strip().lower())):
+            self.assertEqual(
+                noca.match_instant_command("Close FaceTime."),
+                {"kind": "close_app", "app": "FaceTime", "window_only": False},
+            )
+            self.assertEqual(
+                noca.match_instant_command("Quit Calculator"),
+                {"kind": "close_app", "app": "Calculator", "window_only": False},
+            )
+            self.assertEqual(
+                noca.match_instant_command("Close Calculator window."),
+                {"kind": "close_app", "app": "Calculator", "window_only": True},
+            )
+            self.assertIsNone(noca.match_fast_app_close("Close tab"))
+
+    def test_fast_ax_activates_unfocused_app_and_logs_actions(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "fake_unfocused.py"
+            script.write_text(
+                """import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    obj = json.loads(line)
+    rid = obj.get("id")
+    cmd = obj.get("cmd")
+    if cmd == "ax_windows":
+        resp = {
+            "ok": True, "id": rid,
+            "roots": [{"root_id": "win-20", "app_name": "FaceTime", "title": "FaceTime", "focused": False, "bounds": {"x": 0, "y": 0, "width": 600, "height": 400}}],
+            "front_window": {"root_id": "win-99", "app_name": "Other"},
+        }
+    elif cmd == "ax_snapshot":
+        resp = {
+            "ok": True, "id": rid, "state_id": "ax-ft-1",
+            "outline": [{"ref": "c1", "role": "AXButton", "name": "Close", "enabled": True}],
+            "front_window": {"root_id": "win-20", "app_name": "FaceTime"},
+        }
+    elif cmd == "actions":
+        resp = {"ok": True, "id": rid, "results": [{"action": a.get("action"), "dispatched": True} for a in obj.get("actions", [])]}
+    elif cmd == "quit":
+        print(json.dumps({"ok": True, "id": rid}), flush=True)
+        break
+    else:
+        resp = {"ok": False, "id": rid, "error": cmd}
+    print(json.dumps(resp), flush=True)
+""",
+                encoding="utf-8",
+            )
+            ctrl = noca_native.NativeMacController(command=[sys.executable, str(script)])
+            try:
+                mgr = noca.NocaManager(root=Path(tmp) / "noca", native_ctrl=ctrl)
+                mgr._llm_chat_once = lambda *a, **kw: json.dumps({
+                    "can_do": True,
+                    "done": True,
+                    "summary": "Closed FaceTime window.",
+                    "actions": [{"action": "hotkey", "target": {"focused": True}, "keys": ["command", "w"]}],
+                })
+                with mock.patch.object(mgr, "_activate_app_macos") as act_mock:
+                    res = mgr._try_fast_ax_task(
+                        "t-ft",
+                        "Close FaceTime window",
+                        {"id": "local-30b", "base_url": "http://127.0.0.1:18870/v1"},
+                        {"computer_ready": False},
+                        use_native=True,
+                    )
+                self.assertEqual(res, "Closed FaceTime window.")
+                if sys.platform == "darwin":
+                    act_mock.assert_called_once_with("FaceTime")
+                entries = mgr._ledger.read_recent(limit=5)
+                self.assertTrue(any(e.get("task_id") == "t-ft" and e.get("actions") == ["hotkey:command+w"] for e in entries))
+            finally:
+                ctrl.close()
+
 
 if __name__ == "__main__":
     unittest.main()
