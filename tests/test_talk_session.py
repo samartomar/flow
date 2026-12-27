@@ -175,6 +175,66 @@ class TestTheHoldOpensAndTheReleaseCloses(Talk):
         self.assertFalse(session._ptt_opened)
         self.assertTrue(any(event.kind == "disarm" for event in session.events()))
 
+    def test_talk_end_completes_decode_and_disarms_when_mic_stop_deadlocks(self):
+        import threading
+        import time
+        from flow import audio
+
+        release_stop = threading.Event()
+        stop_entered = threading.Event()
+        closed_first = threading.Event()
+
+        class _FakeStream:
+            def __init__(self, *, block_on_stop: bool, device: int = 0, **_kw):
+                self._block_on_stop = block_on_stop
+                self.device = device
+                self.active = False
+
+            def start(self):
+                self.active = True
+
+            def stop(self):
+                self.active = False
+                if self._block_on_stop:
+                    stop_entered.set()
+                    release_stop.wait(timeout=5.0)
+
+            def close(self):
+                self.active = False
+                if self._block_on_stop:
+                    closed_first.set()
+
+        created = [0]
+
+        def _make_stream(**kw):
+            created[0] += 1
+            return _FakeStream(block_on_stop=(created[0] == 1), **kw)
+
+        fake_sd = mock.Mock()
+        fake_sd.InputStream.side_effect = _make_stream
+        fake_sd.query_devices.return_value = {"name": "Test Mic"}
+
+        mic = audio.Mic()
+        session = Session(asr=FakeAsr(), mic=mic, linger_mic=False)
+        self.addCleanup(session.close)
+        try:
+            with mock.patch.object(audio, "sd", fake_sd), \
+                    mock.patch.object(audio, "STOP_TIMEOUT_SEC", 0.05):
+                self.assertTrue(session.talk_start())
+                session._utter = [np.ones(BLOCK, dtype=np.float32)]
+                t0 = time.monotonic()
+                self.assertTrue(session.talk_end())
+                self.assertLess(time.monotonic() - t0, 0.5)
+                self.assertTrue(stop_entered.is_set())
+                self.assertFalse(session._ptt_opened)
+                self.assertTrue(any(event.kind == "disarm" for event in session.events()))
+                self.assertEqual(len(session._sent), 1)
+                self.assertTrue(session.talk_start())
+                session.talk_end()
+        finally:
+            release_stop.set()
+            closed_first.wait(timeout=2.0)
+
     def test_the_press_warms_before_it_captures(self):
         # The reason the warm is a separate word: the load overlaps the utterance
         # instead of following it.

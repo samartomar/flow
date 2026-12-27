@@ -103,6 +103,12 @@ PREROLL_BLOCKS = 4
 _pa_lock = threading.RLock()
 _output_streams = 0
 _active_opens = 0
+_closing_streams = 0
+
+#: Maximum time `Mic.stop()` waits for PortAudio's `stop()` + `close()` before
+#: detaching the teardown thread so an upstream CoreAudio AB-BA deadlock
+#: (`FinishStoppingStream` <-> `startStopCallback`) can never freeze the UI thread.
+STOP_TIMEOUT_SEC = 0.75
 
 
 def register_output_stream() -> None:
@@ -176,7 +182,7 @@ def refresh_devices() -> bool:
     only means the reopen behind it is working from the older list.
     """
     with _pa_lock:
-        if _output_streams > 0 or _active_opens > 0:
+        if _output_streams > 0 or _active_opens > 0 or _closing_streams > 0:
             return False
         try:
             sd._terminate()
@@ -215,6 +221,8 @@ class Mic:
         self._max_blocks = max(0, max_blocks)
         self._q: deque[np.ndarray] = deque(maxlen=self._max_blocks)
         self._stream: sd.InputStream | None = None
+        self._live_by_stream: dict[int, list[bool]] = {}
+        self.stop_timeouts = 0
         self._open_result: Future | None = None
         self._open_thread: threading.Thread | None = None
         self._level = -90.0
@@ -325,7 +333,7 @@ class Mic:
             try:
                 result.set_result((stream, opened_name))
             except InvalidStateError:
-                stream.close()
+                self._teardown_stream(stream)
         finally:
             with _pa_lock:
                 _active_opens = max(0, _active_opens - 1)
@@ -361,29 +369,97 @@ class Mic:
         # a resampler we do not need.
         self._ended = False
         self._stopping = False
-        stream = sd.InputStream(
-            device=self._device,
-            channels=1,
-            samplerate=SAMPLE_RATE,
-            blocksize=BLOCK,
-            dtype="float32",
-            callback=self._callback,
-            # PortAudio's own "this stream is over", however it got there — including a
-            # host API abandoning a device that has been removed, which raises nowhere.
-            finished_callback=self._finished,
-        )
+        live = [True]
+
+        def _on_block(indata, frames, time_info, status) -> None:
+            if not live[0]:
+                return
+            self._callback(indata, frames, time_info, status)
+
+        def _on_finished() -> None:
+            if not live[0]:
+                return
+            self._finished()
+
+        with _pa_lock:
+            stream = sd.InputStream(
+                device=self._device,
+                channels=1,
+                samplerate=SAMPLE_RATE,
+                blocksize=BLOCK,
+                dtype="float32",
+                callback=_on_block,
+                # PortAudio's own "this stream is over", however it got there — including a
+                # host API abandoning a device that has been removed, which raises nowhere.
+                finished_callback=_on_finished,
+            )
         if result is not None and result.cancelled():
-            stream.close()
+            live[0] = False
+            with _pa_lock:
+                stream.close()
             return None
+        self._live_by_stream[id(stream)] = live
         # Start the liveness clock after the driver returns. It measures delivery
         # of the first callback, which can take another 111-266 ms.
         self._last_block = time.monotonic()
         try:
             stream.start()
         except Exception:
-            stream.close()
+            self._live_by_stream.pop(id(stream), None)
+            live[0] = False
+            with _pa_lock:
+                stream.close()
             raise
         return stream
+
+    def _teardown_stream(self, stream: sd.InputStream, *, timeout: float | None = None) -> bool:
+        """Stop and close `stream` off-thread with a hard join timeout.
+
+        Returns True when teardown completed within `timeout`, or False when PortAudio
+        stalled (e.g. CoreAudio `FinishStoppingStream` <-> `startStopCallback` deadlock)
+        and the worker was detached as a daemon thread.
+        """
+        global _closing_streams
+        live = self._live_by_stream.pop(id(stream), None)
+        if live is not None:
+            live[0] = False
+        wait_sec = STOP_TIMEOUT_SEC if timeout is None else timeout
+        err: list[BaseException | None] = [None]
+
+        def _worker() -> None:
+            global _closing_streams
+            try:
+                try:
+                    stream.stop()
+                except BaseException as exc:
+                    err[0] = exc
+                finally:
+                    try:
+                        with _pa_lock:
+                            stream.close()
+                    except BaseException as exc:
+                        if err[0] is None:
+                            err[0] = exc
+            finally:
+                with _pa_lock:
+                    _closing_streams = max(0, _closing_streams - 1)
+
+        with _pa_lock:
+            _closing_streams += 1
+        closer = threading.Thread(target=_worker, name="mic-stop", daemon=True)
+        try:
+            closer.start()
+        except Exception:
+            with _pa_lock:
+                _closing_streams = max(0, _closing_streams - 1)
+            raise
+        closer.join(timeout=wait_sec)
+        if closer.is_alive():
+            self.stop_timeouts += 1
+            return False
+        if err[0] is not None:
+            raise err[0]
+        return True
 
     def _finished(self) -> None:
         """PortAudio's own end-of-stream, delivered on the PortAudio thread.
@@ -407,10 +483,7 @@ class Mic:
         if self._stream is not None:
             self._stopping = True
             stream, self._stream = self._stream, None
-            try:
-                stream.stop()
-            finally:
-                stream.close()
+            self._teardown_stream(stream)
         thread = self._open_thread
         if thread is not None and thread is not threading.current_thread():
             if wait:
