@@ -287,7 +287,7 @@ class DirectVisionRunnerTest(unittest.TestCase):
         runner_st = noca_direct.DirectVisionRunner(
             computer_fn=lambda m, _r, payload=None, timeout=10.0: _fake_shot("s1") if m == "GET" else {"ok": True},
             llm_fn=lambda msgs: (
-                seen.append(msgs[1]["content"][0]["text"])
+                seen.append(msgs[-1]["content"][0]["text"])
                 or (runner_st.steer("look for black instead") if len(seen) == 1 else None)
                 or next(seq)
             ),

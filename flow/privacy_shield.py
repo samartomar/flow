@@ -111,8 +111,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 
-_TEXT_AX_KEYS = ("value", "name", "title", "text", "description")
-_SECURE_REDACT_KEYS = ("value", "text", "title", "description")
+_TEXT_AX_KEYS = ("value", "name", "title", "text", "description", "selected_text")
+_SECURE_REDACT_KEYS = ("value", "text", "title", "description", "selected_text")
 
 
 @dataclass(frozen=True)

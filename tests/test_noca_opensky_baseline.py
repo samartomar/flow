@@ -178,7 +178,7 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
 
             def fake_comp(method, route, payload=None, timeout=10.0):
                 if route.startswith("/accessibility/windows"):
-                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "provider": "macos_ax", "focused": True, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}]}}
+                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "app_name": "TextEdit", "title": "Notes", "provider": "macos_ax", "focused": True, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}]}}
                 if route.startswith("/screenshot"):
                     return _shot("s-seq")
                 posted_batches.append(payload)
@@ -319,6 +319,8 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
                 profile=SimpleNamespace(noca_enabled=True, noca_auto_approve=True, noca_approval_mode="auto", save=lambda: True),
                 root=Path(tmp),
             )
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             mgr._recent_turns.append(("Open Calculator", "Opened Calculator."))
             mgr._direct_history.add("Type 789", "click 7,8,9", "789")
             with (

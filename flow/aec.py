@@ -22,7 +22,12 @@ FFT_SIZE = 512
 BINS = FFT_SIZE // 2 + 1
 PARTITIONS = 16  # 256 ms impulse-response tail
 
-_UNSAFE_APPROVAL_WORDS = frozenset({"yes", "yeah", "yep", "yup", "ok", "okay", "approve", "approved", "confirm", "sure"})
+_UNSAFE_APPROVAL_WORDS = frozenset({
+    "yes", "yeah", "yep", "yup", "ok", "okay",
+    "approve", "approved", "confirm", "confirmed", "sure",
+    "allow", "allowed", "all", "everything", "go", "ahead",
+    "proceed", "do", "it", "always",
+})
 _SAFE_NEGATIVE_WORDS = frozenset({"no", "nope", "stop", "deny", "denied", "cancel", "abort", "halt"})
 
 
@@ -329,9 +334,10 @@ def is_safe_barge_in_confirmation(
     *,
     was_barge_in: bool,
     capture_kind: str,
+    in_tts_tail: bool = False,
 ) -> bool:
     """Prevent speaker echo or accidental talk-over from ever approving a confirmation prompt."""
-    if not was_barge_in or capture_kind != "approval":
+    if not (was_barge_in or in_tts_tail) or capture_kind != "approval":
         return True
     words = set(re.findall(r"[a-z]+", str(text or "").lower()))
     if not words:

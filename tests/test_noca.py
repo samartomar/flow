@@ -89,7 +89,7 @@ class NocaCoreTest(unittest.TestCase):
                 "Fifth result",
             ]
 
-            def fake_cli(args, _token):
+            def fake_cli(args, _token, **_kw):
                 if "--query" in args:
                     queries_sent.append(args[args.index("--query") + 1])
                 return {"ok": True, "data": {
@@ -102,6 +102,8 @@ class NocaCoreTest(unittest.TestCase):
                     "id": "local", "base_url": "http://127.0.0.1:11434/v1", "context_window": 32768,
                     "vision": True, "source": "ollama",
                 }]),
+                mock.patch.object(mgr, "_native_ctrl_available", return_value=False),
+                mock.patch.object(mgr, "_computer_request", return_value={"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
@@ -125,9 +127,9 @@ class NocaCoreTest(unittest.TestCase):
                 self.assertIn("task two", queries_sent[3])
                 self.assertIn("task three", queries_sent[3])
                 # Non-context task omits history.
-                mgr.start_task("fresh task", include_context=False)
+                mgr.start_task("fifth task", include_context=False)
                 self.assertTrue(_wait_until(lambda: (mgr.snapshot().get("task") or {}).get("status") == "succeeded"))
-                self.assertEqual(queries_sent[4], "fresh task")
+                self.assertEqual(queries_sent[4], "fifth task")
 
             mgr.clear_recent_turns()
             self.assertEqual(mgr._format_query_with_context("next"), "next")
@@ -390,6 +392,8 @@ class NocaCoreTest(unittest.TestCase):
                     "id": "local", "base_url": "http://127.0.0.1:11434/v1", "context_window": 32768,
                     "vision": True, "source": "ollama",
                 }]),
+                mock.patch.object(mgr, "_native_ctrl_available", return_value=False),
+                mock.patch.object(mgr, "_computer_request", return_value={"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": False, "browser_ready": False,
                     "computer_up": False, "computer_ready": False, "missing_components": [],
@@ -529,7 +533,7 @@ class NocaCoreTest(unittest.TestCase):
                 }},
             ]
 
-            def fake_cli(args, token):
+            def fake_cli(args, token, **_kw):
                 self.assertEqual(token, "tok")
                 calls.append(args)
                 return responses.pop(0)
@@ -540,6 +544,8 @@ class NocaCoreTest(unittest.TestCase):
                 }]),
                 mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
                 mock.patch.object(mgr, "_run_direct_vision_task", return_value={"status": "fallback"}),
+                mock.patch.object(mgr, "_native_ctrl_available", return_value=False),
+                mock.patch.object(mgr, "_computer_request", return_value={"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
@@ -608,7 +614,7 @@ class NocaCoreTest(unittest.TestCase):
 
             seen = []
 
-            def fake_cli(args, _token):
+            def fake_cli(args, _token, **_kw):
                 seen.append(args)
                 return {"ok": True, "data": {"status": "succeeded", "used_requests": 2,
                                              "final": {"conclusion": "Done"}, "requests": []}}
@@ -619,6 +625,8 @@ class NocaCoreTest(unittest.TestCase):
                 }]),
                 mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
                 mock.patch.object(mgr, "_run_direct_vision_task", return_value={"status": "fallback"}),
+                mock.patch.object(mgr, "_native_ctrl_available", return_value=False),
+                mock.patch.object(mgr, "_computer_request", return_value={"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}),
                 mock.patch.object(mgr, "_probe_services", return_value={
                     "terminal_ready": True, "browser_ready": True,
                     "computer_up": True, "computer_ready": True, "missing_components": [],
@@ -937,7 +945,7 @@ console.log('OK');
         said = []
         mgr = SimpleNamespace(
             enabled=True,
-            approve=lambda req_id, approve_all=False: calls.append(("approve", req_id, approve_all)),
+            approve=lambda req_id, approve_all=False, from_voice=False: calls.append(("approve", req_id, approve_all)),
             deny=lambda req_id: calls.append(("deny", req_id)),
             stop_task=lambda: calls.append(("stop",)),
             answer=lambda req_id, text: calls.append(("answer", req_id, text)),

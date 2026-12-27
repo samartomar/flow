@@ -149,7 +149,9 @@ class TestNocaUndoAndRoutines(unittest.TestCase):
             privacy_shield_apps=[],
             save=lambda: True,
         )
-        return noca.NocaManager(profile=prof, root=Path(tmp), routines_path=Path(tmp) / "routines.json")
+        mgr = noca.NocaManager(profile=prof, root=Path(tmp), routines_path=Path(tmp) / "routines.json")
+        mgr._native_ctrl = None
+        return mgr
 
     def test_undo_command_parsing_and_volume_inverse(self):
         self.assertEqual(noca.match_instant_command("undo that"), {"kind": "undo_last"})

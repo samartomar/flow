@@ -13,7 +13,9 @@ through the user's already-authenticated local `codex` CLI:
 
 from __future__ import annotations
 
+import atexit
 import base64
+import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -89,19 +91,23 @@ def codex_models() -> list[dict]:
     ]
 
 
+_ATEXIT_REGISTERED = False
+
+
 def _extract_prompt_and_images_bytes(messages: list[dict]) -> tuple[str, list[tuple[str, str, bytes]]]:
-    """Flatten OpenAI chat messages and extract `(data_url, ext, raw_bytes)` images."""
+    """Flatten OpenAI chat messages with escaped XML role fencing and extract images."""
     sections: list[str] = []
     images: list[tuple[str, str, bytes]] = []
     for msg in messages:
         if not isinstance(msg, dict):
             continue
-        role = str(msg.get("role") or "user").upper()
+        raw_role = str(msg.get("role") or "user").strip().lower()
+        role = re.sub(r"[^a-z0-9_-]", "", raw_role) or "user"
         content = msg.get("content")
         text_parts: list[str] = []
         if isinstance(content, str):
             if content.strip():
-                text_parts.append(content.strip())
+                text_parts.append(html.escape(content.strip(), quote=False))
         elif isinstance(content, list):
             for part in content:
                 if not isinstance(part, dict):
@@ -110,7 +116,7 @@ def _extract_prompt_and_images_bytes(messages: list[dict]) -> tuple[str, list[tu
                 if ptype == "text":
                     t = str(part.get("text") or "").strip()
                     if t:
-                        text_parts.append(t)
+                        text_parts.append(html.escape(t, quote=False))
                 elif ptype == "image_url":
                     img_obj = part.get("image_url") or {}
                     url = str(img_obj.get("url") if isinstance(img_obj, dict) else img_obj or "").strip()
@@ -126,7 +132,8 @@ def _extract_prompt_and_images_bytes(messages: list[dict]) -> tuple[str, list[tu
                     images.append((url, ext, raw_bytes))
                     text_parts.append(f"[Attached image {len(images)}]")
         if text_parts:
-            sections.append(f"{role}:\n" + "\n".join(text_parts))
+            body = "\n".join(text_parts)
+            sections.append(f'<message role="{role}">\n{body}\n</message>')
     return "\n\n".join(sections), images
 
 
@@ -160,17 +167,24 @@ class CodexSession:
         self._daemon_factory = daemon_factory
         self._lock = threading.Lock()
         self._daemon: codex_daemon.Daemon | None = None
+        self._cwd_dir: tempfile.TemporaryDirectory[str] | None = None
         self._thread_id: str = ""
         self._thread_model: str = ""
         self._last_used: float = 0.0
 
     def _close_locked(self) -> None:
         d, self._daemon = self._daemon, None
+        cwd_dir, self._cwd_dir = self._cwd_dir, None
         self._thread_id = ""
         self._thread_model = ""
         if d is not None:
             try:
                 d.close()
+            except Exception:
+                pass
+        if cwd_dir is not None:
+            try:
+                cwd_dir.cleanup()
             except Exception:
                 pass
 
@@ -192,7 +206,8 @@ class CodexSession:
             if self._daemon_factory is not None:
                 self._daemon = self._daemon_factory(exe)
             else:
-                self._daemon = codex_daemon.Daemon(exe, own=True)
+                self._cwd_dir = tempfile.TemporaryDirectory(prefix="flow-codex-cwd-")
+                self._daemon = codex_daemon.Daemon(exe, own=True, cwd=self._cwd_dir.name)
             self._thread_id = ""
             self._thread_model = ""
         mid = str(model_id or "").strip()
@@ -205,9 +220,15 @@ class CodexSession:
                 "approvalPolicy": "never",
                 "config": {
                     "web_search": "disabled",
+                    "mcp_servers": {},
                     "features.shell_tool": False,
                     "features.hooks": False,
                     "features.apps": False,
+                    "features.plugins": False,
+                    "features.multi_agent": False,
+                    "features.memories": False,
+                    "features.view_image": False,
+                    "skills.include_instructions": False,
                     "project_doc_max_bytes": 0,
                 },
             }
@@ -252,6 +273,9 @@ class CodexSession:
             params = note.get("params") or {}
             if params.get("threadId") not in (thread_id, None):
                 continue
+            note_turn_id = params.get("turnId")
+            if turn_id and note_turn_id not in (turn_id, None, ""):
+                continue
             method = note.get("method")
             if method == "item/started" and (params.get("item") or {}).get("type") == "agentMessage":
                 parts.clear()
@@ -294,6 +318,9 @@ class CodexSession:
                     return reply
             except (codex_daemon.DaemonError, KeyError, OSError):
                 self._close_locked()
+            except RuntimeError:
+                self._close_locked()
+                raise
         return chat_once(messages, model_id=model_id, timeout=timeout, codex_bin=self._codex_bin)
 
 
@@ -307,12 +334,15 @@ def chat_persistent(
     reset_thread: bool = False,
 ) -> str:
     """Execute a turn using a warm shared `CodexSession` (with automatic `chat_once` fallback)."""
-    global _DEFAULT_SESSION
+    global _DEFAULT_SESSION, _ATEXIT_REGISTERED
     if session is not None:
         return session.chat(messages, model_id=model_id, timeout=timeout, cancel=cancel, reset_thread=reset_thread)
     with _DEFAULT_SESSION_LOCK:
         if _DEFAULT_SESSION is None:
             _DEFAULT_SESSION = CodexSession()
+            if not _ATEXIT_REGISTERED:
+                atexit.register(close_default_session)
+                _ATEXIT_REGISTERED = True
         sess = _DEFAULT_SESSION
     return sess.chat(messages, model_id=model_id, timeout=timeout, cancel=cancel, reset_thread=reset_thread)
 
@@ -347,7 +377,16 @@ def chat_once(
             "--skip-git-repo-check",
             "--ephemeral",
             "-c", 'web_search="disabled"',
+            "-c", "mcp_servers={}",
             "-c", "features.shell_tool=false",
+            "-c", "features.hooks=false",
+            "-c", "features.apps=false",
+            "-c", "features.plugins=false",
+            "-c", "features.multi_agent=false",
+            "-c", "features.memories=false",
+            "-c", "features.view_image=false",
+            "-c", "skills.include_instructions=false",
+            "-c", "project_doc_max_bytes=0",
             "-c", 'model_reasoning_effort="low"',
             "-o", str(out_path),
         ]
@@ -362,6 +401,7 @@ def chat_once(
             input=prompt or "Reply briefly.",
             capture_output=True,
             text=True,
+            cwd=str(tmp_dir),
             timeout=max(5.0, float(timeout)),
             check=False,
         )
@@ -431,7 +471,11 @@ class CodexOpenAIBridge:
                 if self.path.rstrip("/") != "/v1/chat/completions":
                     self._send_json(404, {"error": {"message": "not found"}})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    self._send_json(400, {"error": {"message": "invalid Content-Length"}})
+                    return
                 if length <= 0 or length > 20_000_000:
                     self._send_json(400, {"error": {"message": "invalid body size"}})
                     return

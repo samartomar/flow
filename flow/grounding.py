@@ -6,8 +6,10 @@ pinpoint small icons on dense or canvas apps without evicting a single-slot prim
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import re
+import threading
 from typing import Sequence
 
 import numpy as np
@@ -23,10 +25,19 @@ GROUNDING_MODEL_HINTS: tuple[str, ...] = (
     "aguvis",
     "aria-ui",
     "grounding",
+    "deixis",
+    "holo",
 )
 
 _POINT_TAG_RE = re.compile(r"<point>\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*</point>", re.IGNORECASE)
 _TUPLE_RE = re.compile(r"[\(\[]\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*[\)\]]")
+_HALLUCINATED_COORD_RE = re.compile(
+    r"(?:\bat\s*)?[\(\[]\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*[\)\]]"
+    r"|\bat\s+-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\b"
+    r"|\bx\s*[:=]\s*-?\d+(?:\.\d+)?\s*,?\s*y\s*[:=]\s*-?\d+(?:\.\d+)?\b",
+    re.IGNORECASE,
+)
+_NOT_FOUND_TEXT_RE = re.compile(r"\bnot[_\s]+found\b", re.IGNORECASE)
 
 
 def is_grounding_model(model: dict | None) -> bool:
@@ -59,6 +70,13 @@ def resolve_grounding_model(
     return None
 
 
+def clean_target(label: str) -> str:
+    """Strip hallucinated coordinate tuples/numbers from a target label."""
+    text = _HALLUCINATED_COORD_RE.sub(" ", str(label or ""))
+    text = re.sub(r"\s+", " ", text).strip(" ,;:-")
+    return text
+
+
 def compute_crop_box(
     width: int,
     height: int,
@@ -67,8 +85,13 @@ def compute_crop_box(
     *,
     zoom: float = 2.0,
     min_size: int = 240,
+    keep_full_row_right: bool = True,
 ) -> tuple[int, int, int, int]:
-    """Return clamped `(left, top, right, bottom)` centered around `(cx, cy)`."""
+    """Return clamped `(left, top, right, bottom)` centered around `(cx, cy)`.
+
+    When `keep_full_row_right` is True and `cx / width >= 0.75`, expands the crop horizontally
+    to the full row width so left-side labels remain visible for right-aligned toggles/switches.
+    """
     w = max(1, int(width))
     h = max(1, int(height))
     z = max(1.0, float(zoom))
@@ -78,7 +101,11 @@ def compute_crop_box(
     top = round(float(cy) - crop_h / 2.0)
     left = max(0, min(w - crop_w, left))
     top = max(0, min(h - crop_h, top))
-    return int(left), int(top), int(left + crop_w), int(top + crop_h)
+    right = left + crop_w
+    if keep_full_row_right and (float(cx) / float(w)) >= 0.75:
+        left = 0
+        right = w
+    return int(left), int(top), int(right), int(top + crop_h)
 
 
 def crop_rgb_and_encode_png(
@@ -125,6 +152,28 @@ def parse_grounding_point(raw_reply: str) -> tuple[float, float] | None:
     return None
 
 
+def parse_grounding_result(raw_reply: str) -> dict:
+    """Parse grounding output into `{"found": False}` or `{"found": True, "x": float, "y": float}`."""
+    text = str(raw_reply or "").strip()
+    if not text:
+        return {"found": False}
+    if "{" in text and "}" in text:
+        start = text.find("{")
+        end = text.rfind("}")
+        try:
+            obj = json.loads(text[start : end + 1])
+            if isinstance(obj, dict) and obj.get("not_found"):
+                return {"found": False}
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+    pt = parse_grounding_point(text)
+    if pt is None:
+        return {"found": False}
+    if _NOT_FOUND_TEXT_RE.search(text):
+        return {"found": False}
+    return {"found": True, "x": float(pt[0]), "y": float(pt[1])}
+
+
 def map_crop_point_to_screen(
     box: tuple[int, int, int, int],
     crop_w: int,
@@ -149,3 +198,53 @@ def map_crop_point_to_screen(
     sx = max(float(left), min(float(right), left + fx * box_w))
     sy = max(float(top), min(float(bottom), top + fy * box_h))
     return round(sx, 1), round(sy, 1)
+
+
+class GroundingCache:
+    """Thread-safe LRU cache keyed by `(frame_sha1, roi, query)`."""
+
+    def __init__(self, *, max_size: int = 16) -> None:
+        self._max_size = max(1, int(max_size))
+        self._lock = threading.Lock()
+        self._items: OrderedDict[tuple[str, tuple[int, int, int, int] | None, str], tuple[float, float]] = OrderedDict()
+
+    @staticmethod
+    def _make_key(
+        frame_sha1: str,
+        roi: tuple[int, int, int, int] | None,
+        query: str,
+    ) -> tuple[str, tuple[int, int, int, int] | None, str]:
+        roi_key = tuple(int(v) for v in roi) if roi is not None else None
+        return (str(frame_sha1 or ""), roi_key, str(query or "").strip().lower())  # type: ignore[return-value]
+
+    def get(
+        self,
+        frame_sha1: str,
+        roi: tuple[int, int, int, int] | None,
+        query: str,
+    ) -> tuple[float, float] | None:
+        key = self._make_key(frame_sha1, roi, query)
+        with self._lock:
+            val = self._items.get(key)
+            if val is None:
+                return None
+            self._items.move_to_end(key)
+            return val
+
+    def put(
+        self,
+        frame_sha1: str,
+        roi: tuple[int, int, int, int] | None,
+        query: str,
+        point: tuple[float, float],
+    ) -> None:
+        key = self._make_key(frame_sha1, roi, query)
+        with self._lock:
+            self._items[key] = (float(point[0]), float(point[1]))
+            self._items.move_to_end(key)
+            while len(self._items) > self._max_size:
+                self._items.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()

@@ -224,7 +224,7 @@ class NocaOverlayTrackerTest(unittest.TestCase):
             self.assertEqual((pt_cue["x"], pt_cue["y"]), (500.0, 250.0))
             self.assertEqual((reg_cue["x"], reg_cue["y"]), (140.0, 220.0))
             self.assertEqual(reg_cue["rect"], [100.0, 200.0, 80.0, 40.0])
-            self.assertEqual(type_cue["label"], 'Type "Hello"')
+            self.assertEqual(type_cue["label"], "Type text")
             self.assertEqual((type_cue["x"], type_cue["y"]), (400.0, 250.0))
             self.assertEqual((fb_cue["x"], fb_cue["y"]), (321.0, 654.0))
 
@@ -520,6 +520,8 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             mgr.log_event("voice_commit", text="should not be written")
             self.assertFalse(mgr.debug_log_path.exists())
 
@@ -530,7 +532,7 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
             self.assertGreaterEqual(len(lines), 2)
             last = json.loads(lines[-1])
             self.assertEqual(last["kind"], "voice_commit")
-            self.assertEqual(last["text"], "open calculator")
+            self.assertEqual(last["text"], "[text omitted]")
 
             # Verify rotation past DEBUG_LOG_MAX_BYTES
             with mock.patch.object(noca, "DEBUG_LOG_MAX_BYTES", 50):
@@ -546,6 +548,8 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             started = []
             mgr.start_task = lambda text, **kw: started.append((text, kw))
             pill = SimpleNamespace(
@@ -663,6 +667,8 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             (root / "controllers").mkdir(parents=True)
             suffix = ".exe" if noca.sys.platform == "win32" else ""
             for name in ("computer_controller", "browser_controller", "terminal_controller"):

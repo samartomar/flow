@@ -186,8 +186,7 @@ def _format_action_label(action: dict, node_name: str = "") -> str:
             return f'{verb} "{_clip_label(node_name, 16)}"'
         return verb
     if act == "type_text":
-        txt = _clip_label(str(action.get("text") or ""), 18)
-        return f'Type "{txt}"' if txt else "Type text"
+        return "Type text"
     if act == "clipboard_write_and_paste":
         return "Paste text"
     if act == "key_press":
@@ -197,8 +196,7 @@ def _format_action_label(action: dict, node_name: str = "") -> str:
         keys = action.get("keys") or []
         return _format_hotkey(keys) if isinstance(keys, list) and keys else "Hotkey"
     if act == "set_text":
-        txt = _clip_label(str(action.get("text") or ""), 18)
-        return f'Set "{txt}"' if txt else "Set text"
+        return "Set text"
     if act == "scroll":
         return f"Scroll {action.get('direction') or ''}".strip()
     if act == "drag":
@@ -812,6 +810,7 @@ class NocaOverlayController:
         on_approve: Callable[[], None] | None = None,
         on_approve_all: Callable[[], None] | None = None,
         on_deny: Callable[[], None] | None = None,
+        on_annotation_clicked: Callable[[str], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
     ) -> None:
         self._enabled = (sys.platform == "darwin") if enabled is None else bool(enabled)
@@ -828,6 +827,7 @@ class NocaOverlayController:
         self._on_approve = on_approve
         self._on_approve_all = on_approve_all
         self._on_deny = on_deny
+        self._on_annotation_clicked = on_annotation_clicked
         self._on_event = on_event
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -835,6 +835,15 @@ class NocaOverlayController:
         self._active = False
         self._cached_pids: list[int] = []
         self._pids_checked_at = 0.0
+
+    @property
+    def pid(self) -> int | None:
+        """Return the running `flow-noca-hud` process ID so captures can exclude it."""
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            return proc.pid
+        return None
 
     def _ensure_started(self) -> bool:
         if not self._enabled:
@@ -845,6 +854,14 @@ class NocaOverlayController:
         binary = self._binary_override if self._binary_override is not None else ensure_binary()
         if binary is None or not binary.is_file():
             return False
+        env = os.environ.copy()
+        try:
+            from . import noca_native
+            marker = getattr(noca_native, "SESSION_EVENT_MARKER", noca_native.FLOW_EVENT_MARKER)
+            if marker is not None:
+                env["FLOW_NOCA_EVENT_MARKER"] = str(marker)
+        except Exception:
+            pass
         try:
             proc = subprocess.Popen(
                 [str(binary)],
@@ -854,6 +871,7 @@ class NocaOverlayController:
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
+                env=env,
             )
         except OSError:
             return False
@@ -944,6 +962,12 @@ class NocaOverlayController:
                         self._on_deny()
                     except Exception:
                         pass
+                elif kind == "annotation_clicked" and callable(self._on_annotation_clicked):
+                    ann_id = str(event.get("id") or "")
+                    try:
+                        self._on_annotation_clicked(ann_id)
+                    except Exception:
+                        pass
         except Exception:
             pass
 
@@ -1024,12 +1048,22 @@ class NocaOverlayController:
             "ignore_pids": self._ignore_pids(),
         }
         if isinstance(pending_request, dict) and pending_request:
-            payload["pending_request"] = {
+            pr_payload: dict = {
                 "id": str(pending_request.get("id") or ""),
                 "kind": str(pending_request.get("kind") or "approval"),
                 "title": str(pending_request.get("title") or "Approval needed"),
                 "detail": str(pending_request.get("detail") or pending_request.get("question") or ""),
             }
+            if pending_request.get("target_x") is not None:
+                pr_payload["target_x"] = float(pending_request["target_x"])
+            if pending_request.get("target_y") is not None:
+                pr_payload["target_y"] = float(pending_request["target_y"])
+            target_rect = pending_request.get("target_rect")
+            if isinstance(target_rect, (list, tuple)) and len(target_rect) == 4:
+                pr_payload["target_rect"] = [float(v) for v in target_rect]
+            if "hand_only" in pending_request:
+                pr_payload["hand_only"] = bool(pending_request.get("hand_only"))
+            payload["pending_request"] = pr_payload
         if target_window_rect and len(target_window_rect) == 4:
             payload["target_window_rect"] = target_window_rect
         if pill_frame and len(pill_frame) == 4:
@@ -1073,10 +1107,26 @@ class NocaOverlayController:
             payload["rect"] = [float(v) for v in rect]
         self._send(payload)
 
+    def annotate(self, items: list[dict], *, clear: bool = False) -> None:
+        if not self._enabled:
+            return
+        if not self._ensure_started():
+            return
+        self._send({"cmd": "annotate", "items": list(items or []), "clear": bool(clear)})
+
+    def clear_annotations(self) -> None:
+        with self._lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            self._send({"cmd": "clear_annotations"})
+
     def emit_action(self, cue: dict) -> None:
         if not self._enabled or not isinstance(cue, dict):
             return
         kind = cue.get("kind")
+        if kind == "annotate":
+            self.annotate(cue.get("items") or [], clear=bool(cue.get("clear", False)))
+            return
         if kind == "numbers":
             self.show_numbers(cue.get("items") or [])
             return
