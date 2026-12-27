@@ -343,3 +343,101 @@ class TestPortAudioGuardAndMicHardening(unittest.TestCase):
         # Only called once inside worker, not again inside _accept_stream.
         fake_sd.query_devices.assert_called_once_with(0)
         mic.stop(wait=True)
+
+    def test_mic_stop_bounds_deadlocked_portaudio_stop_and_allows_reopen(self):
+        import threading
+        import time
+        from unittest import mock
+
+        from flow import audio
+
+        release_stop = threading.Event()
+        stop_entered = threading.Event()
+        closed_first = threading.Event()
+        callbacks: list[dict] = []
+
+        class _FakeStream:
+            def __init__(self, *, block_on_stop: bool, device: int = 0, **kw):
+                self._block_on_stop = block_on_stop
+                self.device = device
+                self.active = False
+                self.callback = kw.get("callback")
+                self.finished_callback = kw.get("finished_callback")
+                callbacks.append({"cb": self.callback, "fin": self.finished_callback, "stream": self})
+
+            def start(self):
+                self.active = True
+
+            def stop(self):
+                self.active = False
+                if self._block_on_stop:
+                    stop_entered.set()
+                    release_stop.wait(timeout=5.0)
+
+            def close(self):
+                self.active = False
+                if self._block_on_stop:
+                    closed_first.set()
+
+        created = [0]
+
+        def _make_stream(**kw):
+            created[0] += 1
+            return _FakeStream(block_on_stop=(created[0] == 1), **kw)
+
+        fake_sd = mock.Mock()
+        fake_sd.InputStream.side_effect = _make_stream
+        fake_sd.query_devices.return_value = {"name": "Test Mic"}
+
+        mic = audio.Mic()
+        try:
+            with mock.patch.object(audio, "sd", fake_sd), \
+                    mock.patch.object(audio, "STOP_TIMEOUT_SEC", 0.05):
+                mic.start()
+                self.assertEqual(len(callbacks), 1)
+
+                t0 = time.monotonic()
+                mic.stop()
+                elapsed = time.monotonic() - t0
+
+                self.assertTrue(stop_entered.is_set())
+                self.assertLess(elapsed, 0.5)
+                self.assertIsNone(mic._stream)
+                self.assertEqual(mic.stop_timeouts, 1)
+
+                # Late callbacks on the wedged old stream must be ignored.
+                callbacks[0]["cb"](np.full((BLOCK, 1), 0.5, dtype=np.float32), BLOCK, None, None)
+                callbacks[0]["fin"]()
+                self.assertEqual(mic.drain(), [])
+                self.assertFalse(mic._ended)
+
+                # refresh_devices must refuse while the wedged teardown is still in flight.
+                self.assertFalse(audio.refresh_devices())
+                fake_sd._terminate.assert_not_called()
+
+                # Opening a fresh stream must work even while the old teardown thread is blocked.
+                mic.start()
+                self.assertEqual(len(callbacks), 2)
+                b_new = np.full((BLOCK, 1), 0.25, dtype=np.float32)
+                callbacks[1]["cb"](b_new, BLOCK, None, None)
+                drained = mic.drain()
+                self.assertEqual(len(drained), 1)
+                self.assertTrue(np.allclose(drained[0], b_new[:, 0]))
+
+                # Cleanly stop the new stream while the old one is still wedged.
+                mic.stop()
+                # Still refused until the first stream's teardown finishes.
+                self.assertFalse(audio.refresh_devices())
+                fake_sd._terminate.assert_not_called()
+
+                # Unblock the wedged teardown thread and verify refresh_devices works again.
+                release_stop.set()
+                self.assertTrue(closed_first.wait(timeout=2.0))
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and audio._closing_streams > 0:
+                    time.sleep(0.005)
+                self.assertEqual(audio._closing_streams, 0)
+                self.assertTrue(audio.refresh_devices())
+                fake_sd._terminate.assert_called_once()
+        finally:
+            release_stop.set()
