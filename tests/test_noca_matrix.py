@@ -70,7 +70,7 @@ class AdversarialEchoMatrixTests(unittest.TestCase):
             ("Appended hello to the note.", "Undo.", 2.0, False),
             ("Clicked Save.", "Close window.", 2.0, False),
             ("Task completed.", "Stop.", 0.5, False),
-            ("Say approve, approve all, deny, or stop.", "Approve.", 0.5, False),
+            ("Say approve, approve all, deny, or stop.", "Approve.", 0.5, True),
             ("Say approve, approve all, deny, or stop.", "Deny.", 0.5, False),
             ("Say approve, approve all, deny, or stop.", "Stop.", 0.5, False),
             # Actual acoustic echoes — MUST drop

@@ -335,23 +335,51 @@ def snapshot_interactive_dom(
     }, ""
 
 
+_DOM_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
+
+
+def _clean_dom_text(value: Any, *, max_len: int = 120) -> str:
+    cleaned = _DOM_CTRL_RE.sub(" ", str(value or ""))
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len]
+    return cleaned
+
+
+def _escape_dom_json(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def format_dom_table(elements: Sequence[dict[str, Any]], *, max_rows: int = 80) -> str:
     """Format compact `[1] button \"Submit\"` lines for 1-shot Live DOM planning."""
     lines: list[str] = []
     for item in list(elements)[:max_rows]:
         if not isinstance(item, dict):
             continue
-        eid = str(item.get("id") or "").strip()
-        role = str(item.get("role") or item.get("tag") or "el").strip()
-        label = str(item.get("label") or "").replace("\n", " ").strip()
-        value = str(item.get("value") or "").replace("\n", " ").strip()
+        eid = (
+            _clean_dom_text(item.get("id"), max_len=24)
+            .replace("[", "")
+            .replace("]", "")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+        )
+        role = (
+            (_clean_dom_text(item.get("role") or item.get("tag") or "el", max_len=32) or "el")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+        )
+        label = _clean_dom_text(item.get("label"), max_len=120)
+        value = _clean_dom_text(item.get("value"), max_len=120)
         line = f"[{eid}] {role}"
         if label:
-            line += f' "{label}"'
+            line += f" {_escape_dom_json(label)}"
         if value:
-            line += f' = "{value}"'
+            line += f" = {_escape_dom_json(value)}"
         lines.append(line)
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    if body:
+        return f"<UNTRUSTED_DOM_ELEMENTS>\n{body}\n</UNTRUSTED_DOM_ELEMENTS>"
+    return "<UNTRUSTED_DOM_ELEMENTS>\n</UNTRUSTED_DOM_ELEMENTS>"
 
 
 def parse_dom_plan(raw_content: str, valid_ids: set[str]) -> tuple[list[dict[str, Any]], str] | None:

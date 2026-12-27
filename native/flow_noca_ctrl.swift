@@ -16,7 +16,30 @@ import Vision
 
 // MARK: - Constants & Shared State
 
-private let FLOW_EVENT_MARKER: Int64 = 0x464C4F57 // "FLOW"
+private let DEFAULT_FLOW_EVENT_MARKER: Int64 = 0x464C4F57 // "FLOW"
+private let FLOW_EVENT_MARKER: Int64 = {
+    if let raw = ProcessInfo.processInfo.environment["FLOW_NOCA_EVENT_MARKER"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !raw.isEmpty,
+       let parsed = Int64(raw),
+       parsed != 0 {
+        return parsed
+    }
+    return DEFAULT_FLOW_EVENT_MARKER
+}()
+private let isAborting = LockedBox<Bool>(false)
+private let axProbeQueue = DispatchQueue(
+    label: "dev.samartomar.flow.noca-ctrl.ax-probe",
+    qos: .userInteractive,
+    attributes: .concurrent
+)
+private let axProbeConcurrencySem = DispatchSemaphore(value: 2)
+private let axSnapshotQueue = DispatchQueue(
+    label: "dev.samartomar.flow.noca-ctrl.ax-snapshot",
+    qos: .userInteractive,
+    attributes: .concurrent
+)
+private let axSnapshotConcurrencySem = DispatchSemaphore(value: 2)
 private let defaultMaxEdge = 1280
 private let defaultJpegQuality = 0.78
 private let maxAxNodesCap = 150
@@ -341,6 +364,9 @@ private func glideCursor(to target: CGPoint, enabled: Bool, dragging: Bool = fal
     }
     var expected = start
     for step in 1...glideTotalSteps {
+        if isAborting.get() {
+            return false
+        }
         if step > 1 {
             let actual = currentCursorLocation()
             if hypot(actual.x - expected.x, actual.y - expected.y) > driftThresholdPt {
@@ -418,8 +444,15 @@ private func listOnScreenWindows() -> (roots: [[String: Any]], frontWindow: [Str
 }
 
 private func frontmostAppPid() -> pid_t {
-    if let wsPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, wsPid > 0 {
-        return wsPid
+    let sysWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(sysWide, 0.1)
+    if let focusedAppVal = axCopyAttribute(sysWide, kAXFocusedApplicationAttribute).value,
+       CFGetTypeID(focusedAppVal) == AXUIElementGetTypeID() {
+        let appEl = focusedAppVal as! AXUIElement
+        var pid: pid_t = 0
+        if AXUIElementGetPid(appEl, &pid) == .success, pid > 0 {
+            return pid
+        }
     }
     if let front = listOnScreenWindows().frontWindow, let pid = intVal(front["pid"]), pid > 0 {
         return pid_t(pid)
@@ -464,18 +497,41 @@ private func axBounds(position: CFTypeRef?, size: CFTypeRef?) -> CGRect? {
     return CGRect(origin: pt, size: sz)
 }
 
-private func isSecureElement(_ element: AXUIElement) -> Bool {
+private enum SecureCheckResult {
+    case secure
+    case notSecure
+    case error(AXError)
+}
+
+private func checkSecureElement(_ element: AXUIElement) -> SecureCheckResult {
+    AXUIElementSetMessagingTimeout(element, 0.1)
     let roleRes = axCopyAttribute(element, kAXRoleAttribute)
-    let role = axString(roleRes.value)
-    if role == "AXSecureTextField" {
-        return true
+    if roleRes.err == .success {
+        if axString(roleRes.value) == "AXSecureTextField" {
+            return .secure
+        }
+    } else if roleRes.err != .noValue && roleRes.err != .attributeUnsupported {
+        return .error(roleRes.err)
     }
     let subRes = axCopyAttribute(element, kAXSubroleAttribute)
-    let subrole = axString(subRes.value)
-    if subrole.lowercased().contains("securetextfield") {
-        return true
+    if subRes.err == .success {
+        if axString(subRes.value).lowercased().contains("securetextfield") {
+            return .secure
+        }
+        return .notSecure
+    } else if subRes.err == .noValue || subRes.err == .attributeUnsupported {
+        return .notSecure
     }
-    return false
+    return .error(subRes.err)
+}
+
+private func isSecureElement(_ element: AXUIElement) -> Bool {
+    switch checkSecureElement(element) {
+    case .secure, .error:
+        return true
+    case .notSecure:
+        return false
+    }
 }
 
 private func focusedElement(on target: AXUIElement) -> (err: AXError, element: AXUIElement?) {
@@ -494,14 +550,29 @@ private func isFocusedFieldSecure() -> Bool {
     if IsSecureEventInputEnabled() {
         return true
     }
+    guard AXIsProcessTrusted() else {
+        return true
+    }
     let sysWide = AXUIElementCreateSystemWide()
-    if let sysEl = focusedElement(on: sysWide).element, isSecureElement(sysEl) {
+    AXUIElementSetMessagingTimeout(sysWide, 0.1)
+    let sysRes = focusedElement(on: sysWide)
+    if let sysEl = sysRes.element {
+        if isSecureElement(sysEl) {
+            return true
+        }
+    } else if sysRes.err != .noValue && sysRes.err != .attributeUnsupported && sysRes.err != .success {
         return true
     }
     let pid = frontmostAppPid()
     if pid > 0 {
         let appEl = AXUIElementCreateApplication(pid)
-        if let appFocus = focusedElement(on: appEl).element, isSecureElement(appFocus) {
+        AXUIElementSetMessagingTimeout(appEl, 0.1)
+        let appRes = focusedElement(on: appEl)
+        if let appFocus = appRes.element {
+            if isSecureElement(appFocus) {
+                return true
+            }
+        } else if appRes.err != .noValue && appRes.err != .attributeUnsupported && appRes.err != .success {
             return true
         }
     }
@@ -513,14 +584,22 @@ private func probePasswordFieldRects() -> (ok: Bool, rects: [CGRect], error: Str
     guard AXIsProcessTrusted() else {
         return (false, [], "Accessibility permission is required to check password fields")
     }
+    if axProbeConcurrencySem.wait(timeout: .now() + .milliseconds(20)) == .timedOut {
+        return (false, [], "password_probe_failed: AX probe queue busy")
+    }
     let resultBox = LockedBox<(ok: Bool, rects: [CGRect], error: String?)>((false, [], "Password probe did not complete"))
     let sem = DispatchSemaphore(value: 0)
-    DispatchQueue.global(qos: .userInteractive).async {
+    axProbeQueue.async {
+        defer { axProbeConcurrencySem.signal() }
         var rects: [CGRect] = []
         var probeError: String?
 
         func inspect(_ el: AXUIElement) {
-            if isSecureElement(el) {
+            switch checkSecureElement(el) {
+            case .error(let err):
+                probeError = "password_probe_failed: AX role probe failed (error \(err.rawValue))"
+            case .secure:
+                AXUIElementSetMessagingTimeout(el, 0.1)
                 let pos = axCopyAttribute(el, kAXPositionAttribute).value
                 let size = axCopyAttribute(el, kAXSizeAttribute).value
                 if let rect = axBounds(position: pos, size: size) {
@@ -528,28 +607,36 @@ private func probePasswordFieldRects() -> (ok: Bool, rects: [CGRect], error: Str
                         rects.append(rect)
                     }
                 } else {
-                    probeError = "Could not read bounds of focused secure field"
+                    probeError = "password_probe_failed: Could not read bounds of focused secure field"
                 }
+            case .notSecure:
+                break
             }
         }
 
         let sysWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sysWide, 0.1)
         let sysRes = focusedElement(on: sysWide)
         if let el = sysRes.element {
             inspect(el)
         } else if sysRes.err != .noValue && sysRes.err != .attributeUnsupported && sysRes.err != .success {
-            probeError = "System-wide AX focus probe failed (error \(sysRes.err.rawValue))"
+            probeError = "password_probe_failed: System-wide AX focus probe failed (error \(sysRes.err.rawValue))"
         }
 
         let pid = frontmostAppPid()
         if probeError == nil && pid > 0 {
             let appEl = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appEl, 0.1)
             let appRes = focusedElement(on: appEl)
             if let el = appRes.element {
                 inspect(el)
             } else if appRes.err != .noValue && appRes.err != .attributeUnsupported && appRes.err != .success {
-                probeError = "Frontmost app AX focus probe failed (error \(appRes.err.rawValue))"
+                probeError = "password_probe_failed: Frontmost app AX focus probe failed (error \(appRes.err.rawValue))"
             }
+        }
+
+        if probeError == nil && IsSecureEventInputEnabled() && rects.isEmpty {
+            probeError = "password_probe_failed: secure event input active"
         }
 
         if let err = probeError {
@@ -562,7 +649,7 @@ private func probePasswordFieldRects() -> (ok: Bool, rects: [CGRect], error: Str
 
     let waited = sem.wait(timeout: .now() + .milliseconds(axPasswordTimeoutMs))
     if waited == .timedOut {
-        return (false, [], "Password field AX probe timed out after \(axPasswordTimeoutMs)ms")
+        return (false, [], "password_probe_failed: Password field AX probe timed out after \(axPasswordTimeoutMs)ms")
     }
     return resultBox.get()
 }
@@ -596,13 +683,14 @@ private func applyBlackMasks(
     desktopRects: [CGRect],
     imagePxRects: [CGRect],
     captureBounds: CGRect
-) -> (image: CGImage, maskedCount: Int) {
+) -> (image: CGImage, maskedCount: Int)? {
     let imgW = image.width
     let imgH = image.height
-    guard imgW > 0, imgH > 0, (!desktopRects.isEmpty || !imagePxRects.isEmpty) else {
+    guard !desktopRects.isEmpty || !imagePxRects.isEmpty else {
         return (image, 0)
     }
-    guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+    guard imgW > 0, imgH > 0,
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
           let ctx = CGContext(
               data: nil,
               width: imgW,
@@ -612,7 +700,7 @@ private func applyBlackMasks(
               space: colorSpace,
               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
           ) else {
-        return (image, 0)
+        return nil
     }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
     ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
@@ -645,10 +733,10 @@ private func applyBlackMasks(
         paintTopLeftRect(r)
     }
 
-    if let out = ctx.makeImage() {
-        return (out, masked)
+    guard let out = ctx.makeImage() else {
+        return nil
     }
-    return (image, masked)
+    return (out, masked)
 }
 
 private func parseRectArrays(_ raw: Any?) -> [CGRect] {
@@ -696,6 +784,29 @@ private func computeLumaGrid(_ image: CGImage, width: Int = defaultLumaW, height
         return true
     }
     return ok ? Data(buf) : nil
+}
+
+@available(macOS 14.0, *)
+private func displayBackingScale(
+    for bounds: CGRect,
+    displays: [SCDisplay],
+    preferredDisplayId: CGDirectDisplayID? = nil
+) -> CGFloat {
+    let targetDisplayId: CGDirectDisplayID = {
+        if let pid = preferredDisplayId { return pid }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if let match = displays.first(where: { $0.frame.contains(center) }) {
+            return match.displayID
+        }
+        if let match = displays.first(where: { $0.frame.intersects(bounds) }) {
+            return match.displayID
+        }
+        return CGMainDisplayID()
+    }()
+    if let mode = CGDisplayCopyDisplayMode(targetDisplayId), mode.width > 0 {
+        return max(1.0, CGFloat(mode.pixelWidth) / CGFloat(mode.width))
+    }
+    return 2.0
 }
 
 private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [String: Any] {
@@ -759,6 +870,7 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
 
     let filter: SCContentFilter
     let captureBounds: CGRect
+    var matchedDisplayId: CGDirectDisplayID?
     if let wid = targetWindowId,
        let targetWin = shareable.windows.first(where: { Int($0.windowID) == wid }) {
         filter = SCContentFilter(desktopIndependentWindow: targetWin)
@@ -771,9 +883,14 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
         let excludedApps = shareable.applications.filter { excludePids.contains($0.processID) }
         filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
         captureBounds = display.frame
+        matchedDisplayId = display.displayID
     }
 
-    let backingScale: CGFloat = max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+    let backingScale: CGFloat = displayBackingScale(
+        for: captureBounds,
+        displays: shareable.displays,
+        preferredDisplayId: matchedDisplayId
+    )
     let rawW = max(1.0, captureBounds.width * backingScale)
     let rawH = max(1.0, captureBounds.height * backingScale)
     let longest = max(rawW, rawH)
@@ -803,12 +920,14 @@ private func handleCapture(_ cmd: [String: Any], state: ControllerState) -> [Str
         return errorResponse(id: reqId, code: "capture_failed", message: msg)
     }
 
-    let masked = applyBlackMasks(
+    guard let masked = applyBlackMasks(
         to: capturedImage,
         desktopRects: desktopMasks,
         imagePxRects: imageMasks,
         captureBounds: captureBounds
-    )
+    ) else {
+        return errorResponse(id: reqId, code: "mask_failed", message: "Failed to apply password field mask")
+    }
     let lumaData = computeLumaGrid(masked.image, width: defaultLumaW, height: defaultLumaH)
     let resetGate = (boolVal(cmd["reset_frame_gate"]) ?? false) || !lumaOnly
     let frameGateInfo: [String: Any]
@@ -1059,6 +1178,7 @@ private func postChunkedUnicodeText(_ text: String) {
 
     let paceSec = alone ? 0.004 : 0.002
     for chunk in chunks {
+        if isAborting.get() { break }
         let utf16 = Array(chunk.utf16)
         if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
             down.flags = []
@@ -1128,11 +1248,13 @@ private func resolveFocusedElement() -> AXUIElement? {
     let pid = frontmostAppPid()
     if pid > 0 {
         let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.1)
         if let el = focusedElement(on: appEl).element {
             return el
         }
     }
     let sysWide = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(sysWide, 0.1)
     return focusedElement(on: sysWide).element
 }
 
@@ -1222,7 +1344,31 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
     var results: [[String: Any]] = []
     var didMovePointer = false
     var didDrag = false
+    var didChangeFocusOrClick = false
     var lastTarget: CGPoint?
+
+    func restoreCursorIfNeeded() {
+        if didMovePointer && !didDrag && !anyMouseButtonPressed(),
+           let home = restoreHome,
+           let target = lastTarget {
+            let now = currentCursorLocation()
+            let dx = clamp(now.x - target.x, low: -handDeltaMaxPt, high: handDeltaMaxPt)
+            let dy = clamp(now.y - target.y, low: -handDeltaMaxPt, high: handDeltaMaxPt)
+            postMouseMove(to: CGPoint(x: home.x + dx, y: home.y + dy))
+        }
+    }
+
+    func settleFocusIfNeeded() {
+        if didChangeFocusOrClick {
+            Thread.sleep(forTimeInterval: 0.045)
+            didChangeFocusOrClick = false
+        }
+    }
+
+    func abortedResponse() -> [String: Any] {
+        releaseModifiers()
+        return errorResponse(id: reqId, code: "aborted", message: "Controller is shutting down")
+    }
 
     func takeoverResponse() -> [String: Any] {
         releaseModifiers()
@@ -1236,6 +1382,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
     }
 
     for act in rawActions {
+        if isAborting.get() { return abortedResponse() }
         let name = (stringVal(act["action"]) ?? "").lowercased()
         switch name {
         case "move_pointer", "move":
@@ -1251,23 +1398,28 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
         case "click", "double_click", "right_click":
             if let pt = extractActionPoint(act) {
                 if !glideCursor(to: pt, enabled: glide) { return takeoverResponse() }
+                if isAborting.get() { return abortedResponse() }
                 let count = name == "double_click" ? 2 : (intVal(act["count"]) ?? 1)
                 let button = name == "right_click" ? "right" : (stringVal(act["button"]) ?? "left").lowercased()
                 postClick(at: pt, button: button, count: count)
                 didMovePointer = true
+                didChangeFocusOrClick = true
                 lastTarget = pt
                 results.append(["action": name, "dispatched": true])
             } else if let r = extractActionRef(act), let el = state.axElement(for: r) {
                 if let pt = axElementCenter(el) {
                     if !glideCursor(to: pt, enabled: glide) { return takeoverResponse() }
+                    if isAborting.get() { return abortedResponse() }
                     let count = name == "double_click" ? 2 : (intVal(act["count"]) ?? 1)
                     let button = name == "right_click" ? "right" : (stringVal(act["button"]) ?? "left").lowercased()
                     postClick(at: pt, button: button, count: count)
                     didMovePointer = true
+                    didChangeFocusOrClick = true
                     lastTarget = pt
                     results.append(["action": name, "dispatched": true])
                 } else if name == "click" {
                     let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                    if err == .success { didChangeFocusOrClick = true }
                     results.append(["action": name, "dispatched": err == .success])
                 } else {
                     results.append(["action": name, "dispatched": false])
@@ -1279,6 +1431,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
         case "focus":
             if let r = extractActionRef(act), let el = state.axElement(for: r) {
                 let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                if err == .success { didChangeFocusOrClick = true }
                 results.append(["action": name, "dispatched": err == .success])
             } else {
                 results.append(["action": name, "dispatched": false])
@@ -1289,6 +1442,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             let endPt = extractActionPoint(act, key: "to")
             if let s = startPt, let e = endPt {
                 if !glideCursor(to: s, enabled: glide) { return takeoverResponse() }
+                if isAborting.get() { return abortedResponse() }
                 if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: s, mouseButton: .left) {
                     markAndPost(down)
                 }
@@ -1297,9 +1451,10 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 if let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: releasePt, mouseButton: .left) {
                     markAndPost(up)
                 }
-                if !ok { return takeoverResponse() }
+                if !ok { return isAborting.get() ? abortedResponse() : takeoverResponse() }
                 didMovePointer = true
                 didDrag = true
+                didChangeFocusOrClick = true
                 lastTarget = e
                 results.append(["action": name, "dispatched": true])
             } else {
@@ -1307,12 +1462,14 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             }
 
         case "type_text":
+            settleFocusIfNeeded()
             let targetEl: AXUIElement? = {
                 if let r = extractActionRef(act) { return state.axElement(for: r) }
                 return nil
             }()
             if let el = targetEl {
                 if isSecureElement(el) {
+                    restoreCursorIfNeeded()
                     var out: [String: Any] = [
                         "ok": false,
                         "blocked_secure_field": true,
@@ -1324,6 +1481,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 _ = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
             if isFocusedFieldSecure() {
+                restoreCursorIfNeeded()
                 var out: [String: Any] = [
                     "ok": false,
                     "blocked_secure_field": true,
@@ -1332,6 +1490,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 if let reqId = reqId { out["id"] = reqId }
                 return out
             }
+            if isAborting.get() { return abortedResponse() }
             let text = stringVal(act["text"]) ?? ""
             if !text.isEmpty {
                 var insertedViaAX = false
@@ -1347,11 +1506,13 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             results.append(["action": name, "dispatched": true])
 
         case "set_text":
+            settleFocusIfNeeded()
             let targetEl: AXUIElement? = {
                 if let r = extractActionRef(act) { return state.axElement(for: r) }
                 return resolveFocusedElement()
             }()
             if let el = targetEl, isSecureElement(el) {
+                restoreCursorIfNeeded()
                 var out: [String: Any] = [
                     "ok": false,
                     "blocked_secure_field": true,
@@ -1361,6 +1522,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 return out
             }
             if isFocusedFieldSecure() {
+                restoreCursorIfNeeded()
                 var out: [String: Any] = [
                     "ok": false,
                     "blocked_secure_field": true,
@@ -1369,6 +1531,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
                 if let reqId = reqId { out["id"] = reqId }
                 return out
             }
+            if isAborting.get() { return abortedResponse() }
             let text = stringVal(act["text"]) ?? ""
             var ok = false
             if let el = targetEl {
@@ -1390,15 +1553,26 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             results.append(["action": name, "dispatched": ok])
 
         case "select_text":
+            settleFocusIfNeeded()
             let targetEl: AXUIElement? = {
                 if let r = extractActionRef(act) { return state.axElement(for: r) }
                 return resolveFocusedElement()
             }()
             guard let el = targetEl else {
                 results.append(["action": name, "dispatched": false])
-                break
+                restoreCursorIfNeeded()
+                var out: [String: Any] = [
+                    "ok": false,
+                    "code": "select_text_failed",
+                    "dispatched": false,
+                    "error": "Could not resolve element for select_text; stopped batch",
+                    "results": results,
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
             }
             if isSecureElement(el) || isFocusedFieldSecure() {
+                restoreCursorIfNeeded()
                 var out: [String: Any] = [
                     "ok": false,
                     "blocked_secure_field": true,
@@ -1412,8 +1586,32 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             let occurrence = (stringVal(act["occurrence"]) ?? "last").lowercased()
             let res = axPerformSelectText(element: el, needle: needle, selectAll: selectAll, occurrence: occurrence)
             results.append(["action": name, "dispatched": res.ok, "selected_text": res.selectedText])
+            if !res.ok {
+                restoreCursorIfNeeded()
+                var out: [String: Any] = [
+                    "ok": false,
+                    "code": "select_text_failed",
+                    "dispatched": false,
+                    "error": "select_text failed; stopped batch",
+                    "results": results,
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
+            }
 
         case "key_press":
+            settleFocusIfNeeded()
+            if isFocusedFieldSecure() {
+                restoreCursorIfNeeded()
+                var out: [String: Any] = [
+                    "ok": false,
+                    "blocked_secure_field": true,
+                    "error": "Blocked key press in secure field",
+                ]
+                if let reqId = reqId { out["id"] = reqId }
+                return out
+            }
+            if isAborting.get() { return abortedResponse() }
             let keyName = stringVal(act["key"]) ?? ""
             if let mapped = keyCodeForName(keyName) {
                 let flags: CGEventFlags = mapped.shift ? .maskShift : []
@@ -1424,6 +1622,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             }
 
         case "hotkey":
+            settleFocusIfNeeded()
             let keys = (act["keys"] as? [Any])?.compactMap { stringVal($0) } ?? []
             var flags: CGEventFlags = []
             var mods: [(flag: CGEventFlags, code: CGKeyCode)] = []
@@ -1438,15 +1637,17 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
             }
             if let p = primary, let mapped = keyCodeForName(p) {
                 let isPaste = flags.contains(.maskCommand) && p.lowercased() == "v"
-                if isPaste && isFocusedFieldSecure() {
+                if isFocusedFieldSecure() {
+                    restoreCursorIfNeeded()
                     var out: [String: Any] = [
                         "ok": false,
                         "blocked_secure_field": true,
-                        "error": "Blocked pasting into secure field",
+                        "error": isPaste ? "Blocked pasting into secure field" : "Blocked hotkey in secure field",
                     ]
                     if let reqId = reqId { out["id"] = reqId }
                     return out
                 }
+                if isAborting.get() { return abortedResponse() }
                 for m in mods {
                     if let d = CGEvent(keyboardEventSource: nil, virtualKey: m.code, keyDown: true) {
                         d.flags = flags
@@ -1508,14 +1709,7 @@ private func handleActions(_ cmd: [String: Any], state: ControllerState) -> [Str
     }
 
     // Hand-delta preserve cursor restoration
-    if didMovePointer && !didDrag && !anyMouseButtonPressed(),
-       let home = restoreHome,
-       let target = lastTarget {
-        let now = currentCursorLocation()
-        let dx = clamp(now.x - target.x, low: -handDeltaMaxPt, high: handDeltaMaxPt)
-        let dy = clamp(now.y - target.y, low: -handDeltaMaxPt, high: handDeltaMaxPt)
-        postMouseMove(to: CGPoint(x: home.x + dx, y: home.y + dy))
-    }
+    restoreCursorIfNeeded()
 
     var resp: [String: Any] = ["ok": true, "results": results]
     if let reqId = reqId { resp["id"] = reqId }
@@ -1579,13 +1773,19 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
         return resp
     }
 
+    if axSnapshotConcurrencySem.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
+        return errorResponse(id: reqId, code: "ax_busy", message: "Accessibility snapshot queue busy")
+    }
+
     let outlineBox = LockedBox<[[String: Any]]>([])
     let refsBox = LockedBox<[String: AXUIElement]>([:])
     let doneSem = DispatchSemaphore(value: 0)
     let deadline = DispatchTime.now() + .milliseconds(axSnapshotTimeoutMs)
 
-    DispatchQueue.global(qos: .userInteractive).async {
+    axSnapshotQueue.async {
+        defer { axSnapshotConcurrencySem.signal() }
         let appEl = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(appEl, 0.2)
         var rootEl: AXUIElement = appEl
         if let winVal = axCopyAttribute(appEl, kAXFocusedWindowAttribute).value,
            CFGetTypeID(winVal) == AXUIElementGetTypeID() {
@@ -1594,6 +1794,7 @@ private func handleAxSnapshot(_ cmd: [String: Any], state: ControllerState) -> [
                   CFGetTypeID(winVal) == AXUIElementGetTypeID() {
             rootEl = winVal as! AXUIElement
         }
+        AXUIElementSetMessagingTimeout(rootEl, 0.2)
 
         var queue: [(el: AXUIElement, depth: Int)] = [(rootEl, 0)]
         var qIdx = 0
@@ -1840,15 +2041,17 @@ struct FlowNocaCtrl {
         let sigQueue = DispatchQueue(label: "dev.samartomar.flow.noca-ctrl.signals")
         let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
         termSource.setEventHandler {
+            isAborting.set(true)
             releaseModifiers()
-            exit(0)
+            _exit(0)
         }
         termSource.resume()
 
         let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
         intSource.setEventHandler {
+            isAborting.set(true)
             releaseModifiers()
-            exit(0)
+            _exit(0)
         }
         intSource.resume()
 

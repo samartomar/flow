@@ -13,19 +13,27 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import secrets
+import signal
+import stat
 import sys
 import threading
 import time
 from typing import Any, IO
+
+from . import browser_bridge, noca_direct, privacy_shield
 
 MODE_ORDER: tuple[str, ...] = ("dry_run", "guide", "review", "act")
 DEFAULT_BRIDGE_DIR = Path.home() / ".flow" / "mcp"
 DEFAULT_BRIDGE_FILE = DEFAULT_BRIDGE_DIR / "bridge.json"
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "flow-noca", "version": "1.0.0"}
+MAX_LINE_BYTES = 1_048_576
+MIN_BRIDGE_TOKEN_LEN = 32
+_MACOS_SYS_LINKS = frozenset({"/var", "/tmp", "/etc"})
 
 
 def clamp_mode(requested: str, ceiling: str) -> str:
@@ -38,10 +46,28 @@ def clamp_mode(requested: str, ceiling: str) -> str:
 
 
 def _check_no_symlink(target: Path) -> None:
-    if target.parent.is_symlink():
-        raise ValueError(f"Refusing symlink parent directory: {target.parent}")
-    if target.is_symlink():
-        raise ValueError(f"Refusing symlink target file: {target}")
+    cur = target
+    while True:
+        if cur.is_symlink():
+            if sys.platform == "darwin" and str(cur) in _MACOS_SYS_LINKS:
+                try:
+                    if os.lstat(cur).st_uid == 0:
+                        cur = cur.parent
+                        continue
+                except OSError:
+                    pass
+            raise ValueError(f"Refusing symlink path component: {cur}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+
+
+def _verify_private_stat(st: os.stat_result, label: str) -> None:
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise ValueError(f"Refusing {label} not owned by current user.")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        raise ValueError(f"Refusing {label} with group/world-accessible permissions.")
 
 
 class BridgeConfig:
@@ -61,16 +87,23 @@ class BridgeConfig:
         norm_ceiling = str(ceiling_mode or "").strip().lower()
         if norm_ceiling not in MODE_ORDER:
             raise ValueError(f"ceiling_mode must be one of {MODE_ORDER}")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+            raise ValueError("port must be an integer in 0..65535")
+        if token is not None:
+            if not isinstance(token, str) or len(token.strip()) < MIN_BRIDGE_TOKEN_LEN:
+                raise ValueError(f"Bridge config token must be at least {MIN_BRIDGE_TOKEN_LEN} characters.")
+            eff_token = token.strip()
+        else:
+            eff_token = secrets.token_hex(32)
+
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(target.parent, 0o700)
         _check_no_symlink(target)
+        _verify_private_stat(os.lstat(target.parent), f"directory {target.parent}")
 
-        eff_token = str(token).strip() if token else secrets.token_hex(32)
-        if not eff_token:
-            eff_token = secrets.token_hex(32)
         cfg = {
             "host": "127.0.0.1",
-            "port": int(port),
+            "port": port,
             "token": eff_token,
             "ceiling_mode": norm_ceiling,
         }
@@ -78,6 +111,8 @@ class BridgeConfig:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(tmp), flags, 0o600)
         try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(cfg, indent=2) + "\n")
                 fh.flush()
@@ -86,6 +121,7 @@ class BridgeConfig:
             _check_no_symlink(target)
             os.replace(tmp, target)
             os.chmod(target, 0o600)
+            _verify_private_stat(os.lstat(target), f"config file {target}")
         except Exception:
             tmp.unlink(missing_ok=True)
             raise
@@ -97,17 +133,32 @@ class BridgeConfig:
         _check_no_symlink(target)
         if not target.exists():
             return None
+        _verify_private_stat(os.lstat(target.parent), f"directory {target.parent}")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(target), flags)
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            data = json.loads(fh.read())
+        try:
+            _verify_private_stat(os.fstat(fd), f"config file {target}")
+            with os.fdopen(fd, "r", encoding="utf-8") as fh:
+                data = json.loads(fh.read())
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
         if not isinstance(data, dict):
             raise ValueError("Bridge config must be a JSON object.")
         if data.get("host") != "127.0.0.1":
             raise ValueError("Bridge config host must be loopback 127.0.0.1.")
+        port = data.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+            raise ValueError("Bridge config port must be an integer in 0..65535.")
+        ceiling = data.get("ceiling_mode")
+        if not isinstance(ceiling, str) or ceiling.strip().lower() not in MODE_ORDER:
+            raise ValueError(f"Bridge config ceiling_mode must be one of {MODE_ORDER}.")
         tok = data.get("token")
-        if not isinstance(tok, str) or not tok.strip():
-            raise ValueError("Bridge config token must be a non-empty string.")
+        if not isinstance(tok, str) or len(tok.strip()) < MIN_BRIDGE_TOKEN_LEN:
+            raise ValueError(f"Bridge config token must be at least {MIN_BRIDGE_TOKEN_LEN} characters.")
         return data
 
 
@@ -231,6 +282,90 @@ def _jsonrpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+def _require_bool(args: dict[str, Any], key: str, default: bool) -> bool:
+    if key not in args or args[key] is None:
+        return default
+    val = args[key]
+    if not isinstance(val, bool):
+        raise ValueError(f"{key} must be a boolean.")
+    return val
+
+
+_MCP_CTRL_ACTIONS: frozenset[str] = frozenset({
+    "click",
+    "double_click",
+    "right_click",
+    "move",
+    "move_pointer",
+    "drag",
+    "scroll",
+    "type_text",
+    "set_text",
+    "select_text",
+    "key_press",
+    "hotkey",
+})
+_MCP_COORD_POINT_ACTIONS: frozenset[str] = frozenset({
+    "click",
+    "double_click",
+    "right_click",
+    "move",
+    "move_pointer",
+    "zoom_click",
+})
+_MCP_CLICK_ACTIONS: frozenset[str] = frozenset({
+    "click",
+    "double_click",
+    "right_click",
+})
+
+
+def _is_finite_num(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _validate_and_sanitize_actions(actions: Any, *, require_ctrl: bool = False) -> list[dict[str, Any]]:
+    if not isinstance(actions, list):
+        raise ValueError("actions must be a list of action objects.")
+    if len(actions) > noca_direct.MAX_ACTIONS_PER_ROUND:
+        raise ValueError(f"actions cannot exceed {noca_direct.MAX_ACTIONS_PER_ROUND} items per call.")
+    sanitized: list[dict[str, Any]] = []
+    for idx, item in enumerate(actions):
+        if not isinstance(item, dict):
+            raise ValueError(f"Action at index {idx} must be an object.")
+        raw_name = str(item.get("action") or "").strip().lower()
+        if require_ctrl and raw_name not in _MCP_CTRL_ACTIONS:
+            raise ValueError(f"Unsupported controller action {raw_name!r} at index {idx}.")
+        if raw_name in _MCP_COORD_POINT_ACTIONS:
+            if require_ctrl and not (_is_finite_num(item.get("x")) and _is_finite_num(item.get("y"))):
+                raise ValueError(f"Action {raw_name!r} at index {idx} requires numeric x and y.")
+        if raw_name == "drag":
+            if require_ctrl and not all(_is_finite_num(item.get(k)) for k in ("x1", "y1", "x2", "y2")):
+                raise ValueError(f"Action 'drag' at index {idx} requires numeric x1, y1, x2, and y2.")
+        if raw_name == "set_text":
+            raw_text = item.get("text")
+            if not isinstance(raw_text, str):
+                raise ValueError(f"Action 'set_text' at index {idx} requires string text.")
+            clean_set: dict[str, Any] = {"action": "set_text", "text": raw_text[:2000]}
+            ref = str(item.get("ref") or (item.get("target") or {}).get("ref") if isinstance(item.get("target"), dict) else item.get("ref") or "").strip()[:40]
+            if ref:
+                clean_set["ref"] = ref
+            lbl = str(item.get("label") or "").strip()[:48]
+            if lbl:
+                clean_set["label"] = lbl
+            sanitized.append(clean_set)
+            continue
+        norm_item = item
+        if raw_name == "move":
+            norm_item = dict(item)
+            norm_item["action"] = "move_pointer"
+        clean = noca_direct._sanitize_action(norm_item)
+        if clean is None:
+            raise ValueError(f"Invalid or unsupported action at index {idx}.")
+        sanitized.append(clean)
+    return sanitized
+
+
 class FlowMcpServer:
     """Stdio JSON-RPC 2.0 NDJSON MCP server with safety gates and orphan reaping."""
 
@@ -250,6 +385,7 @@ class FlowMcpServer:
         self._lock = threading.Lock()
         self._owns_active_task = False
         self._cancel_ts: float | None = None
+        self._orphan_timer: threading.Timer | None = None
         self._last_obs_id = ""
         self._last_img_hash = ""
 
@@ -260,6 +396,21 @@ class FlowMcpServer:
         since_observation_id: str = "",
         include_ax: bool = True,
     ) -> dict[str, Any]:
+        blocked_reason = self._privacy_block_reason()
+        if blocked_reason:
+            blocked_out: dict[str, Any] = {
+                "ok": False,
+                "blocked": True,
+                "reason": blocked_reason,
+                "observation_id": "",
+                "unchanged": False,
+                "front_window": {},
+                "geometry": {},
+            }
+            if include_ax:
+                blocked_out["ax_controls"] = []
+            return blocked_out
+
         raw = self.backend.observe(
             include_image=include_image,
             since_observation_id=since_observation_id,
@@ -267,6 +418,20 @@ class FlowMcpServer:
         )
         if not isinstance(raw, dict):
             raw = {}
+        if raw.get("blocked") or raw.get("ok") is False:
+            blocked_out = {
+                "ok": False,
+                "blocked": bool(raw.get("blocked", True)),
+                "reason": str(raw.get("reason") or raw.get("error") or "Observation blocked."),
+                "observation_id": "",
+                "unchanged": False,
+                "front_window": {},
+                "geometry": {},
+            }
+            if include_ax:
+                blocked_out["ax_controls"] = []
+            return blocked_out
+
         img_b64 = str(raw.get("image_base64") or "")
         media_type = str(raw.get("media_type") or "image/jpeg")
         img_hash = hashlib.sha256(img_b64.encode("ascii", errors="ignore")).hexdigest() if img_b64 else ""
@@ -307,24 +472,23 @@ class FlowMcpServer:
 
     def _tool_observe(self, args: dict[str, Any]) -> dict[str, Any]:
         return self._observe_impl(
-            include_image=bool(args.get("include_image", True)),
+            include_image=_require_bool(args, "include_image", True),
             since_observation_id=str(args.get("since_observation_id") or ""),
-            include_ax=bool(args.get("include_ax", True)),
+            include_ax=_require_bool(args, "include_ax", True),
         )
 
     def _tool_act(self, args: dict[str, Any]) -> dict[str, Any]:
-        actions = args.get("actions")
-        if not isinstance(actions, list):
-            raise ValueError("actions must be a list of action objects.")
-        live = bool(args.get("live", False))
-        return_observation = bool(args.get("return_observation", True))
+        is_local_backend = isinstance(self.backend, LocalNocaBackend)
+        sanitized = _validate_and_sanitize_actions(args.get("actions"), require_ctrl=is_local_backend)
+        live = _require_bool(args, "live", False)
+        return_observation = _require_bool(args, "return_observation", True)
 
         if not live:
             resp: dict[str, Any] = {
                 "ok": True,
                 "dry_run": True,
                 "executed": False,
-                "actions": actions,
+                "actions": sanitized,
                 "note": "Dry-run preview only. Pass live=true to execute.",
             }
         elif self.ceiling_mode in ("dry_run", "guide"):
@@ -333,7 +497,7 @@ class FlowMcpServer:
                 "blocked": True,
                 "dry_run": True,
                 "executed": False,
-                "actions": actions,
+                "actions": sanitized,
                 "reason": f"Live execution blocked by ceiling_mode={self.ceiling_mode!r}.",
             }
         else:
@@ -351,18 +515,34 @@ class FlowMcpServer:
                     "blocked": True,
                     "dry_run": True,
                     "executed": False,
-                    "actions": actions,
+                    "actions": sanitized,
                     "reason": "review mode requires human approval — use flow_run_task(mode='review') or set ceiling to 'act'",
                 }
             else:
-                with self._lock:
-                    self._owns_active_task = True
-                    self._cancel_ts = None
-                raw = self.backend.act(actions, live=True)
-                resp = dict(raw) if isinstance(raw, dict) else {"ok": True, "executed": True}
-                resp.setdefault("ok", True)
-                resp.setdefault("executed", True)
-                resp.setdefault("dry_run", False)
+                front_win = self.backend._front_window() if callable(getattr(self.backend, "_front_window", None)) else {}
+                risk = noca_direct.classify_action_risk(
+                    sanitized,
+                    front_app=str((front_win or {}).get("app_name") or (front_win or {}).get("app") or ""),
+                    front_bundle_id=str((front_win or {}).get("bundle_id") or ""),
+                    front_title=str((front_win or {}).get("title") or ""),
+                )
+                if risk.get("hand_only"):
+                    resp = {
+                        "ok": False,
+                        "blocked": True,
+                        "executed": False,
+                        "actions": sanitized,
+                        "reason": risk.get("reason") or "High-risk hand_only actions are blocked over MCP.",
+                    }
+                else:
+                    with self._lock:
+                        self._owns_active_task = True
+                        self._cancel_ts = None
+                    raw = self.backend.act(sanitized, live=True)
+                    resp = dict(raw) if isinstance(raw, dict) else {"ok": True, "executed": True}
+                    resp.setdefault("ok", True)
+                    resp.setdefault("executed", bool(resp.get("ok")))
+                    resp.setdefault("dry_run", False)
 
         if return_observation:
             resp["observation"] = self._observe_impl(include_image=True, include_ax=True)
@@ -372,7 +552,7 @@ class FlowMcpServer:
         items = args.get("items")
         if not isinstance(items, list):
             raise ValueError("items must be a list of annotation objects.")
-        clear = bool(args.get("clear", False))
+        clear = _require_bool(args, "clear", False)
         raw = self.backend.annotate(items, clear=clear)
         resp = dict(raw) if isinstance(raw, dict) else {"ok": True}
         resp.setdefault("ok", True)
@@ -386,7 +566,7 @@ class FlowMcpServer:
             raise ValueError("goal must be a non-empty string.")
         requested_mode = str(args.get("mode") or "review").strip().lower()
         effective_mode = clamp_mode(requested_mode, self.ceiling_mode)
-        wait = bool(args.get("wait", True))
+        wait = _require_bool(args, "wait", True)
         with self._lock:
             self._owns_active_task = True
             self._cancel_ts = None
@@ -428,21 +608,38 @@ class FlowMcpServer:
         with self._lock:
             self._owns_active_task = False
             self._cancel_ts = None
+            timer, self._orphan_timer = self._orphan_timer, None
+        if timer is not None:
+            timer.cancel()
         raw = self.backend.stop()
         resp = dict(raw) if isinstance(raw, dict) else {}
         resp.setdefault("stopped", True)
         return resp
 
     def cancel_active(self, now: float | None = None) -> None:
-        """Record a client-side cancellation timestamp for orphan timeout reaping."""
+        """Record a client-side cancellation timestamp and arm orphan reaper timer."""
+        old_timer: threading.Timer | None = None
+        new_timer: threading.Timer | None = None
         with self._lock:
             if self._owns_active_task:
                 self._cancel_ts = time.monotonic() if now is None else float(now)
+                old_timer, self._orphan_timer = self._orphan_timer, None
+                if now is None and self.orphan_timeout_sec > 0.0:
+                    new_timer = threading.Timer(self.orphan_timeout_sec, self.check_orphan_timeout)
+                    new_timer.daemon = True
+                    self._orphan_timer = new_timer
+        if old_timer is not None:
+            old_timer.cancel()
+        if new_timer is not None:
+            new_timer.start()
 
     def heartbeat(self) -> None:
         """Clear pending orphan-cancel timer on client activity."""
         with self._lock:
             self._cancel_ts = None
+            timer, self._orphan_timer = self._orphan_timer, None
+        if timer is not None:
+            timer.cancel()
 
     def check_orphan_timeout(self, now: float | None = None) -> bool:
         """Reap owned active execution if cancelled and idle >= `orphan_timeout_sec`."""
@@ -462,6 +659,9 @@ class FlowMcpServer:
             owns = self._owns_active_task
             self._owns_active_task = False
             self._cancel_ts = None
+            timer, self._orphan_timer = self._orphan_timer, None
+        if timer is not None:
+            timer.cancel()
         if owns:
             try:
                 self.backend.stop()
@@ -492,18 +692,26 @@ class FlowMcpServer:
         if not isinstance(msg, dict):
             return _jsonrpc_error(None, -32600, "Invalid Request")
 
+        has_id = "id" in msg
         req_id = msg.get("id")
-        method = str(msg.get("method") or "")
+        if has_id and req_id is not None and (isinstance(req_id, bool) or not isinstance(req_id, (str, int))):
+            return _jsonrpc_error(None, -32600, "Invalid Request")
+        if "jsonrpc" in msg and msg["jsonrpc"] != "2.0":
+            return _jsonrpc_error(req_id if has_id else None, -32600, "Invalid Request")
+
+        raw_method = msg.get("method")
+        if not isinstance(raw_method, str) or not raw_method:
+            if not has_id:
+                return None
+            return _jsonrpc_error(req_id, -32600, "Invalid Request")
+        method = raw_method
         params = msg.get("params")
         if params is None:
             params = {}
 
-        if method == "notifications/initialized":
-            return None
-        if method == "notifications/cancelled":
-            self.cancel_active()
-            return None
-        if req_id is None and method.startswith("notifications/"):
+        if not has_id:
+            if method == "notifications/cancelled":
+                self.cancel_active()
             return None
 
         if method == "initialize":
@@ -551,7 +759,15 @@ class FlowMcpServer:
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
         try:
-            for line in in_stream:
+            while True:
+                line = in_stream.readline(MAX_LINE_BYTES + 1)
+                if not line:
+                    break
+                if len(line) > MAX_LINE_BYTES:
+                    err = _jsonrpc_error(None, -32600, "Invalid Request: line exceeds maximum length")
+                    out_stream.write(json.dumps(err, ensure_ascii=False) + "\n")
+                    out_stream.flush()
+                    break
                 raw = line.strip()
                 if not raw:
                     continue
@@ -579,21 +795,59 @@ class LocalNocaBackend:
             return {}
         try:
             env = ctrl.request("GET", "/accessibility/windows", timeout=2.0)
-            return dict(((env.get("data") or {}).get("front_window")) or {})
+            if not isinstance(env, dict) or env.get("ok") is False:
+                return {}
+            data = env.get("data") or {}
+            fw = data.get("front_window")
+            if isinstance(fw, dict) and fw:
+                return dict(fw)
+            roots = data.get("roots") or []
+            if isinstance(roots, list):
+                focused = next((r for r in roots if isinstance(r, dict) and r.get("focused")), None)
+                if focused is None:
+                    focused = next((r for r in roots if isinstance(r, dict) and r.get("active")), None)
+                if focused is not None:
+                    return dict(focused)
+            return {}
         except Exception:
             return {}
 
-    def check_privacy(self) -> str | None:
-        from . import privacy_shield
+    def _locked_window(self) -> dict[str, Any] | None:
+        lock = getattr(self.mgr, "_lock", None)
+        if lock is not None:
+            try:
+                with lock:
+                    lw = getattr(self.mgr, "_locked_window", None)
+                    return dict(lw) if isinstance(lw, dict) else None
+            except Exception:
+                return None
+        lw = getattr(self.mgr, "_locked_window", None)
+        return dict(lw) if isinstance(lw, dict) else None
 
+    def check_privacy(self) -> str | None:
         if not bool(getattr(self.mgr, "privacy_shield", True)):
             return None
         win = self._front_window()
         if not win:
-            return None
+            return "Unable to verify active window under Privacy Shield."
+        app_name = str(win.get("app_name") or win.get("app") or "")
+        title = str(win.get("title") or "")
+        url = str(win.get("url") or "")
+        norm_browser = browser_bridge.normalize_browser(app_name)
+        if norm_browser or (app_name.strip().lower() in browser_bridge._ALL_BROWSERS):
+            try:
+                tab_info = browser_bridge.active_tab_info(app_name)
+                if tab_info:
+                    if tab_info[0]:
+                        url = str(tab_info[0])
+                    if not title and tab_info[1]:
+                        title = str(tab_info[1])
+            except Exception:
+                pass
         decision = privacy_shield.check_target(
-            app=str(win.get("app_name") or win.get("app") or ""),
-            title=str(win.get("title") or ""),
+            app=app_name,
+            title=title,
+            url=url,
             enabled=True,
             extra_apps=getattr(self.mgr, "privacy_shield_apps", ()),
         )
@@ -609,6 +863,18 @@ class LocalNocaBackend:
         include_ax: bool = True,
     ) -> dict[str, Any]:
         del since_observation_id
+        blocked = self.check_privacy()
+        if blocked:
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": blocked,
+                "observation_id": "",
+                "unchanged": False,
+                "front_window": {},
+                "geometry": {},
+                "ax_controls": [],
+            }
         ctrl = self._ctrl()
         if ctrl is None:
             return {"observation_id": "", "unchanged": False, "front_window": {}, "geometry": {}, "ax_controls": []}
@@ -627,17 +893,125 @@ class LocalNocaBackend:
             out["media_type"] = str(image.get("media_type") or "image/jpeg")
         if include_ax:
             ax_env = ctrl.request("GET", "/accessibility/snapshot", timeout=2.0)
-            out["ax_controls"] = list(((ax_env.get("data") or {}).get("outline")) or [])
+            raw_ax = list(((ax_env.get("data") or {}).get("outline")) or [])
+            if bool(getattr(self.mgr, "privacy_shield", True)):
+                raw_ax, _ = privacy_shield.redact_ax_nodes(raw_ax)
+            out["ax_controls"] = raw_ax
         return out
 
     def act(self, actions: list[dict[str, Any]], *, live: bool = False) -> dict[str, Any]:
+        try:
+            sanitized = _validate_and_sanitize_actions(actions, require_ctrl=True)
+        except ValueError as exc:
+            return {"ok": False, "blocked": True, "executed": False, "error": str(exc), "reason": str(exc)}
         if not live:
-            return {"ok": True, "dry_run": True, "executed": False, "actions": actions}
+            return {"ok": True, "dry_run": True, "executed": False, "actions": sanitized}
+        blocked = self.check_privacy()
+        if blocked:
+            return {"ok": False, "blocked": True, "executed": False, "error": blocked, "reason": blocked}
+        win = self._front_window()
+        locked = self._locked_window()
+        if locked:
+            if not win:
+                msg = "Locked window active: unable to verify front window."
+                return {"ok": False, "blocked": True, "executed": False, "error": msg, "reason": msg}
+            locked_root = str(locked.get("root_id") or "")
+            win_root = str(win.get("root_id") or win.get("window_id") or "")
+            locked_app = str(locked.get("app_name") or "").strip().lower()
+            win_app = str(win.get("app_name") or win.get("app") or "").strip().lower()
+            mismatch = (
+                (locked_root and win_root and locked_root != win_root)
+                or (locked_app and win_app and locked_app != win_app)
+                or (not win_root and not win_app)
+            )
+            if mismatch:
+                msg = f"Locked to {locked.get('app_name') or 'window'}; active window does not match."
+                return {"ok": False, "blocked": True, "executed": False, "error": msg, "reason": msg}
+
         ctrl = self._ctrl()
+        geometry: dict | None = None
+        needs_geom = any(
+            str(a.get("action") or "") in (_MCP_COORD_POINT_ACTIONS | {"drag", "scroll"})
+            for a in sanitized
+        )
+        has_coord_clicks = any(str(a.get("action") or "") in _MCP_CLICK_ACTIONS for a in sanitized)
+        if ctrl is not None and needs_geom:
+            try:
+                shot_env = ctrl.request("GET", "/screenshot/", timeout=4.0)
+                if isinstance(shot_env, dict):
+                    state = ((shot_env.get("data") or {}).get("state")) or {}
+                    if isinstance(state.get("geometry"), dict):
+                        geometry = dict(state["geometry"])
+            except Exception:
+                geometry = None
+            if geometry is None and isinstance(win.get("bounds"), dict):
+                wb = win["bounds"]
+                try:
+                    if float(wb.get("width", 0)) > 0 and float(wb.get("height", 0)) > 0:
+                        geometry = {"capture_bounds_desktop_px": dict(wb)}
+                except (TypeError, ValueError):
+                    geometry = None
+
+        ax_labels: list[str] = []
+        if ctrl is not None and has_coord_clicks:
+            try:
+                ax_env = ctrl.request("GET", "/accessibility/snapshot", timeout=2.0)
+                data = (ax_env.get("data") or {}) if isinstance(ax_env, dict) else {}
+                outline = data.get("outline")
+                if not isinstance(outline, list):
+                    outline = (data.get("state") or {}).get("outline")
+                if isinstance(outline, list) and outline:
+                    ax_labels = noca_direct.collect_overlapping_ax_labels(
+                        sanitized,
+                        outline,
+                        geometry=geometry,
+                    )
+            except Exception:
+                ax_labels = []
+
+        risk = noca_direct.classify_action_risk(
+            sanitized,
+            front_app=str(win.get("app_name") or win.get("app") or ""),
+            front_bundle_id=str(win.get("bundle_id") or ""),
+            front_title=str(win.get("title") or ""),
+            ax_label=" ".join(ax_labels),
+        )
+        if risk.get("hand_only"):
+            msg = str(risk.get("reason") or "High-risk hand_only actions are blocked over MCP.")
+            return {"ok": False, "blocked": True, "executed": False, "error": msg, "reason": msg}
         if ctrl is None:
             return {"ok": False, "executed": False, "error": "Native controller unavailable."}
-        resp = ctrl.request("POST", "/actions", payload={"actions": actions}, timeout=10.0)
-        return {"ok": bool(resp.get("ok")), "executed": bool(resp.get("ok")), "result": resp}
+
+        ctrl_actions: list[dict[str, Any]] = []
+        for act in sanitized:
+            aname = str(act.get("action") or "")
+            if aname == "set_text":
+                target = {"ref": act["ref"]} if act.get("ref") else {"focused": True}
+                ctrl_actions.append({"action": "set_text", "target": target, "text": act.get("text", "")})
+                continue
+            ctrl_act, _cue = noca_direct._translate_to_controller_action(act, geometry)
+            if ctrl_act is None:
+                msg = f"Unsupported controller action: {aname!r}."
+                return {"ok": False, "blocked": True, "executed": False, "error": msg, "reason": msg}
+            ctrl_actions.append(ctrl_act)
+
+        resp = ctrl.request("POST", "/actions", payload={"actions": ctrl_actions}, timeout=10.0)
+        if not isinstance(resp, dict):
+            return {"ok": False, "executed": False, "error": "Invalid controller response."}
+        if resp.get("blocked_secure_field"):
+            err = str(resp.get("error") or "Blocked action in secure field.")
+            return {"ok": False, "blocked": True, "executed": False, "error": err, "reason": err, "result": resp}
+        results = resp.get("results")
+        if results is None and isinstance(resp.get("data"), dict):
+            results = resp["data"].get("results")
+        has_failed_item = isinstance(results, list) and any(
+            isinstance(r, dict) and r.get("dispatched") is False
+            for r in results
+        )
+        if not resp.get("ok") or has_failed_item:
+            err = str(resp.get("error") or "Controller failed to dispatch action.")
+            return {"ok": False, "executed": False, "error": err, "reason": err, "result": resp}
+        return {"ok": True, "executed": True, "result": resp}
 
     def annotate(self, items: list[dict[str, Any]], *, clear: bool = False) -> dict[str, Any]:
         emit = getattr(self.mgr, "_emit_overlay_cue", None)
@@ -652,9 +1026,7 @@ class LocalNocaBackend:
         except TypeError as exc:
             if "execution_mode" not in str(exc):
                 raise
-            if hasattr(self.mgr, "configure"):
-                self.mgr.configure(execution_mode=mode)
-            snap = self.mgr.start_task(goal)
+            raise RuntimeError("Manager does not support scoped execution_mode without mutating profile.") from exc
         task = (snap.get("task") or {}) if isinstance(snap, dict) else {}
         return {"task_id": str(task.get("task_id") or ""), "status": str(task.get("status") or "")}
 
@@ -686,10 +1058,33 @@ def main(argv: list[str] | None = None) -> int:
     from . import noca
 
     mgr = noca.NocaManager()
+    prev_sigterm = None
+    installed_sigterm = False
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        try:
+            mgr.stop_task()
+        except Exception:
+            pass
+        try:
+            mgr.close()
+        except Exception:
+            pass
+        raise SystemExit(0)
+
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed_sigterm = True
     try:
         server = FlowMcpServer(LocalNocaBackend(mgr), ceiling_mode=args.ceiling_mode)
         server.serve(sys.stdin, sys.stdout)
     finally:
+        if installed_sigterm and prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except Exception:
+                pass
         mgr.close()
     return 0
 

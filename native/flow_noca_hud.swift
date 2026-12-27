@@ -13,8 +13,32 @@ import Foundation
 
 // MARK: - Constants
 
-private let flowEventMarker: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK & flow_noca_ctrl.swift
-private let inputMark: Int64 = flowEventMarker
+private let defaultFlowEventMarker: Int64 = 0x464C4F57 // "FLOW" — matches flow_keys.swift INPUT_MARK & flow_noca_ctrl.swift
+private let flowEventMarkerConfig: (marker: Int64, isSessionSecret: Bool) = {
+    if let raw = ProcessInfo.processInfo.environment["FLOW_NOCA_EVENT_MARKER"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !raw.isEmpty,
+       let parsed = Int64(raw),
+       parsed != 0 {
+        return (parsed, true)
+    }
+    return (defaultFlowEventMarker, false)
+}()
+private let flowEventMarker: Int64 = flowEventMarkerConfig.marker
+private let hasSessionEventMarker: Bool = flowEventMarkerConfig.isSessionSecret
+
+private func shouldIgnoreSyntheticEvent(_ event: NSEvent, ignorePids: Set<Int64>) -> Bool {
+    guard let cg = event.cgEvent else { return false }
+    let srcPid = cg.getIntegerValueField(.eventSourceUnixProcessID)
+    let selfPid = Int64(ProcessInfo.processInfo.processIdentifier)
+    if srcPid > 0 && (srcPid == selfPid || ignorePids.contains(srcPid)) {
+        return true
+    }
+    if hasSessionEventMarker && cg.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+        return true
+    }
+    return false
+}
 private let pointerJitterThresholdPt: CGFloat = 6.0
 private let escKeyCode: Int64 = 53
 private let guideWidth: CGFloat = 420
@@ -198,11 +222,12 @@ private struct ActiveHighlight {
 // MARK: - Non-activating Panel
 
 private final class NonActivatingPanel: NSPanel {
+    var ignorePidsProvider: () -> Set<Int64> = { [] }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+        if shouldIgnoreSyntheticEvent(event, ignorePids: ignorePidsProvider()) {
             return
         }
         super.sendEvent(event)
@@ -211,6 +236,7 @@ private final class NonActivatingPanel: NSPanel {
 
 private final class CommandBarPanel: NSPanel {
     var allowKey = false
+    var ignorePidsProvider: () -> Set<Int64> = { [] }
     var isInputFocusedProvider: () -> Bool = { false }
     var onDragStateChanged: ((Bool) -> Void)?
     var onUserMoved: ((CGFloat, CGFloat) -> Void)?
@@ -225,6 +251,16 @@ private final class CommandBarPanel: NSPanel {
 
     override var canBecomeKey: Bool { allowKey }
     override var canBecomeMain: Bool { false }
+
+    func cancelDrag() {
+        let wasTracking = dragTracking || dragMoved
+        dragTracking = false
+        dragMoved = false
+        dragStartedInTopBar = false
+        if wasTracking {
+            onDragStateChanged?(false)
+        }
+    }
 
     private func isInteractiveButton(at pointInWindow: CGPoint) -> Bool {
         guard let root = contentView else { return false }
@@ -263,7 +299,7 @@ private final class CommandBarPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == flowEventMarker {
+        if shouldIgnoreSyntheticEvent(event, ignorePids: ignorePidsProvider()) {
             return
         }
         switch event.type {
@@ -275,6 +311,7 @@ private final class CommandBarPanel: NSPanel {
                 dragStartedInTopBar = pt.y >= (frame.height - barHeight)
                 dragStartScreen = NSEvent.mouseLocation
                 dragStartOrigin = frame.origin
+                onDragStateChanged?(true)
                 return
             }
         case .leftMouseDragged:
@@ -284,7 +321,6 @@ private final class CommandBarPanel: NSPanel {
                 let dy = now.y - dragStartScreen.y
                 if !dragMoved && hypot(dx, dy) >= dragSlopPt {
                     dragMoved = true
-                    onDragStateChanged?(true)
                 }
                 if dragMoved {
                     let next = clampOriginToScreens(CGPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy))
@@ -300,9 +336,8 @@ private final class CommandBarPanel: NSPanel {
                 dragTracking = false
                 dragMoved = false
                 dragStartedInTopBar = false
-                if wasDrag {
-                    onDragStateChanged?(false)
-                } else if wasTopBar {
+                onDragStateChanged?(false)
+                if !wasDrag && wasTopBar {
                     onTopBarClick?()
                 }
                 return
@@ -2044,8 +2079,11 @@ private final class TakeoverMonitor {
     private func handle(type: CGEventType, event: CGEvent) {
         guard enabled else { return }
         // Ignore Flow's own synthetic input (matches flow_keys.swift & flow_noca_ctrl.swift)
-        if event.getIntegerValueField(.eventSourceUserData) == flowEventMarker { return }
         let srcPid = event.getIntegerValueField(.eventSourceUnixProcessID)
+        let selfPid = Int64(ProcessInfo.processInfo.processIdentifier)
+        let isTrustedPid = srcPid > 0 && (srcPid == selfPid || ignorePids.contains(srcPid))
+        let isFlowMarker = event.getIntegerValueField(.eventSourceUserData) == flowEventMarker
+        if isFlowMarker && isTrustedPid { return }
         let now = ProcessInfo.processInfo.systemUptime
         let activatedAt = activatedAtProvider()
         let elapsedMs = max(0, Int((now - activatedAt) * 1000.0))
@@ -2065,7 +2103,7 @@ private final class TakeoverMonitor {
             }
             if isBackgroundAx { return }
             if isTypingProvider() { return }
-            if srcPid != 0 || ignorePids.contains(srcPid) { return }
+            if srcPid != 0 { return }
             if now - activatedAt < takeoverGraceSec { return }
             if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return }
             if modifierKeyCodes.contains(keyCode) { return }
@@ -2074,7 +2112,7 @@ private final class TakeoverMonitor {
         }
 
         // Ignore all process-injected pointer events (e.g. NOCA computer_controller)
-        if srcPid != 0 || ignorePids.contains(srcPid) { return }
+        if srcPid != 0 { return }
 
         if type == .leftMouseDown {
             let activeAnns = activeAnnotationsProvider()
@@ -2215,8 +2253,19 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private var pillFrame: CGRect = .zero
     private var doneHideAt: TimeInterval = 0
     private var isDraggingHUD = false
+    private var hudSharing: NSWindow.SharingType = .none
     private var userAnchor: (leftX: CGFloat, topY: CGFloat)?
     private let hudAnchorKey = "flow.noca.hud.anchor"
+
+    private func orderOverlayFront() {
+        overlayPanel.sharingType = hudSharing
+        overlayPanel.orderFrontRegardless()
+    }
+
+    private func orderGuideFront() {
+        guidePanel.sharingType = hudSharing
+        guidePanel.orderFrontRegardless()
+    }
 
     private func loadUserAnchor() -> (leftX: CGFloat, topY: CGFloat)? {
         guard let arr = UserDefaults.standard.array(forKey: hudAnchorKey) as? [NSNumber],
@@ -2237,7 +2286,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         let primaryH = NSScreen.screens.first?.frame.height ?? screenFrame.height
 
         let captureAllowed = ProcessInfo.processInfo.environment["FLOW_HUD_ALLOW_CAPTURE"] == "1"
-        let hudSharing: NSWindow.SharingType = captureAllowed ? .readOnly : .none
+        hudSharing = captureAllowed ? .readOnly : .none
 
         overlayPanel = NonActivatingPanel(
             contentRect: screenFrame,
@@ -2251,6 +2300,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         overlayPanel.ignoresMouseEvents = true
         overlayPanel.hidesOnDeactivate = false
         overlayPanel.sharingType = hudSharing
+        overlayPanel.ignorePidsProvider = { [weak self] in
+            self?.takeoverMonitor.ignorePids ?? []
+        }
         overlayPanel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         overlayPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
@@ -2318,6 +2370,9 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         }
         guidePanel.contentView = guideView
         userAnchor = loadUserAnchor()
+        guidePanel.ignorePidsProvider = { [weak self] in
+            self?.takeoverMonitor.ignorePids ?? []
+        }
         guidePanel.isInputFocusedProvider = { [weak self] in
             self?.guideView.isInputFocused ?? false
         }
@@ -2354,7 +2409,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self?.pillFrame ?? .zero
         }
         takeoverMonitor.guidePanelFrame = { [weak self] in
-            guard let self = self, self.active else { return .zero }
+            guard let self = self, self.active, !self.isDucked, self.guidePanel.isVisible else { return .zero }
             return self.guidePanel.frame
         }
         takeoverMonitor.lastActionInfo = { [weak self] in
@@ -2381,6 +2436,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             self.status = "paused"
             self.takeoverEnabled = false
+            self.isDraggingHUD = false
+            self.guidePanel.cancelDrag()
             self.pendingSequence.removeAll()
             self.overlayView.active = false
             self.overlayView.showGlow = false
@@ -2388,7 +2445,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             self.overlayPanel.orderOut(nil)
             self.doneHideAt = ProcessInfo.processInfo.systemUptime + pausedAutoHideSec
             self.layoutGuidePanel()
-            self.guidePanel.orderFrontRegardless()
+            self.orderGuideFront()
             emitJSON([
                 "event": "paused",
                 "reason": reason,
@@ -2444,9 +2501,19 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             let hide = (obj["hidden"] as? Bool) ?? false
             isDucked = hide
             if hide {
+                isDraggingHUD = false
+                guidePanel.cancelDrag()
                 guidePanel.orderOut(nil)
+                if hudSharing != .none {
+                    overlayPanel.orderOut(nil)
+                }
             } else if active {
-                guidePanel.orderFrontRegardless()
+                orderGuideFront()
+                let hasPreview = (overlayView.previewTargetPoint != nil || overlayView.previewTargetRect != nil)
+                let hasStandalone = !overlayView.numberBadges.isEmpty || overlayView.highlight != nil || !overlayView.annotations.isEmpty || hasPreview
+                if overlayView.showGlow || hasStandalone {
+                    orderOverlayFront()
+                }
             }
         case "hide":
             hideAll()
@@ -2590,12 +2657,12 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         let hasStandalone = !overlayView.numberBadges.isEmpty || overlayView.highlight != nil || !overlayView.annotations.isEmpty || hasPreview
         layoutGuidePanel()
         if wantGlow || hasStandalone {
-            overlayPanel.orderFrontRegardless()
+            orderOverlayFront()
         } else {
             overlayPanel.orderOut(nil)
         }
         if !isDucked {
-            guidePanel.orderFrontRegardless()
+            orderGuideFront()
         }
         ensureTimer()
         syncTakeoverMonitor()
@@ -2756,7 +2823,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         }
         ensureOverlayFrame()
         overlayView.numberBadges = parsed
-        overlayPanel.orderFrontRegardless()
+        orderOverlayFront()
         overlayView.needsDisplay = true
     }
 
@@ -2771,7 +2838,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
             label: label,
             createdAt: ProcessInfo.processInfo.systemUptime
         )
-        overlayPanel.orderFrontRegardless()
+        orderOverlayFront()
         ensureTimer()
         overlayView.needsDisplay = true
     }
@@ -2815,7 +2882,7 @@ private final class HUDController: NSObject, NSApplicationDelegate {
         }
         ensureOverlayFrame()
         if !overlayView.annotations.isEmpty {
-            overlayPanel.orderFrontRegardless()
+            orderOverlayFront()
             ensureTimer()
         } else if !active && overlayView.numberBadges.isEmpty && overlayView.highlight == nil {
             overlayPanel.orderOut(nil)
@@ -2870,6 +2937,8 @@ private final class HUDController: NSObject, NSApplicationDelegate {
     private func hideAll() {
         active = false
         isDucked = false
+        isDraggingHUD = false
+        guidePanel.cancelDrag()
         doneHideAt = 0
         pendingRequest = nil
         micActive = false

@@ -2771,20 +2771,34 @@ class CompactPill(tk.Tk):
                 else:
                     elapsed_since_tts = 999.0
                 is_echo = False
-                if was_continuous:
+                norm_phrase = noca_mod._normalize_voice_phrase(text)
+                norm_tokens = norm_phrase.split()
+                _failsafe_single = ("stop", "cancel", "halt", "abort", "pause", "deny", "no")
+                _failsafe_phrases = (
+                    "exit voice", "end voice", "quit voice", "stop voice", "stop listening", "stop task", "pause task",
+                )
+                is_failsafe_control = bool(
+                    norm_phrase in _failsafe_phrases
+                    or any(w in ("stop", "cancel", "halt", "abort") for w in norm_tokens)
+                    or (norm_tokens and norm_tokens[0] in _failsafe_single and len(norm_tokens) <= 3)
+                )
+                if was_continuous and not is_failsafe_control:
                     tracker = getattr(self, "_noca_echo_tracker", None)
+                    tracker_active = False
                     if tracker is not None:
                         try:
                             is_echo = bool(tracker.is_echo(text, now_mono))
+                            tracker_active = bool(getattr(tracker, "_recent", None))
                         except Exception:
                             is_echo = False
-                    if not is_echo:
+                            tracker_active = False
+                    if not is_echo and not tracker_active:
                         is_echo = noca_mod.is_tts_echo(
                             text,
                             getattr(self, "_noca_last_spoken", ""),
                             elapsed_since_tts,
                         )
-                    if not is_echo:
+                    if not is_echo and not tracker_active:
                         for prev_txt, prev_start, prev_end in getattr(self, "_noca_recent_spoken", ()) or ():
                             if prev_end > 0.0:
                                 prev_elapsed = max(0.0, speech_ref_time - prev_end)
@@ -2806,8 +2820,23 @@ class CompactPill(tk.Tk):
                 if callable(log_noca):
                     log_noca("voice_commit", capture_kind=kind, text=text, continuous=was_continuous)
                 from . import aec as aec_mod
-                was_barge = bool(getattr(getattr(self, "session", None), "last_utterance_was_barge_in", False))
-                if not aec_mod.is_safe_barge_in_confirmation(text, was_barge_in=was_barge, capture_kind=kind):
+                session_obj = getattr(self, "session", None)
+                was_barge = bool(getattr(session_obj, "last_utterance_was_barge_in", False))
+                in_tts_tail = bool(
+                    still_tts
+                    or (speak_min_end > 0.0 and speech_ref_time < speak_min_end)
+                    or elapsed_since_tts <= 1.2
+                )
+                if in_tts_tail and not was_barge:
+                    was_barge = True
+                    if session_obj is not None and hasattr(session_obj, "last_utterance_was_barge_in"):
+                        session_obj.last_utterance_was_barge_in = True
+                if not aec_mod.is_safe_barge_in_confirmation(
+                    text,
+                    was_barge_in=was_barge,
+                    capture_kind=kind,
+                    in_tts_tail=in_tts_tail,
+                ):
                     if callable(log_noca):
                         log_noca("voice_barge_in_approval_blocked", capture_kind=kind, text=text)
                     self._say("Say approve again after the prompt finishes")
@@ -6031,26 +6060,49 @@ class CompactPill(tk.Tk):
                 self._noca_partial_text = norm_live
                 self._noca_partial_since = now if norm_live else None
                 self._noca_listen_since = now
-                if getattr(self, "_noca_capture", "") == "task" and sys.platform == "darwin" and live:
+                mgr_live = self._noca_manager()
+                snap_live = (
+                    mgr_live.snapshot()
+                    if (mgr_live is not None and callable(getattr(mgr_live, "snapshot", None)))
+                    else {}
+                )
+                if not isinstance(snap_live, dict):
+                    snap_live = {}
+                still_tts_now = speaking or (speak_min_end > 0.0 and now < speak_min_end)
+                if (
+                    getattr(self, "_noca_capture", "") == "task"
+                    and sys.platform == "darwin"
+                    and live
+                    and not still_tts_now
+                    and mgr_live is not None
+                    and bool(getattr(mgr_live, "auto_approve", False))
+                    and str(getattr(mgr_live, "execution_mode", "act") or "act") == "act"
+                    and not bool(snap_live.get("locked_window"))
+                ):
                     pre_app = turn_policy.match_prelaunch_app(live)
-                    if pre_app and pre_app != getattr(self, "_noca_prelaunched_app", ""):
-                        self._noca_prelaunched_app = pre_app
-                        log_noca = getattr(self, "_log_noca", None)
-                        if callable(log_noca):
-                            log_noca("voice_prelaunch", app=pre_app, partial=live)
-                        def _prelaunch(app_name: str = pre_app) -> None:
-                            try:
-                                import subprocess
-                                subprocess.run(["/usr/bin/open", "-a", app_name], capture_output=True, timeout=10, check=False)
-                            except Exception:
-                                pass
-                        threading.Thread(target=_prelaunch, daemon=True, name=f"noca-prelaunch-{pre_app}").start()
+                    if pre_app and not str(pre_app).startswith("-") and pre_app != getattr(self, "_noca_prelaunched_app", ""):
+                        from . import privacy_shield
+                        shield_blocked = privacy_shield.check_target(
+                            app=pre_app,
+                            enabled=bool(getattr(mgr_live, "privacy_shield", True)),
+                            extra_apps=getattr(mgr_live, "privacy_shield_apps", ()) or (),
+                        ).blocked
+                        if not shield_blocked:
+                            self._noca_prelaunched_app = pre_app
+                            log_noca = getattr(self, "_log_noca", None)
+                            if callable(log_noca):
+                                log_noca("voice_prelaunch", app=pre_app, partial=live)
+                            def _prelaunch(app_name: str = pre_app) -> None:
+                                try:
+                                    import subprocess
+                                    subprocess.run(["/usr/bin/open", "-a", app_name], capture_output=True, timeout=10, check=False)
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_prelaunch, daemon=True, name=f"noca-prelaunch-{pre_app}").start()
                 if getattr(self, "_noca_continuous_active", False) is True and callable(
                     getattr(self, "_sync_noca_overlay", None)
                 ):
-                    mgr_live = self._noca_manager()
                     if mgr_live is not None:
-                        snap_live = mgr_live.snapshot() if callable(getattr(mgr_live, "snapshot", None)) else {}
                         self._sync_noca_overlay(mgr_live, snap_live.get("task"))
             partial_since = getattr(self, "_noca_partial_since", None)
             if norm_live and noca_mod.parse_voice_decision(norm_live) == "stop" and quiet_ok:
@@ -6128,11 +6180,20 @@ class CompactPill(tk.Tk):
             req_id = str(req.get("id") or "")
             if not req_id:
                 return
+            kind = "reply" if req.get("kind") == "question" else "approval"
+            if kind == "approval":
+                tts_playing_or_tail = (
+                    speaking
+                    or (speak_min_end > 0.0 and now < speak_min_end)
+                    or in_speak_tail
+                    or bool(getattr(self, "_noca_was_speaking", False))
+                )
+                if tts_playing_or_tail:
+                    return
             key = f"{task_id}:req:{req_id}"
             if getattr(self, "_noca_continuous_handled", "") == key:
                 return
             self._noca_continuous_handled = key
-            kind = "reply" if req.get("kind") == "question" else "approval"
             self._start_noca_capture(kind=kind, request_id=req_id, continuous=True)
             return
         if status in ("succeeded", "failed", "paused") and task_id:

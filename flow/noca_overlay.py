@@ -186,8 +186,7 @@ def _format_action_label(action: dict, node_name: str = "") -> str:
             return f'{verb} "{_clip_label(node_name, 16)}"'
         return verb
     if act == "type_text":
-        txt = _clip_label(str(action.get("text") or ""), 18)
-        return f'Type "{txt}"' if txt else "Type text"
+        return "Type text"
     if act == "clipboard_write_and_paste":
         return "Paste text"
     if act == "key_press":
@@ -197,8 +196,7 @@ def _format_action_label(action: dict, node_name: str = "") -> str:
         keys = action.get("keys") or []
         return _format_hotkey(keys) if isinstance(keys, list) and keys else "Hotkey"
     if act == "set_text":
-        txt = _clip_label(str(action.get("text") or ""), 18)
-        return f'Set "{txt}"' if txt else "Set text"
+        return "Set text"
     if act == "scroll":
         return f"Scroll {action.get('direction') or ''}".strip()
     if act == "drag":
@@ -856,6 +854,14 @@ class NocaOverlayController:
         binary = self._binary_override if self._binary_override is not None else ensure_binary()
         if binary is None or not binary.is_file():
             return False
+        env = os.environ.copy()
+        try:
+            from . import noca_native
+            marker = getattr(noca_native, "SESSION_EVENT_MARKER", noca_native.FLOW_EVENT_MARKER)
+            if marker is not None:
+                env["FLOW_NOCA_EVENT_MARKER"] = str(marker)
+        except Exception:
+            pass
         try:
             proc = subprocess.Popen(
                 [str(binary)],
@@ -865,6 +871,7 @@ class NocaOverlayController:
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
+                env=env,
             )
         except OSError:
             return False

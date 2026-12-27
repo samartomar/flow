@@ -8,6 +8,7 @@ Grayscale, RGB, Grayscale+Alpha, and RGBA with filter types 0-4).
 from __future__ import annotations
 
 from collections import OrderedDict, deque
+import math
 from pathlib import Path
 import re
 import struct
@@ -26,6 +27,9 @@ except Exception:  # pragma: no cover - optional dependency
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8\xff"
+_MAX_PNG_PIXELS = 64_000_000
+_MAX_PNG_DECOMPRESSED_BYTES = 256_000_000
+_URL_PARTS_RE = re.compile(r"^([a-z][a-z0-9+.-]*://)(?:[^/@?#]+@)?([^/?#]+)([^?#]*)", re.I)
 _GENERIC_LABELS = frozenset({"", "button", "link", "item", "target", "this", "that", "it", "click"})
 _DEICTIC_CMD_RE = re.compile(
     r"^\s*(?:please\s+|can you\s+|could you\s+)?"
@@ -82,6 +86,8 @@ def _decode_png_stdlib(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
                 return None
             if bit_depth != 8 or color_type not in (0, 2, 4, 6):
                 return None
+            if width * height > _MAX_PNG_PIXELS:
+                return None
             saw_ihdr = True
         elif ctype == b"IDAT":
             idat_chunks.append(raw_png[data_start:data_end])
@@ -91,11 +97,16 @@ def _decode_png_stdlib(raw_png: bytes) -> tuple[np.ndarray, int, int] | None:
         pos = crc_end
     if not saw_ihdr or not saw_iend or not idat_chunks:
         return None
+    if width * height > _MAX_PNG_PIXELS:
+        return None
     channels = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
     stride = width * channels
     expected = height * (1 + stride)
+    if expected <= 0 or expected > _MAX_PNG_DECOMPRESSED_BYTES:
+        return None
     try:
-        raw = zlib.decompress(b"".join(idat_chunks))
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(b"".join(idat_chunks), expected)
     except zlib.error:
         return None
     if len(raw) < expected:
@@ -190,6 +201,9 @@ def decode_image_rgb(raw_bytes: bytes) -> tuple[np.ndarray, int, int] | None:
             import io
 
             with _PILImage.open(io.BytesIO(data)) as img:
+                pw, ph = img.size
+                if pw <= 0 or ph <= 0 or (pw * ph) > _MAX_PNG_PIXELS:
+                    return None
                 rgb_img = img.convert("RGB")
                 arr = np.asarray(rgb_img, dtype=np.uint8)
                 h, w = arr.shape[:2]
@@ -624,6 +638,16 @@ def action_fingerprint(actions: list[dict]) -> str:
     return _json.dumps(norm, sort_keys=True, separators=(",", ":"))
 
 
+def _strip_url_sensitive(raw_url: str) -> str:
+    """Strip userinfo, query string, and fragment from a URL without importing urllib."""
+    raw = str(raw_url or "").strip()
+    m = _URL_PARTS_RE.match(raw)
+    if not m:
+        return raw.split("?", 1)[0].split("#", 1)[0].lower().rstrip("/")
+    scheme, host, path = m.group(1).lower(), m.group(2).lower(), m.group(3)
+    return f"{scheme}{host}{path}".rstrip("/")
+
+
 class ActionLoopGuard:
     """Verdict-independent loop, oscillation, reopen-cooldown, and still-pointer guard."""
 
@@ -671,7 +695,7 @@ class ActionLoopGuard:
             name = str(act.get("action") or "").strip().lower()
             reopen_key = ""
             if name == "open_url" and act.get("url"):
-                reopen_key = f"url:{str(act['url']).strip().lower().rstrip('/')}"
+                reopen_key = f"url:{_strip_url_sensitive(str(act['url']))}"
             elif name == "open_app" and act.get("app"):
                 reopen_key = f"app:{' '.join(str(act['app']).lower().split())}"
             if reopen_key:
@@ -722,7 +746,7 @@ class ActionLoopGuard:
                 continue
             name = str(act.get("action") or "").strip().lower()
             if name == "open_url" and act.get("url"):
-                reopen_key = f"url:{str(act['url']).strip().lower().rstrip('/')}"
+                reopen_key = f"url:{_strip_url_sensitive(str(act['url']))}"
                 prev = self._reopen_times.get(reopen_key)
                 if prev is None or (now - prev[0]) > self._reopen_cooldown_sec:
                     self._reopen_times[reopen_key] = (now, 1)
@@ -758,8 +782,13 @@ def _rects_intersect(
     a: tuple[float, float, float, float],
     b: tuple[float, float, float, float],
 ) -> bool:
+    """Return True when two `(x, y, w, h)` rectangles overlap with positive area."""
     ax, ay, aw, ah = a
     bx, by, bw, bh = b
+    if not all(math.isfinite(v) for v in (ax, ay, aw, ah, bx, by, bw, bh)):
+        return False
+    if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
+        return False
     return ax < (bx + bw) and (ax + aw) > bx and ay < (by + bh) and (ay + ah) > by
 
 
@@ -778,7 +807,12 @@ def verify_frame_gate(
         return {"verdict": "confirmed", "reason": "ax_changed", "changed_area_ratio": 0.0}
     if not isinstance(frame_gate, dict) or frame_gate.get("has_baseline") is False:
         return {"verdict": "uncertain", "reason": "missing_frame_gate", "changed_area_ratio": 0.0}
-    ratio = float(frame_gate.get("changed_area_ratio") or 0.0)
+    try:
+        ratio = float(frame_gate.get("changed_area_ratio") or 0.0)
+    except (TypeError, ValueError):
+        ratio = 0.0
+    if not math.isfinite(ratio) or ratio < 0.0:
+        ratio = 0.0
     if bool(frame_gate.get("caret_only")):
         return {"verdict": "unchanged", "reason": "caret_flicker_only", "changed_area_ratio": round(ratio, 6)}
     rects_raw = frame_gate.get("changed_rects") or []
@@ -787,7 +821,9 @@ def verify_frame_gate(
         for r in rects_raw:
             if isinstance(r, (list, tuple)) and len(r) == 4:
                 try:
-                    rects.append((float(r[0]), float(r[1]), float(r[2]), float(r[3])))
+                    rx, ry, rw, rh = float(r[0]), float(r[1]), float(r[2]), float(r[3])
+                    if all(math.isfinite(v) for v in (rx, ry, rw, rh)) and rw > 0.0 and rh > 0.0:
+                        rects.append((rx, ry, rw, rh))
                 except (TypeError, ValueError):
                     pass
     if roi_norm is not None and rects:

@@ -127,6 +127,7 @@ class ScreenWatcherManager:
         probe_fn: Callable[[str, str], tuple[str, str] | None] | None = None,
         on_trigger: Callable[[dict, str], None] | None = None,
         privacy_check_fn: Callable[[str, str], bool] | None = None,
+        window_meta_fn: Callable[[str, str], tuple[str, str] | None] | None = None,
         poll_interval: float = 5.0,
         max_watchers: int = 5,
         max_age_sec: float = 1800.0,
@@ -134,6 +135,7 @@ class ScreenWatcherManager:
         self._probe_fn = probe_fn
         self._on_trigger = on_trigger
         self._privacy_check_fn = privacy_check_fn
+        self._window_meta_fn = window_meta_fn
         self._poll_interval = max(0.2, float(poll_interval))
         self._max_watchers = max(1, int(max_watchers))
         self._max_age_sec = max(10.0, float(max_age_sec))
@@ -162,12 +164,22 @@ class ScreenWatcherManager:
     ) -> dict:
         if self._is_blocked(app_name, baseline_title):
             raise ValueError(f"Privacy Shield blocked watching {app_name or 'this window'}.")
+        if callable(self._window_meta_fn):
+            try:
+                meta = self._window_meta_fn(str(root_id or ""), str(app_name or ""))
+            except Exception:
+                meta = None
+            if meta is not None:
+                cur_app, cur_title = meta
+                if self._is_blocked(cur_app or app_name, cur_title):
+                    raise ValueError(f"Privacy Shield blocked watching {cur_app or app_name or 'this window'}.")
         combined = f"{baseline_title}\n{baseline_text}"
         entry = {
             "id": uuid.uuid4().hex[:8],
             "label": str(label or condition or app_name or "Window").strip()[:120],
             "root_id": str(root_id or ""),
             "app_name": str(app_name or ""),
+            "baseline_title": str(baseline_title or ""),
             "condition": str(condition or "change").strip()[:120],
             "baseline_hash": _hash_state(baseline_title, baseline_text),
             "baseline_progress": sorted(_present_words(_PROGRESS_WORDS, combined)),
@@ -259,6 +271,17 @@ class ScreenWatcherManager:
                 with self._lock:
                     self._watchers.pop(entry["id"], None)
                 continue
+            if self._is_blocked(entry["app_name"], entry.get("baseline_title", "")):
+                continue
+            if callable(self._window_meta_fn):
+                try:
+                    meta = self._window_meta_fn(entry["root_id"], entry["app_name"])
+                except Exception:
+                    continue
+                if meta is not None:
+                    cur_app, cur_title = meta
+                    if self._is_blocked(cur_app or entry["app_name"], cur_title):
+                        continue
             try:
                 sample = self._probe_fn(entry["root_id"], entry["app_name"])
             except Exception:

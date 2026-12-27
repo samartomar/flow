@@ -178,7 +178,7 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
 
             def fake_comp(method, route, payload=None, timeout=10.0):
                 if route.startswith("/accessibility/windows"):
-                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "provider": "macos_ax", "focused": True, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}]}}
+                    return {"ok": True, "data": {"roots": [{"root_id": "w1", "app_name": "TextEdit", "title": "Notes", "provider": "macos_ax", "focused": True, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}]}}
                 if route.startswith("/screenshot"):
                     return _shot("s-seq")
                 posted_batches.append(payload)

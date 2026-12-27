@@ -10,10 +10,13 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
 from typing import Any
+
+from . import privacy_shield
 
 DEFAULT_LEDGER_PATH = Path.home() / ".flow" / "noca" / "ledger.jsonl"
 DEFAULT_MAX_BYTES = 2_000_000
@@ -27,7 +30,21 @@ _OMITTED_KEYS: frozenset[str] = frozenset({
     "password",
     "token",
     "api_key",
+    "query",
+    "message",
+    "typed",
+    "clipboard",
+    "url",
 })
+
+_URL_IN_TEXT_RE = re.compile(
+    r"(https?://)(?:[^/@\s?#]+@)?([^\s/?#]+(?:/[^\s?#]*)?)(?:\?[^\s#]*)?(?:#[^\s]*)?",
+    re.I,
+)
+_OLLAMA_PORT_RE = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^/@?#]+@)?(?:\[[^\]]+\]|[^:/?#]+):11434(?=$|[/?#])",
+    re.I,
+)
 
 _STAGE_KEYS: tuple[str, ...] = (
     "capture_ms",
@@ -45,8 +62,16 @@ _MODEL_KEYS: tuple[str, ...] = ("llm_ms", "ground_ms")
 _NON_MODEL_KEYS: tuple[str, ...] = ("capture_ms", "ax_ms", "input_ms", "settle_ms")
 
 
+def _scrub_string(val: str) -> str:
+    if not val:
+        return val
+    cleaned = _URL_IN_TEXT_RE.sub(r"\1\2", val)
+    cleaned, _ = privacy_shield.redact_secrets(cleaned)
+    return cleaned
+
+
 def _redact(value: Any) -> Any:
-    """Recursively replace sensitive / typed-text field values with `"[text omitted]"`."""
+    """Recursively replace sensitive / typed-text field values and scrub remaining strings."""
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
@@ -59,7 +84,30 @@ def _redact(value: Any) -> Any:
         return [_redact(item) for item in value]
     if isinstance(value, tuple):
         return [_redact(item) for item in value]
+    if isinstance(value, str):
+        return _scrub_string(value)
     return value
+
+
+_MACOS_SYS_LINKS = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _check_no_symlink_ancestors(target: Path) -> None:
+    cur = target
+    while True:
+        if cur.is_symlink():
+            if sys.platform == "darwin" and str(cur) in _MACOS_SYS_LINKS:
+                try:
+                    if os.lstat(cur).st_uid == 0:
+                        cur = cur.parent
+                        continue
+                except OSError:
+                    pass
+            raise OSError(f"Refusing symlink path component: {cur}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
 
 
 def _to_float(value: Any) -> float | None:
@@ -111,15 +159,39 @@ class LatencyLedger:
         line = json.dumps(clean, ensure_ascii=False) + "\n"
         with self._lock:
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                _check_no_symlink_ancestors(self.path)
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(self.path.parent, 0o700)
+                _check_no_symlink_ancestors(self.path)
+                backup = self._backup_path()
+                if backup.is_symlink():
+                    raise OSError(f"Refusing symlink backup ledger: {backup}")
                 if self.path.exists():
                     try:
                         if self.path.stat().st_size >= self.max_bytes:
-                            os.replace(self.path, self._backup_path())
+                            os.replace(self.path, backup)
+                            try:
+                                os.chmod(backup, 0o600)
+                            except OSError:
+                                pass
                     except OSError:
                         pass
-                with self.path.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(str(self.path), flags, 0o600)
+                try:
+                    if hasattr(os, "fchmod"):
+                        try:
+                            os.fchmod(fd, 0o600)
+                        except OSError:
+                            pass
+                    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                        fh.write(line)
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
             except OSError:
                 pass
 
@@ -216,20 +288,30 @@ def _check_binary(name: str, label: str, bundled_fn, default_path: Path) -> dict
     return _check(name, "FIX", f"{label} not found (expected bundled or {default_path}).")
 
 
-def _find_ollama_target(mgr, snap: dict, models: list) -> tuple[str, str] | None:
-    from . import noca
+def _is_ollama_endpoint(base_url: str, source: str = "") -> bool:
+    """Pure-stdlib Ollama endpoint check (by source tag or port 11434)."""
+    if str(source or "").strip().lower() == "ollama":
+        return True
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    if raw.isdigit():
+        return raw == "11434"
+    return bool(_OLLAMA_PORT_RE.match(raw))
 
+
+def _find_ollama_target(mgr, snap: dict, models: list) -> tuple[str, str] | None:
     active_model = getattr(mgr, "_model", None) or snap.get("model")
     if isinstance(active_model, dict):
         base_url = str(active_model.get("base_url") or "")
         source = str(active_model.get("source") or "")
         model_id = str(active_model.get("id") or "")
-        if model_id and noca._is_ollama_endpoint(base_url, source):
+        if model_id and _is_ollama_endpoint(base_url, source):
             return base_url, model_id
 
     endpoint = str(getattr(mgr, "endpoint", "") or snap.get("endpoint") or "")
     selected = str(getattr(mgr, "selected_model", "") or snap.get("selected_model") or "")
-    if endpoint and selected and noca._is_ollama_endpoint(endpoint):
+    if endpoint and selected and _is_ollama_endpoint(endpoint):
         return endpoint, selected
 
     for entry in models:
@@ -238,14 +320,29 @@ def _find_ollama_target(mgr, snap: dict, models: list) -> tuple[str, str] | None
         base_url = str(entry.get("base_url") or "")
         source = str(entry.get("source") or "")
         model_id = str(entry.get("id") or "")
-        if model_id and noca._is_ollama_endpoint(base_url, source):
+        if model_id and _is_ollama_endpoint(base_url, source):
             return base_url, model_id
     return None
 
 
-def run_doctor(mgr) -> dict:
+def run_doctor(mgr, *, check_ollama_local_fn=None) -> dict:
     """Run live preflight diagnostics for NOCA and return `{ok, checks}`."""
-    from . import noca, noca_native, noca_overlay
+    from . import noca_native, noca_overlay
+
+    noca_mod = sys.modules.get("flow.noca")
+    noca_version = str(
+        getattr(mgr, "NOCA_VERSION", None)
+        or getattr(noca_mod, "NOCA_VERSION", None)
+        or "v0.0.2"
+    )
+    local_check_fn = (
+        check_ollama_local_fn
+        if callable(check_ollama_local_fn)
+        else (
+            getattr(mgr, "check_ollama_model_local", None)
+            or getattr(noca_mod, "check_ollama_model_local", None)
+        )
+    )
 
     checks: list[dict[str, str]] = []
     snap: dict = {}
@@ -265,9 +362,9 @@ def run_doctor(mgr) -> dict:
 
     # 3. Optional NVIDIA NOCA v0.0.2 runtime
     if bool(getattr(mgr, "installed", snap.get("installed", False))):
-        checks.append(_check("noca_runtime", "OK", f"NVIDIA NOCA {noca.NOCA_VERSION} runtime installed."))
+        checks.append(_check("noca_runtime", "OK", f"NVIDIA NOCA {noca_version} runtime installed."))
     else:
-        checks.append(_check("noca_runtime", "NOTE", f"Optional NVIDIA NOCA {noca.NOCA_VERSION} runtime not installed."))
+        checks.append(_check("noca_runtime", "NOTE", f"Optional NVIDIA NOCA {noca_version} runtime not installed."))
 
     # 4. Models
     models = getattr(mgr, "_models", None)
@@ -283,10 +380,13 @@ def run_doctor(mgr) -> dict:
     ollama_target = _find_ollama_target(mgr, snap, models)
     if ollama_target is not None:
         base_url, model_id = ollama_target
-        try:
-            is_local, reason = noca.check_ollama_model_local(base_url, model_id)
-        except Exception as exc:
-            is_local, reason = False, f"Check failed: {exc}"
+        if callable(local_check_fn):
+            try:
+                is_local, reason = local_check_fn(base_url, model_id)
+            except Exception as exc:
+                is_local, reason = False, f"Check failed: {exc}"
+        else:
+            is_local, reason = False, "locality check unavailable"
         if is_local:
             checks.append(_check("ollama_locality", "OK", f"Ollama model '{model_id}' is local."))
         else:

@@ -550,23 +550,32 @@ class NocaZoomRefineAndWarmStartTest(unittest.TestCase):
                 return next(replies)
 
             shot_dict = _shot_from_rgb(img, bounds={"x": 0, "y": 0, "width": 500, "height": 200})
-            with (
-                mock.patch.object(mgr, "_computer_request", side_effect=lambda m, r, payload=None, timeout=10.0: (
-                    shot_dict if (m == "GET" and r.startswith("/screenshot")) else {"ok": True}
-                )),
-                mock.patch.object(mgr, "_llm_chat_once", side_effect=fake_llm),
-                mock.patch.object(noca_direct, "compress_screenshot_b64", side_effect=lambda b, m: (b, m)),
-                mock.patch.object(noca_direct.DirectVisionRunner, "_default_sleep", return_value=None),
-            ):
-                mgr._run_direct_vision_task("t1", "toggle switch", primary, auto_approve=True)
-                self.assertEqual(ground_calls["n"], 1)
-                # Same frame + cleaned label hits GroundingCache (no second grounding call).
-                mgr._run_direct_vision_task("t2", "toggle switch", primary, auto_approve=True)
-                self.assertEqual(ground_calls["n"], 1)
-                # Different label triggers grounding returning not_found -> still completes cleanly.
-                res3 = mgr._run_direct_vision_task("t3", "toggle missing", primary, auto_approve=True)
-                self.assertEqual(ground_calls["n"], 2)
-                self.assertEqual(res3["status"], "succeeded")
+
+            def fake_comp(m, r, payload=None, timeout=10.0):
+                if r.startswith("/accessibility/windows"):
+                    return {"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}
+                if m == "GET" and r.startswith("/screenshot"):
+                    return shot_dict
+                return {"ok": True}
+
+            try:
+                with (
+                    mock.patch.object(mgr, "_computer_request", side_effect=fake_comp),
+                    mock.patch.object(mgr, "_llm_chat_once", side_effect=fake_llm),
+                    mock.patch.object(noca_direct, "compress_screenshot_b64", side_effect=lambda b, m: (b, m)),
+                    mock.patch.object(noca_direct.DirectVisionRunner, "_default_sleep", return_value=None),
+                ):
+                    mgr._run_direct_vision_task("t1", "toggle switch", primary, auto_approve=True)
+                    self.assertEqual(ground_calls["n"], 1)
+                    # Same frame + cleaned label hits GroundingCache (no second grounding call).
+                    mgr._run_direct_vision_task("t2", "toggle switch", primary, auto_approve=True)
+                    self.assertEqual(ground_calls["n"], 1)
+                    # Different label triggers grounding returning not_found -> still completes cleanly.
+                    res3 = mgr._run_direct_vision_task("t3", "toggle missing", primary, auto_approve=True)
+                    self.assertEqual(ground_calls["n"], 2)
+                    self.assertEqual(res3["status"], "succeeded")
+            finally:
+                mgr.close()
 
     def test_start_task_warm_cache_and_lazy_start_services(self):
         with tempfile.TemporaryDirectory() as tmp:

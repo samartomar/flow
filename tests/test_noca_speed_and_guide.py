@@ -6,6 +6,7 @@ import base64
 import json
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -85,19 +86,23 @@ class MultiStepFastAxTest(unittest.TestCase):
                 "actions": [{"action": "press", "target": {"ref": "1"}}],
             })
 
-        mgr = noca.NocaManager(native_ctrl=_FakeNative())
-        with (
-            mock.patch.object(sys, "platform", "darwin"),
-            mock.patch.object(mgr, "_llm_chat_once", side_effect=_fake_llm),
-            mock.patch.object(mgr._ledger, "record", side_effect=ledger_rows.append),
-        ):
-            res = mgr._try_fast_ax_task(
-                "t-ax",
-                "Turn on Dark Mode",
-                {"id": "m1", "base_url": "http://127.0.0.1:18870/v1"},
-                {"computer_ready": False},
-                use_native=True,
-            )
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(native_ctrl=_FakeNative(), root=Path(tmp))
+            try:
+                with (
+                    mock.patch.object(sys, "platform", "darwin"),
+                    mock.patch.object(mgr, "_llm_chat_once", side_effect=_fake_llm),
+                    mock.patch.object(mgr._ledger, "record", side_effect=ledger_rows.append),
+                ):
+                    res = mgr._try_fast_ax_task(
+                        "t-ax",
+                        "Turn on Dark Mode",
+                        {"id": "m1", "base_url": "http://127.0.0.1:18870/v1"},
+                        {"computer_ready": False},
+                        use_native=True,
+                    )
+            finally:
+                mgr.close()
         self.assertEqual(res, "Switched to Dark Mode.")
         self.assertEqual(len(llm_calls), 2)
         self.assertTrue(all(c["disable_thinking"] for c in llm_calls))
@@ -130,17 +135,20 @@ class MultiStepFastAxTest(unittest.TestCase):
             def close(self) -> None:
                 pass
 
-        with mock.patch.object(sys, "platform", "darwin"):
-            mgr = noca.NocaManager(native_ctrl=_FakeNative())
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
-                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
-                mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (order.append("fast_ax"), None)[1]),
-                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (order.append("direct"), done.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[2]),
-            ):
-                mgr.start_task("find the blue square on screen", auto_approve=True)
-                self.assertTrue(done.wait(timeout=2.0))
+        with mock.patch.object(sys, "platform", "darwin"), tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(native_ctrl=_FakeNative(), root=Path(tmp))
+            try:
+                with (
+                    mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                    mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
+                    mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                    mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (order.append("fast_ax"), None)[1]),
+                    mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (order.append("direct"), done.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[2]),
+                ):
+                    mgr.start_task("find the blue square on screen", auto_approve=True)
+                    self.assertTrue(done.wait(timeout=2.0))
+            finally:
+                mgr.close()
         self.assertEqual(order, ["fast_ax", "direct"])
 
     def test_guide_mode_skips_fast_ax(self) -> None:
@@ -163,18 +171,21 @@ class MultiStepFastAxTest(unittest.TestCase):
             def close(self) -> None:
                 pass
 
-        with mock.patch.object(sys, "platform", "darwin"):
-            mgr = noca.NocaManager(native_ctrl=_FakeNative())
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
-                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
-                mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (fast_ax_called.set(), None)[1]),
-                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (direct_called.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
-            ):
-                mgr.start_task("walk me through turning on dark mode", auto_approve=True)
-                self.assertTrue(direct_called.wait(timeout=2.0))
-                self.assertFalse(fast_ax_called.is_set())
+        with mock.patch.object(sys, "platform", "darwin"), tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(native_ctrl=_FakeNative(), root=Path(tmp))
+            try:
+                with (
+                    mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                    mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": False, "terminal_ready": False, "browser_ready": False}),
+                    mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                    mock.patch.object(mgr, "_try_fast_ax_task", side_effect=lambda *a, **kw: (fast_ax_called.set(), None)[1]),
+                    mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (direct_called.set(), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+                ):
+                    mgr.start_task("walk me through turning on dark mode", auto_approve=True)
+                    self.assertTrue(direct_called.wait(timeout=2.0))
+                    self.assertFalse(fast_ax_called.is_set())
+            finally:
+                mgr.close()
 
 
 class DirectVisionSpeedAndGuideTest(unittest.TestCase):
@@ -338,14 +349,18 @@ class DirectVisionSpeedAndGuideTest(unittest.TestCase):
                 raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
             return _Resp({"choices": [{"message": {"content": '{"done": true}'}}]})
 
-        mgr = noca.NocaManager()
-        model = {
-            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
-            "base_url": "http://127.0.0.1:18870/v1",
-            "source": "splash",
-        }
-        with mock.patch("urllib.request.urlopen", side_effect=_fake_open):
-            out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}], disable_thinking=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(root=Path(tmp))
+            try:
+                model = {
+                    "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+                    "base_url": "http://127.0.0.1:18870/v1",
+                    "source": "splash",
+                }
+                with mock.patch("urllib.request.urlopen", side_effect=_fake_open):
+                    out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}], disable_thinking=True)
+            finally:
+                mgr.close()
         self.assertEqual(out, '{"done": true}')
         self.assertTrue(payloads[0]["cache_prompt"])
         self.assertEqual(payloads[0]["reasoning_effort"], "none")
@@ -407,20 +422,23 @@ class TccRoutingAndOneGoBatchTest(unittest.TestCase):
             def close(self) -> None:
                 pass
 
-        with mock.patch.object(sys, "platform", "darwin"):
-            mgr = noca.NocaManager(native_ctrl=_NoAxNative())
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
-                mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
-                mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
-                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
-            ):
-                mgr.start_task("find the blue square", auto_approve=True)
-                for _ in range(100):
-                    if seen_use_native:
-                        break
-                    time.sleep(0.02)
+        with mock.patch.object(sys, "platform", "darwin"), tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(native_ctrl=_NoAxNative(), root=Path(tmp))
+            try:
+                with (
+                    mock.patch.object(noca, "discover_models", return_value=[{"id": "m1", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                    mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                    mock.patch.object(noca.NocaManager, "privacy_shield", new_callable=mock.PropertyMock, return_value=False),
+                    mock.patch.object(mgr, "_try_fast_ax_task", return_value=None),
+                    mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+                ):
+                    mgr.start_task("find the blue square", auto_approve=True)
+                    for _ in range(100):
+                        if seen_use_native:
+                            break
+                        time.sleep(0.02)
+            finally:
+                mgr.close()
         self.assertEqual(seen_use_native, [False])
 
     def test_split_up_to_next_look_allows_open_app_plus_keyboard_in_one_go(self) -> None:

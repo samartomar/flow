@@ -10,10 +10,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -25,6 +28,22 @@ CTRL_BINARY = Path.home() / ".flow" / "bin" / "flow-noca-ctrl"
 BUNDLE_MACOS = Path.home() / "Applications" / "Flow.app" / "Contents" / "MacOS" / "flow-noca-ctrl"
 BUNDLE_RESOURCES = Path.home() / "Applications" / "Flow.app" / "Contents" / "Resources"
 FLOW_EVENT_MARKER = 0x464C4F57
+_COMPILE_LOCK = threading.Lock()
+
+
+def _init_session_event_marker() -> int:
+    raw = os.environ.get("FLOW_NOCA_EVENT_MARKER", "").strip()
+    if raw:
+        try:
+            val = int(raw, 0)
+            if 0 < val <= 0x7FFFFFFFFFFFFFFF:
+                return val
+        except ValueError:
+            pass
+    return secrets.randbits(63) or FLOW_EVENT_MARKER
+
+
+SESSION_EVENT_MARKER = _init_session_event_marker()
 
 
 def _sha256_file(path: Path) -> str:
@@ -63,34 +82,58 @@ def ensure_ctrl_binary(source: Path = CTRL_SOURCE, target: Path = CTRL_BINARY) -
     if not source.is_file():
         return None
     stamp = target.with_suffix(".sha256")
-    src_hash = _sha256_file(source)
-    if target.is_file() and stamp.is_file():
+    bin_stamp = target.with_suffix(".bin.sha256")
+    with _COMPILE_LOCK:
         try:
-            if stamp.read_text(encoding="utf-8").strip() == src_hash:
-                return target
+            src_hash = _sha256_file(source)
         except OSError:
-            pass
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(f".tmp.{os.getpid()}")
-    proc = subprocess.run(
-        [
-            "/usr/bin/xcrun", "swiftc", "-O", "-warnings-as-errors",
-            "-swift-version", "5", "-parse-as-library",
-            "-o", str(tmp), str(source),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        tmp.unlink(missing_ok=True)
-        return None
-    os.replace(tmp, target)
-    try:
-        stamp.write_text(src_hash + "\n", encoding="utf-8")
-    except OSError:
-        pass
-    return target
+            return None
+        if target.is_file() and stamp.is_file() and bin_stamp.is_file():
+            try:
+                if (
+                    stamp.read_text(encoding="utf-8").strip() == src_hash
+                    and bin_stamp.read_text(encoding="utf-8").strip() == _sha256_file(target)
+                ):
+                    return target
+            except OSError:
+                pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=target.parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tf:
+                tmp = Path(tf.name)
+            proc = subprocess.run(
+                [
+                    "/usr/bin/xcrun", "swiftc", "-O", "-warnings-as-errors",
+                    "-swift-version", "5", "-parse-as-library",
+                    "-o", str(tmp), str(source),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                tmp.unlink(missing_ok=True)
+                return None
+            bin_hash = _sha256_file(tmp)
+            os.replace(tmp, target)
+            tmp = None
+        except (OSError, subprocess.TimeoutExpired):
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+            return None
+        try:
+            stamp.write_text(src_hash + "\n", encoding="utf-8")
+            bin_stamp.write_text(bin_hash + "\n", encoding="utf-8")
+        except OSError:
+            return None
+        return target
 
 
 def paint_black_rects_rgb(rgb: Any, rects: Sequence[Sequence[float]]) -> tuple[Any, int]:
@@ -111,6 +154,8 @@ def paint_black_rects_rgb(rgb: Any, rects: Sequence[Sequence[float]]) -> tuple[A
         try:
             rx, ry, rw, rh = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
         except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(rw) and math.isfinite(rh)):
             continue
         if rw <= 0 or rh <= 0:
             continue
@@ -151,6 +196,7 @@ class NativeMacController:
         *,
         binary: Path | None = None,
         hud_pid_fn: Callable[[], int | None] | None = None,
+        exclude_pids_fn: Callable[[], Sequence[int] | None] | None = None,
         mask_password_fields: bool = False,
         mask_password_fn: Callable[[], bool] | None = None,
         command: Sequence[str] | None = None,
@@ -158,13 +204,14 @@ class NativeMacController:
         self._binary_override = binary
         self._command_override = list(command) if command is not None else None
         self._hud_pid_fn = hud_pid_fn
+        self._exclude_pids_fn = exclude_pids_fn
         self._mask_password_fields = bool(mask_password_fields)
         self._mask_password_fn = mask_password_fn
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._reader: threading.Thread | None = None
-        self._pending: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
+        self._pending: dict[str, tuple[subprocess.Popen, threading.Event, dict[str, Any]]] = {}
         self._next_id = 0
         self._closed = False
 
@@ -231,14 +278,48 @@ class NativeMacController:
 
     def _exclude_pids(self) -> list[int]:
         pids = [os.getpid()]
+        if os.environ.get("FLOW_HUD_ALLOW_CAPTURE") != "1":
+            if callable(self._hud_pid_fn):
+                try:
+                    hud_pid = self._hud_pid_fn()
+                    if isinstance(hud_pid, int) and not isinstance(hud_pid, bool) and hud_pid > 0 and hud_pid not in pids:
+                        pids.append(hud_pid)
+                except Exception:
+                    pass
+            if callable(self._exclude_pids_fn):
+                try:
+                    extra = self._exclude_pids_fn() or ()
+                    for pid in extra:
+                        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid not in pids:
+                            pids.append(pid)
+                except Exception:
+                    pass
+        return pids
+
+    def excludes_hud(self) -> bool:
+        """Return True when capture exclusion is enabled and a valid HUD/overlay PID is excluded."""
+        if os.environ.get("FLOW_HUD_ALLOW_CAPTURE") == "1":
+            return False
         if callable(self._hud_pid_fn):
             try:
                 hud_pid = self._hud_pid_fn()
-                if isinstance(hud_pid, int) and hud_pid > 0 and hud_pid not in pids:
-                    pids.append(hud_pid)
+                if isinstance(hud_pid, int) and not isinstance(hud_pid, bool) and hud_pid > 0:
+                    return True
             except Exception:
                 pass
-        return pids
+        if callable(self._exclude_pids_fn):
+            try:
+                extra = self._exclude_pids_fn() or ()
+                if any(isinstance(p, int) and not isinstance(p, bool) and p > 0 for p in extra):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _spawn_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env["FLOW_NOCA_EVENT_MARKER"] = str(SESSION_EVENT_MARKER)
+        return env
 
     def _ensure_started(self) -> bool:
         with self._lock:
@@ -255,6 +336,7 @@ class NativeMacController:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
+                    env=self._spawn_env(),
                     text=True,
                     encoding="utf-8",
                     bufsize=1,
@@ -283,16 +365,27 @@ class NativeMacController:
 
     def _fail_pending(self, proc: subprocess.Popen, error: str) -> None:
         with self._lock:
-            if self._proc is not proc:
-                return
-            self._proc = None
-            pending = list(self._pending.values())
-            self._pending.clear()
+            if self._proc is proc:
+                self._proc = None
+            pending: list[tuple[threading.Event, dict[str, Any]]] = []
+            to_remove: list[str] = []
+            for req_id, (p, ev, box) in self._pending.items():
+                if p is proc:
+                    pending.append((ev, box))
+                    to_remove.append(req_id)
+            for req_id in to_remove:
+                self._pending.pop(req_id, None)
         self._close_proc_streams(proc)
         try:
             if proc.poll() is None:
                 proc.terminate()
-            proc.wait(timeout=0.5)
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+            else:
+                proc.wait(timeout=0.1)
         except Exception:
             pass
         for ev, box in pending:
@@ -322,7 +415,7 @@ class NativeMacController:
                 with self._lock:
                     entry = self._pending.pop(key, None)
                 if entry is not None:
-                    ev, box = entry
+                    _p, ev, box = entry
                     box["response"] = msg
                     ev.set()
         except Exception:
@@ -345,7 +438,7 @@ class NativeMacController:
                 req_id = f"req-{self._next_id}"
                 ev = threading.Event()
                 box: dict[str, Any] = {}
-                self._pending[req_id] = (ev, box)
+                self._pending[req_id] = (proc, ev, box)
 
             payload = dict(cmd_payload)
             payload["id"] = req_id
@@ -363,8 +456,7 @@ class NativeMacController:
             if not write_ok:
                 with self._lock:
                     self._pending.pop(req_id, None)
-                    if self._proc is proc:
-                        self._proc = None
+                self._fail_pending(proc, "Failed to write to native controller")
                 last_err = {"ok": False, "code": "write_failed", "error": "Failed to write to native controller"}
                 continue
 
@@ -398,12 +490,18 @@ class NativeMacController:
         body = payload if isinstance(payload, dict) else {}
 
         if verb == "GET" and norm_path == "/screenshot":
+            try:
+                max_edge = int(params.get("max_edge") or body.get("max_edge") or 1280)
+                quality = float(body.get("quality") or 0.78)
+                window_id = int(body["window_id"]) if body.get("window_id") is not None else None
+            except (TypeError, ValueError):
+                return {"ok": False, "code": "invalid_params", "error": "Invalid numeric screenshot parameter"}
             cmd: dict[str, Any] = {
                 "cmd": "capture",
                 "exclude_pids": self._exclude_pids(),
-                "max_edge": int(params.get("max_edge") or body.get("max_edge") or 1280),
+                "max_edge": max_edge,
                 "format": str(params.get("format") or body.get("format") or "jpeg"),
-                "quality": float(body.get("quality") or 0.78),
+                "quality": quality,
                 "mask_password_fields": bool(body.get("mask_password_fields", self._should_mask_password_fields())),
             }
             if params.get("luma_only") in ("1", "true", "yes") or body.get("luma_only"):
@@ -412,8 +510,8 @@ class NativeMacController:
                 cmd["root_id"] = params["root_id"]
             elif body.get("root_id"):
                 cmd["root_id"] = str(body["root_id"])
-            if body.get("window_id") is not None:
-                cmd["window_id"] = int(body["window_id"])
+            if window_id is not None:
+                cmd["window_id"] = window_id
             if body.get("mask_rects"):
                 cmd["mask_rects"] = body["mask_rects"]
             resp = self._send_command(cmd, timeout=timeout)
@@ -560,14 +658,66 @@ class NativeMacController:
         )
         return bool(resp.get("ok"))
 
+    def _release_modifiers_oneshot(self, *, timeout: float) -> bool:
+        cmd = self._resolve_command()
+        if not cmd:
+            return False
+        proc: subprocess.Popen | None = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=self._spawn_env(),
+                text=True,
+                encoding="utf-8",
+            )
+            payload = (
+                json.dumps({"cmd": "release_modifiers", "id": "rel-1"}) + "\n"
+                + json.dumps({"cmd": "quit", "id": "quit-1"}) + "\n"
+            )
+            stdout, _ = proc.communicate(payload, timeout=max(0.5, float(timeout)))
+            for raw in (stdout or "").splitlines():
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if isinstance(msg, dict) and msg.get("id") == "rel-1":
+                    return bool(msg.get("ok"))
+            return proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            if proc is not None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+            return False
+        except Exception:
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+            return False
+        finally:
+            if proc is not None:
+                self._close_proc_streams(proc)
+
     def release_modifiers(self, *, timeout: float = 2.0) -> bool:
         """Unconditionally release stuck modifier keys and mouse buttons."""
         with self._lock:
-            running = self._proc is not None and self._proc.poll() is None
-        if not running:
-            return False
-        resp = self._send_command({"cmd": "release_modifiers"}, timeout=timeout)
-        return bool(resp.get("ok"))
+            running = (not self._closed) and self._proc is not None and self._proc.poll() is None
+        if running:
+            resp = self._send_command({"cmd": "release_modifiers"}, timeout=timeout)
+            if bool(resp.get("ok")):
+                return True
+        return self._release_modifiers_oneshot(timeout=timeout)
 
     def close(self) -> None:
         """Cleanly shut down the daemon, releasing modifiers before terminating."""
@@ -576,20 +726,27 @@ class NativeMacController:
             proc, self._proc = self._proc, None
             pending = list(self._pending.values())
             self._pending.clear()
-        for ev, box in pending:
+        for _p, ev, box in pending:
             box["response"] = {"ok": False, "code": "closed", "error": "Native controller closed"}
             ev.set()
         if proc is not None:
             if proc.poll() is None:
                 try:
-                    if proc.stdin is not None:
-                        proc.stdin.write('{"cmd":"quit"}\n')
-                        proc.stdin.flush()
+                    with self._write_lock:
+                        if proc.stdin is not None and proc.poll() is None:
+                            proc.stdin.write('{"cmd":"quit"}\n')
+                            proc.stdin.flush()
                     proc.wait(timeout=1.5)
                 except Exception:
                     try:
                         proc.terminate()
                         proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=0.5)
+                        except Exception:
+                            pass
                     except Exception:
                         pass
             self._close_proc_streams(proc)

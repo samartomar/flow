@@ -322,15 +322,27 @@ class TestQaFixes(unittest.TestCase):
         self.assertTrue(body2["executed"])
         self.assertTrue(be.act_called)
 
-    # Secondary #3: Swift frontmostAppPid prefers NSWorkspace and hotkey guards Cmd+V paste
+    # Secondary #3: Swift frontmostAppPid uses live AX focus before listOnScreenWindows (no stale NSWorkspace)
+    # and all keyboard/text actions gate on isFocusedFieldSecure()
     def test_swift_ctrl_frontmost_pid_and_paste_guard(self) -> None:
         swift_src = (ROOT / "native" / "flow_noca_ctrl.swift").read_text(encoding="utf-8")
         fn_start = swift_src.index("private func frontmostAppPid()")
-        fn_body = swift_src[fn_start : fn_start + 320]
+        fn_end = swift_src.index("// MARK: - Accessibility Helpers", fn_start)
+        fn_body = swift_src[fn_start:fn_end]
+        self.assertNotIn("NSWorkspace.shared.frontmostApplication", fn_body)
+        self.assertIn("kAXFocusedApplicationAttribute", fn_body)
+        self.assertIn("AXUIElementGetPid", fn_body)
         self.assertLess(
-            fn_body.index("NSWorkspace.shared.frontmostApplication"),
+            fn_body.index("AXUIElementGetPid"),
             fn_body.index("listOnScreenWindows()"),
         )
+        for case_hdr in ('case "type_text":', 'case "set_text":', 'case "select_text":', 'case "key_press":', 'case "hotkey":'):
+            case_start = swift_src.index(case_hdr)
+            case_end = swift_src.find("\n        case ", case_start + len(case_hdr))
+            if case_end == -1:
+                case_end = swift_src.index("\n        default:", case_start + len(case_hdr))
+            case_body = swift_src[case_start:case_end]
+            self.assertIn("isFocusedFieldSecure()", case_body, f"{case_hdr} missing isFocusedFieldSecure()")
         self.assertIn("Blocked pasting into secure field", swift_src)
         self.assertIn('flags.contains(.maskCommand) && p.lowercased() == "v"', swift_src)
 
@@ -412,19 +424,23 @@ class TestQaFixes(unittest.TestCase):
                 "choices": [{"message": {"content": '{"done": true, "actions": [], "reply": "ok"}'}}]
             })
 
-        mgr = noca.NocaManager()
-        model = {
-            "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
-            "base_url": "http://127.0.0.1:18870/v1",
-            "source": "splash",
-        }
-        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}])
-        self.assertIn('"done": true', out)
-        self.assertEqual(len(captured_payloads), 2)
-        self.assertGreaterEqual(captured_payloads[0]["max_tokens"], 2048)
-        self.assertEqual(captured_payloads[1]["reasoning_effort"], "none")
-        self.assertGreaterEqual(captured_payloads[1]["max_tokens"], 2048)
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = noca.NocaManager(root=Path(tmp))
+            try:
+                model = {
+                    "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:INT4-Q4_K",
+                    "base_url": "http://127.0.0.1:18870/v1",
+                    "source": "splash",
+                }
+                with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                    out = mgr._llm_chat_once(model, [{"role": "user", "content": "hi"}])
+                self.assertIn('"done": true', out)
+                self.assertEqual(len(captured_payloads), 2)
+                self.assertGreaterEqual(captured_payloads[0]["max_tokens"], 2048)
+                self.assertEqual(captured_payloads[1]["reasoning_effort"], "none")
+                self.assertGreaterEqual(captured_payloads[1]["max_tokens"], 2048)
+            finally:
+                mgr.close()
 
     # Live fix #3: prefer NativeMacController on macOS when _computer_request isn't monkeypatched
     def test_start_task_prefers_native_ctrl_unless_computer_request_patched(self) -> None:
@@ -439,7 +455,7 @@ class TestQaFixes(unittest.TestCase):
 
             def request(self, *_a, **_kw):
                 self.used = True
-                return {"ok": True, "data": {"roots": []}}
+                return {"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}
 
             def release_modifiers(self) -> bool:
                 return True
@@ -449,37 +465,45 @@ class TestQaFixes(unittest.TestCase):
 
         with mock.patch.object(sys, "platform", "darwin"):
             fake_native = _FakeNative()
-            mgr = noca.NocaManager(native_ctrl=fake_native)
-            seen_use_native: list[bool] = []
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
-                mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
-            ):
-                mgr.start_task("click the save button", auto_approve=False)
-                for _ in range(50):
-                    if seen_use_native:
-                        break
-                    import time as _t
-                    _t.sleep(0.02)
-            self.assertEqual(seen_use_native, [True])
+            with tempfile.TemporaryDirectory() as tmp:
+                mgr = noca.NocaManager(native_ctrl=fake_native, root=Path(tmp))
+                try:
+                    seen_use_native: list[bool] = []
+                    with (
+                        mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                        mock.patch.object(mgr, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                        mock.patch.object(mgr, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_use_native.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+                    ):
+                        mgr.start_task("click the save button", auto_approve=False)
+                        for _ in range(50):
+                            if seen_use_native:
+                                break
+                            import time as _t
+                            _t.sleep(0.02)
+                    self.assertEqual(seen_use_native, [True])
+                finally:
+                    mgr.close()
 
             # When _computer_request is monkeypatched on the instance (test stub), respect it.
-            seen_patched: list[bool] = []
-            mgr2 = noca.NocaManager(native_ctrl=fake_native)
-            mgr2._computer_request = lambda *_a, **_kw: {"ok": True, "data": {"roots": []}}  # type: ignore[method-assign]
-            with (
-                mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
-                mock.patch.object(mgr2, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
-                mock.patch.object(mgr2, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_patched.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
-            ):
-                mgr2.start_task("click the save button", auto_approve=False)
-                for _ in range(50):
-                    if seen_patched:
-                        break
-                    import time as _t
-                    _t.sleep(0.02)
-            self.assertEqual(seen_patched, [False])
+            with tempfile.TemporaryDirectory() as tmp:
+                seen_patched: list[bool] = []
+                mgr2 = noca.NocaManager(native_ctrl=fake_native, root=Path(tmp))
+                try:
+                    mgr2._computer_request = lambda *_a, **_kw: {"ok": True, "data": {"roots": [{"app_name": "Notes", "title": "Scratch", "focused": True}]}}  # type: ignore[method-assign]
+                    with (
+                        mock.patch.object(noca, "discover_models", return_value=[{"id": "gpt-test", "base_url": "http://127.0.0.1:18870/v1", "vision": True}]),
+                        mock.patch.object(mgr2, "_probe_services", return_value={"computer_ready": True, "terminal_ready": True, "browser_ready": True}),
+                        mock.patch.object(mgr2, "_run_direct_vision_task", side_effect=lambda *a, **kw: (seen_patched.append(bool(kw.get("use_native"))), {"status": "succeeded", "conclusion": "ok", "used_requests": 1})[1]),
+                    ):
+                        mgr2.start_task("click the save button", auto_approve=False)
+                        for _ in range(50):
+                            if seen_patched:
+                                break
+                            import time as _t
+                            _t.sleep(0.02)
+                    self.assertEqual(seen_patched, [False])
+                finally:
+                    mgr2.close()
 
 
 if __name__ == "__main__":
