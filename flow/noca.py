@@ -364,6 +364,10 @@ _FAST_APP_CLOSE_RE = re.compile(
     r"^(?:please\s+)?(?P<verb>close|quit|exit)\s+(?:the\s+)?(?P<app>[A-Za-z0-9][A-Za-z0-9 .+\-]{0,40}?)(?:\s+(?P<target>app|application|window))?[.!?]*$",
     re.I,
 )
+_FAST_APP_HIDE_RE = re.compile(
+    r"^(?:please\s+)?hide\s+(?:the\s+)?(?P<app>[A-Za-z0-9][A-Za-z0-9 .+\-]{0,40}?)(?:\s+(?:app|application|window))?[.!?]*$",
+    re.I,
+)
 _INSTANT_VOLUME: dict[str, str] = {
     "volume up": "up",
     "turn up volume": "up",
@@ -435,6 +439,23 @@ _INSTANT_HOTKEYS: dict[str, list[str]] = {
     "scroll to the top": ["command", "up"],
     "scroll to bottom": ["command", "down"],
     "scroll to the bottom": ["command", "down"],
+    "close window": ["command", "w"],
+    "close this window": ["command", "w"],
+    "minimize": ["command", "m"],
+    "minimize window": ["command", "m"],
+    "minimize this window": ["command", "m"],
+    "hide window": ["command", "h"],
+    "hide this window": ["command", "h"],
+    "hide app": ["command", "h"],
+    "save": ["command", "s"],
+    "save file": ["command", "s"],
+    "save document": ["command", "s"],
+    "new window": ["command", "n"],
+    "new note": ["command", "n"],
+    "new event": ["command", "n"],
+    "new email": ["command", "n"],
+    "new document": ["command", "n"],
+    "new folder": ["command", "shift", "n"],
 }
 _INSTANT_SCROLL: dict[str, tuple[str, int]] = {
     "scroll up": ("up", 5),
@@ -539,7 +560,8 @@ _FAST_AX_DISQUALIFIERS = (
     "download", "upload", "research", "compare", "search the web",
     "http://", "https://", " and open ", " then open ", "multiple ",
     "email", "send ", "delete ", "rm ", "file transfer",
-    "i don't see", "don't see it", "dont see it", "not visible",
+    "i don't see", "don't see it", "dont see it", "do not see", "cannot see", "can't see",
+    "not visible",
     "didn't open", "didnt open", "nothing happened", "not there",
     "middle of", "where is",
 )
@@ -586,6 +608,24 @@ def match_fast_app_close(
     return app, (target == "window")
 
 
+def match_fast_app_hide(
+    query: str,
+    *,
+    search_dirs: tuple[Path, ...] | None = None,
+) -> str | None:
+    """Return canonical macOS app name for clean `hide <App>` requests."""
+    text = " ".join(str(query or "").strip().split())
+    if not text:
+        return None
+    m = _FAST_APP_HIDE_RE.match(text)
+    if not m:
+        return None
+    raw_app = m.group("app").strip()
+    if raw_app.lower() in ("window", "this window", "app", "this app", "it", "this", "that"):
+        return None
+    return resolve_macos_app(raw_app, search_dirs=search_dirs)
+
+
 def match_instant_command(query: str) -> dict | None:
     """Match DeskDive-style zero-LLM instant desktop/browser commands."""
     raw = " ".join(str(query or "").strip().split())
@@ -606,6 +646,9 @@ def match_instant_command(query: str) -> dict | None:
     if close_hit is not None:
         close_app, window_only = close_hit
         return {"kind": "close_app", "app": close_app, "window_only": window_only}
+    hide_app = match_fast_app_hide(raw)
+    if hide_app:
+        return {"kind": "hide_app", "app": hide_app}
     url_m = _INSTANT_URL_RE.match(raw)
     if url_m:
         target = url_m.group("target").strip()
@@ -1045,6 +1088,10 @@ _ECHO_IMPERATIVE_VERBS = frozenset({
     "move", "switch", "search", "find", "go", "run", "start", "create",
     "new", "make", "book", "save", "copy", "paste", "undo", "redo",
 })
+_REPEATABLE_SHORT_CONFIRMATIONS = frozenset({
+    "scrolled down", "scrolled up", "volume up", "volume down",
+    "muted", "unmuted", "zoomed in", "zoomed out",
+})
 _ECHO_EXPANDED_FILLER = frozenset({
     "crore", "crores", "lakh", "lakhs", "lac", "lacs",
     "thousand", "million", "billion", "hundred", "equals", "equal", "times", "into",
@@ -1123,7 +1170,11 @@ class _SpokenRecord:
         self.stems = stems
         self.heard_to: int | None = None
         big_nums = len(re.findall(r"\d[\d,]{3,}", text))
-        self.max_age = min(window_sec, max(4.5, len(text.split()) * 0.65 + 1.4 * big_nums + 3.5))
+        norm_low = _normalize_voice_phrase(text)
+        if norm_low in _REPEATABLE_SHORT_CONFIRMATIONS:
+            self.max_age = min(window_sec, 1.6)
+        else:
+            self.max_age = min(window_sec, max(4.5, len(text.split()) * 0.65 + 1.4 * big_nums + 3.5))
 
 
 class TranscriptEchoTracker:
@@ -1204,6 +1255,8 @@ def is_tts_echo(heard: str, last_spoken: str, elapsed_since_tts: float) -> bool:
     norm_heard = _normalize_voice_phrase(heard)
     norm_spoken = _normalize_voice_phrase(last_spoken)
     if not norm_heard or not norm_spoken:
+        return False
+    if norm_spoken in _REPEATABLE_SHORT_CONFIRMATIONS and elapsed_since_tts > 1.6:
         return False
     heard_words = norm_heard.split()
     spoken_words = norm_spoken.split()
@@ -4820,6 +4873,21 @@ class NocaManager:
             if proc.returncode == 0:
                 return f"Closed {app} window." if window_only else f"Closed {app}."
             return None
+        if kind == "hide_app":
+            app = str(cmd.get("app") or "").strip()
+            if not app:
+                return None
+            if self._locked_window is not None:
+                locked_app = str(self._locked_window.get("app_name") or "")
+                if locked_app and locked_app.lower() != app.lower():
+                    return f"Locked to {locked_app}. Say 'unlock window' first."
+            escaped = app.replace("\\", "\\\\").replace('"', '\\"')
+            script = f'tell application "System Events" to set visible of process "{escaped}" to false'
+            self._set_task_step(task_id, f"Hiding {app}…")
+            proc = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=6, check=False)
+            if proc.returncode == 0:
+                return f"Hid {app}."
+            return None
         if kind == "open_url":
             if self._locked_window is not None:
                 return f"Locked to {self._locked_window.get('app_name') or 'this window'}. Say 'unlock window' first."
@@ -5194,7 +5262,12 @@ class NocaManager:
                 '- {"action":"key_press","target":{"focused":true},"key":"return"}\n'
                 '- {"action":"hotkey","target":{"focused":true},"keys":["command","n"]}\n'
                 '- {"action":"wait","ms":250}\n'
-                "Batch ALL sequential steps visible on the current AX tree in one array (prefer keyboard input like type_text \"123+456=\" over clicking individual digits). "
+                "Batch ALL sequential steps visible on the current AX tree in one array. "
+                "When the focused app accepts direct keyboard input (e.g. typing expressions, text, or shortcuts), "
+                "you do NOT need individual digit/letter buttons in Controls — press Clear/reset if present and then "
+                "type_text/key_press directly (for example: press Clear + type_text \"123+456=\" + key_press \"return\"). "
+                "On macOS, move the text cursor to the end/start of a document with hotkey [\"command\",\"down\"] / "
+                "[\"command\",\"up\"] (NOT key_press \"end\"/\"home\", which only scrolls on macOS). "
                 "Set \"done\": true if this batch completes the request, or \"done\": false ONLY if a new pane/dialog/tab must open before the next AX step. "
                 "If existing input must be cleared first and a clear/reset control exists, include it first. "
                 "If the target needs a screenshot, terminal/web, or controls are missing, return "
