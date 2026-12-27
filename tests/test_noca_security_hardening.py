@@ -685,17 +685,19 @@ class NocaMcpHardeningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 noca_mcp.BridgeConfig.write(good_path, token="short")
 
-            # Enforces 0o700 dir / 0o600 file
+            # Enforces 0o700 dir / 0o600 file on POSIX
             cfg = noca_mcp.BridgeConfig.write(good_path, port=8765, ceiling_mode="review")
             self.assertEqual(cfg["host"], "127.0.0.1")
-            self.assertEqual(stat.S_IMODE(good_path.parent.stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE(good_path.stat().st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(good_path.parent.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(good_path.stat().st_mode), 0o600)
             self.assertIsNotNone(noca_mcp.BridgeConfig.read(good_path))
 
-            # Rejects wrong file permissions (0o644)
-            os.chmod(good_path, 0o644)
-            with self.assertRaises(ValueError):
-                noca_mcp.BridgeConfig.read(good_path)
+            # Rejects wrong file permissions (0o644) on POSIX
+            if os.name == "posix":
+                os.chmod(good_path, 0o644)
+                with self.assertRaises(ValueError):
+                    noca_mcp.BridgeConfig.read(good_path)
 
 
 # 5. flow/noca_codex.py hardening tests
@@ -1037,7 +1039,8 @@ class NocaLedgerHardeningTests(unittest.TestCase):
                 "url": "https://example.com/?token=abc",
                 "verdict_reason": "reopen https://example.com/auth?code=secret123 sk-ant-1234567890abcdefghij",
             })
-            self.assertEqual(stat.S_IMODE(lpath.stat().st_mode), 0o600)
+            if os.name == "posix":
+                self.assertEqual(stat.S_IMODE(lpath.stat().st_mode), 0o600)
             row = json.loads(lpath.read_text(encoding="utf-8").strip())
             self.assertEqual(row["query"], "[text omitted]")
             self.assertEqual(row["message"], "[text omitted]")
@@ -1466,6 +1469,31 @@ class VoicePrivacyWatcherDomHardeningTests(unittest.TestCase):
         self.assertNotIn("\r", out)
         self.assertNotIn("\x00", out)
         self.assertNotIn("\u2028", out)
+
+    def test_compact_pill_stub_has_noca_speak_min_end_default(self) -> None:
+        from flow import ui_compact
+
+        pill = ui_compact.CompactPill.__new__(ui_compact.CompactPill)
+        pill.session = None
+        # Must not recurse into tk.Tk.__getattr__ when _noca_speak_min_end_at isn't set on instance
+        pill._pump_noca_continuous()
+        self.assertEqual(pill._noca_speak_min_end_at, 0.0)
+
+    def test_mcp_check_orphan_timeout_rearms_when_early(self) -> None:
+        stopped = threading.Event()
+        be = SimpleNamespace(
+            run_task=lambda goal, mode="review", wait=True: {"task_id": "t1", "status": "running"},
+            stop=lambda: stopped.set() or {"stopped": True},
+        )
+        srv = noca_mcp.FlowMcpServer(be, ceiling_mode="review", orphan_timeout_sec=0.05)
+        with srv._lock:
+            srv._owns_active_task = True
+            srv._cancel_ts = time.monotonic()
+        # Simulate early timer wakeup before orphan_timeout_sec elapses
+        self.assertFalse(srv.check_orphan_timeout())
+        self.assertFalse(stopped.is_set())
+        # Re-armed timer must still fire and reap the active task
+        self.assertTrue(stopped.wait(timeout=1.5))
 
 
 if __name__ == "__main__":

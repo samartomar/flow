@@ -520,6 +520,8 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             mgr.log_event("voice_commit", text="should not be written")
             self.assertFalse(mgr.debug_log_path.exists())
 
@@ -546,6 +548,8 @@ class NocaReplanAndVoiceTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             started = []
             mgr.start_task = lambda text, **kw: started.append((text, kw))
             pill = SimpleNamespace(
@@ -663,6 +667,8 @@ class NocaSpeedAndCursorTest(unittest.TestCase):
                 noca_endpoint="", noca_model="", save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             (root / "controllers").mkdir(parents=True)
             suffix = ".exe" if noca.sys.platform == "win32" else ""
             for name in ("computer_controller", "browser_controller", "terminal_controller"):

@@ -319,6 +319,8 @@ class OpenskyDemoBaselineTest(unittest.TestCase):
                 profile=SimpleNamespace(noca_enabled=True, noca_auto_approve=True, noca_approval_mode="auto", save=lambda: True),
                 root=Path(tmp),
             )
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             mgr._recent_turns.append(("Open Calculator", "Opened Calculator."))
             mgr._direct_history.add("Type 789", "click 7,8,9", "789")
             with (

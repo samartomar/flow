@@ -144,6 +144,8 @@ class NocaBYOKTest(unittest.TestCase):
                 save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root, vault=vault)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             with mock.patch.object(noca, "discover_models", return_value=[]):
                 snap = mgr.set_api_key(secret)
             self.assertEqual(vault.data["noca:openrouter.ai"], secret)
@@ -195,6 +197,8 @@ class NocaBYOKTest(unittest.TestCase):
                 save=lambda: True,
             )
             mgr = noca.NocaManager(profile=profile, root=root, vault=vault)
+            mgr._native_ctrl = None
+            self.addCleanup(mgr.close)
             remote_model = {
                 "id": "qwen/qwen-vl-plus:free",
                 "base_url": "https://openrouter.ai/api/v1",

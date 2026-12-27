@@ -66,7 +66,7 @@ def _check_no_symlink(target: Path) -> None:
 def _verify_private_stat(st: os.stat_result, label: str) -> None:
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
         raise ValueError(f"Refusing {label} not owned by current user.")
-    if stat.S_IMODE(st.st_mode) & 0o077:
+    if os.name == "posix" and (stat.S_IMODE(st.st_mode) & 0o077):
         raise ValueError(f"Refusing {label} with group/world-accessible permissions.")
 
 
@@ -644,14 +644,23 @@ class FlowMcpServer:
     def check_orphan_timeout(self, now: float | None = None) -> bool:
         """Reap owned active execution if cancelled and idle >= `orphan_timeout_sec`."""
         should_reap = False
+        rearm_timer: threading.Timer | None = None
         with self._lock:
             if self._owns_active_task and self._cancel_ts is not None:
                 ts = time.monotonic() if now is None else float(now)
-                if ts - self._cancel_ts >= self.orphan_timeout_sec:
+                elapsed = ts - self._cancel_ts
+                if elapsed >= self.orphan_timeout_sec:
                     should_reap = True
+                elif now is None and self.orphan_timeout_sec > 0.0:
+                    remaining = max(self.orphan_timeout_sec - elapsed, 0.005)
+                    rearm_timer = threading.Timer(remaining, self.check_orphan_timeout)
+                    rearm_timer.daemon = True
+                    self._orphan_timer = rearm_timer
         if should_reap:
             self._reap_orphan()
             return True
+        if rearm_timer is not None:
+            rearm_timer.start()
         return False
 
     def _reap_orphan(self) -> None:

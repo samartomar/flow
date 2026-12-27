@@ -1382,6 +1382,7 @@ class CompactPill(tk.Tk):
     _smart_turn = None
     _smart_turn_key = 0
     _noca_speak_started_at = 0.0
+    _noca_speak_min_end_at = 0.0
     _noca_speak_ended_at = 0.0
     _noca_first_heard_at = 0.0
     _noca_recent_spoken = ()
@@ -2758,7 +2759,7 @@ class CompactPill(tk.Tk):
                 first_heard_at = getattr(self, "_noca_first_heard_at", 0.0)
                 still_tts = bool(getattr(getattr(self, "session", None), "speaking", False))
                 now_mono = time.monotonic()
-                speak_min_end = float(getattr(self, "_noca_speak_min_end_at", 0.0) or 0.0)
+                speak_min_end = float(vars(self).get("_noca_speak_min_end_at", 0.0) or 0.0)
                 speech_ref_time = first_heard_at if first_heard_at > 0.0 else now_mono
                 if still_tts or (speak_min_end > 0.0 and speech_ref_time < speak_min_end) or (
                     speak_ended_at <= 0.0
@@ -5983,7 +5984,7 @@ class CompactPill(tk.Tk):
     def _pump_noca_continuous(self) -> None:
         now = time.monotonic()
         speaking = bool(getattr(getattr(self, "session", None), "speaking", False))
-        speak_min_end = float(getattr(self, "_noca_speak_min_end_at", 0.0) or 0.0)
+        speak_min_end = float(vars(self).get("_noca_speak_min_end_at", 0.0) or 0.0)
         if speaking or (speak_min_end > 0.0 and now < speak_min_end):
             self._noca_was_speaking = True
         elif getattr(self, "_noca_was_speaking", False):

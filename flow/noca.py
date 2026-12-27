@@ -3807,8 +3807,6 @@ class NocaManager:
                 pass
 
     def _desktop_controller_configured(self) -> bool:
-        if sys.platform != "darwin":
-            return False
         computer_patched = (
             "_computer_request" in self.__dict__
             or type(self)._computer_request is not NocaManager._computer_request
@@ -3820,13 +3818,14 @@ class NocaManager:
         if self._native_ctrl is not None:
             if self._native_ctrl_injected and self._native_ctrl_available():
                 return True
-            cap_fn = getattr(self._native_ctrl, "can_capture", None)
-            act_fn = getattr(self._native_ctrl, "can_act", None)
-            if callable(cap_fn) and callable(act_fn):
-                try:
-                    return bool(cap_fn() and act_fn())
-                except Exception:
-                    return False
+            if sys.platform == "darwin":
+                cap_fn = getattr(self._native_ctrl, "can_capture", None)
+                act_fn = getattr(self._native_ctrl, "can_act", None)
+                if callable(cap_fn) and callable(act_fn):
+                    try:
+                        return bool(cap_fn() and act_fn())
+                    except Exception:
+                        return False
         return False
 
     def _frontmost_window_info(
@@ -3961,9 +3960,9 @@ class NocaManager:
             "_computer_request" in self.__dict__
             or type(self)._computer_request is not NocaManager._computer_request
         )
-        if prefer_native and sys.platform == "darwin" and not computer_patched and self._native_ctrl is not None:
+        if prefer_native and not computer_patched and self._native_ctrl is not None:
             can_use = bool(self._native_ctrl_injected)
-            if not can_use:
+            if not can_use and sys.platform == "darwin":
                 cap_fn = getattr(self._native_ctrl, "can_capture", None)
                 act_fn = getattr(self._native_ctrl, "can_act", None)
                 if callable(cap_fn) and callable(act_fn):
@@ -5247,8 +5246,13 @@ class NocaManager:
         use_native: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> str | None:
+        computer_patched = (
+            "_computer_request" in self.__dict__
+            or type(self)._computer_request is not NocaManager._computer_request
+        )
         can_use_native = bool(use_native and self._native_ctrl is not None)
-        if sys.platform != "darwin" or not (services.get("computer_ready") or can_use_native) or not should_try_fast_ax(text):
+        platform_ok = sys.platform == "darwin" or self._native_ctrl_injected or computer_patched
+        if not platform_ok or not (services.get("computer_ready") or can_use_native) or not should_try_fast_ax(text):
             return None
         dispatch = self._native_ctrl.request if can_use_native else self._computer_request
 
@@ -5692,14 +5696,14 @@ class NocaManager:
                 can_act_mode = effective_exec_mode == "act"
 
                 if self.privacy_shield and sys.platform == "darwin":
-                    if self._desktop_controller_configured():
-                        blocked_top = self._check_window_privacy(fail_closed_on_missing=True)
-                        if blocked_top:
-                            self._fail_task(task_id, blocked_top, cancel_event=cancel_event)
-                            return
-                    else:
-                        ic_probe = match_instant_command(active_text)
-                        if ic_probe is not None and ic_probe.get("kind") in ("open_app", "close_app", "hide_app", "open_url"):
+                    ic_probe = match_instant_command(active_text)
+                    if not (ic_probe is not None and ic_probe.get("kind") == "switch_task"):
+                        if self._desktop_controller_configured():
+                            blocked_top = self._check_window_privacy(fail_closed_on_missing=True)
+                            if blocked_top:
+                                self._fail_task(task_id, blocked_top, cancel_event=cancel_event)
+                                return
+                        elif ic_probe is not None and ic_probe.get("kind") in ("open_app", "close_app", "hide_app", "open_url"):
                             blocked_target = self._check_window_privacy(
                                 app=str(ic_probe.get("app") or ic_probe.get("browser") or ""),
                                 url=str(ic_probe.get("url") or ""),
@@ -5911,7 +5915,7 @@ class NocaManager:
                 )
                 native_can_capture = False
                 native_can_act = False
-                if sys.platform == "darwin" and self._native_ctrl_available() and self._native_ctrl is not None:
+                if (sys.platform == "darwin" or self._native_ctrl_injected) and self._native_ctrl_available() and self._native_ctrl is not None:
                     cap_fn = getattr(self._native_ctrl, "can_capture", None)
                     act_fn = getattr(self._native_ctrl, "can_act", None)
                     if callable(cap_fn) and callable(act_fn):
@@ -5924,7 +5928,7 @@ class NocaManager:
                 # it holds BOTH Screen Recording and Accessibility/post permissions. Never hijack
                 # actions away from computer_controller when flow-noca-ctrl lacks Accessibility!
                 use_native = (
-                    sys.platform == "darwin"
+                    (sys.platform == "darwin" or self._native_ctrl_injected)
                     and not computer_patched
                     and native_can_capture
                     and native_can_act
